@@ -1,0 +1,30 @@
+use super::impl_visit;
+use super::message::ShownMessage;
+use crate::boa_ctx::{EvaluatedResponse, EvaluatedTexts};
+
+use crate::clock::Timestamp;
+
+// A confirm is visited when its message is, so the message keeps the visit time.
+impl_visit!(ConfirmVisit, Confirm, visited_at = |s| s.message.shown_at());
+
+#[derive(Debug)]
+pub(crate) struct ConfirmVisit {
+    pub response_texts: Option<EvaluatedResponse>,
+    pub confirmed: Option<bool>,
+    pub message: ShownMessage,
+}
+
+impl ConfirmVisit {
+    pub(crate) fn new(
+        initial_fast_forward: bool,
+        texts: EvaluatedTexts,
+        response_texts: Option<EvaluatedResponse>,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            response_texts,
+            confirmed: None,
+            message: ShownMessage::new(initial_fast_forward, texts, now),
+        }
+    }
+}

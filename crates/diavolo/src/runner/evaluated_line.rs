@@ -1,0 +1,115 @@
+use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+use crate::call_stack::CallParams;
+use crate::visit::selection::SelectionBounds;
+use boa_engine::JsValue;
+use dialogue::{GotoTarget, NodeKey};
+
+pub(crate) enum EvaluatedLine {
+    Message(EvaluatedTexts),
+    Choice(EvaluatedChoiceTexts, Option<EvaluatedTexts>),
+    /// A selection's items and message, and its bounds as written.
+    Selection(
+        EvaluatedChoiceTexts,
+        Option<EvaluatedTexts>,
+        SelectionBounds,
+    ),
+    Confirm(EvaluatedTexts, Option<EvaluatedResponse>),
+    Eval(JsValue),
+    /// The target after evaluation, and the index it resolved to in the current node.
+    Goto(GotoTarget, usize),
+    /// The node to call, and the value each of its params gets.
+    Call(NodeKey, CallParams),
+    Return(JsValue),
+}
+
+/// What the runner does after visiting a line.
+pub(crate) enum Next {
+    /// Waits for the player: a message, confirm, choice or selection.
+    Wait,
+    /// Runs on to the next line: an eval.
+    RunOn,
+    /// Jumps to this line of the current node, and runs it.
+    Goto(usize),
+    /// Calls the node with the params.
+    Call(NodeKey, CallParams),
+    /// Ends the current call, returning the value.
+    Return(JsValue),
+}
+
+impl EvaluatedLine {
+    /// What the runner does after visiting this line.
+    pub(crate) fn next(&self) -> Next {
+        match self {
+            Self::Message(_) | Self::Choice(..) | Self::Selection(..) | Self::Confirm(..) => {
+                Next::Wait
+            }
+            Self::Eval(_) => Next::RunOn,
+            Self::Goto(_, line_index) => Next::Goto(*line_index),
+            // The visit keeps the params as `args`, so the call gets its own copy.
+            Self::Call(target, params) => Next::Call(target.clone(), params.clone()),
+            Self::Return(value) => Next::Return(value.clone()),
+        }
+    }
+
+    pub(crate) fn into_message_or_panic(self) -> EvaluatedTexts {
+        match self {
+            EvaluatedLine::Message(texts) => texts,
+            _ => panic!("Called into_message on non-Message EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_choice_or_panic(self) -> (EvaluatedChoiceTexts, Option<EvaluatedTexts>) {
+        match self {
+            EvaluatedLine::Choice(choice_texts, texts) => (choice_texts, texts),
+            _ => panic!("Called into_choice on non-Choice EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_selection_or_panic(
+        self,
+    ) -> (
+        EvaluatedChoiceTexts,
+        Option<EvaluatedTexts>,
+        SelectionBounds,
+    ) {
+        match self {
+            EvaluatedLine::Selection(texts, message, bounds) => (texts, message, bounds),
+            _ => panic!("Called into_selection on non-Selection EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_confirm_or_panic(self) -> (EvaluatedTexts, Option<EvaluatedResponse>) {
+        match self {
+            EvaluatedLine::Confirm(texts, response_texts) => (texts, response_texts),
+            _ => panic!("Called into_confirm on non-Confirm EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_eval_or_panic(self) -> JsValue {
+        match self {
+            EvaluatedLine::Eval(value) => value,
+            _ => panic!("Called into_eval on non-Eval EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_goto_or_panic(self) -> (GotoTarget, usize) {
+        match self {
+            EvaluatedLine::Goto(target, line_index) => (target, line_index),
+            _ => panic!("Called into_goto on non-Goto EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_call_or_panic(self) -> (NodeKey, CallParams) {
+        match self {
+            EvaluatedLine::Call(target, args) => (target, args),
+            _ => panic!("Called into_call on non-Call EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_return_or_panic(self) -> JsValue {
+        match self {
+            EvaluatedLine::Return(value) => value,
+            _ => panic!("Called into_return on non-Return EvaluatedLine"),
+        }
+    }
+}

@@ -1,0 +1,138 @@
+# diavolo
+
+Runtime for diavolo dialogue scripts. It runs a [`Dialogue`](../dialogue/README.md) line by line and evaluates its JavaScript (texts, `if:`, `eval:`, `call:` …) with [Boa](https://github.com/boa-dev/boa).
+
+## Stability
+
+This crate is the low-level engine, and its API is expected to change. To play dialogues in an app or game, use `diavolo-player` (sessions, events, selectable lists) or `bevy-diavolo`, which are built on it: they are the crates meant for hosts, and they re-export the types of this crate that a host needs. Depend on this crate directly only to build a player of your own.
+
+## Example
+
+```rust
+use diavolo::{Action, Dialogue, DialogueCtx, Engine, Runner, View};
+use std::time::Duration;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dialogue: Dialogue = r#"
+params:
+  name: string
+nodes:
+  main:
+  - message: Hello ${name}.
+  - confirm: Ready?
+  - exit: 'prev.approved ? 0 : 1'
+"#
+    .parse()?;
+
+    let ctx = DialogueCtx::builder()
+        .args(Some(r#"{"name": "Alice"}"#))?
+        .build();
+    let mut runner = Runner::new(Engine::default(), dialogue, ctx)?;
+
+    // The host's loop, e.g. once per frame.
+    while runner.exit_code().is_none() {
+        runner.advance_time(Duration::from_millis(16));
+        if let Some(view) = runner.update_view() {
+            // Render the view here.
+            println!("{view:?}");
+        }
+        match runner.view() {
+            // A rejected action changes nothing; an error means the dialogue failed.
+            View::Message(message) if message.is_completed() => {
+                runner.dispatch(Action::Advance)?;
+            }
+            View::Confirm(confirm) if confirm.can_answer() => {
+                runner.dispatch(Action::Confirm(true))?;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(runner.exit_code(), Some(0));
+    Ok(())
+}
+```
+
+## Concepts
+
+| Type | Description |
+|---|---|
+| `Engine` | Shared settings (`Config`): the language of the texts and the typing speed; and the `WallClock` dialogues read the real time from. Cheap to clone and `Send + Sync`; one engine can run many dialogues, each runner taking a clone. |
+| `DialogueCtx` | What the host gives one run of a dialogue: its actors and its args, as JSON, and whether it may show system messages (`DialogueCtx::builder()`). |
+| `Actor` | One of the actors the host gives, as `{"name": "Alice"}` or with a name per language, `{"name": {"en": "Guide", "ja": "ガイド"}}`. The first is actor 0. A name per language is picked as a message's text is (`en-US` finds `en`); failing that it is the English one (`en`, or English of any region), and without English the first by language tag. A name must not be blank, have whitespace around it, or hold a character that cannot be seen. `data` holds the host's own data about the actor (any JSON, e.g. `{"portrait": "guide.png"}`), which `Actor::data` and `ViewActor::data` give back and the dialogue's JavaScript reads as `actors[id].data`; any other key is an error. `DialogueCtxBuilder::actors` fails with an `ActorsError`: `InvalidJson`, `NotAnArray`, `TooMany`, or `Actor { id, source }`, which says which actor is wrong and why. `DialogueCtx::actors` gives them back: `Actors::get(owner)`, `Actors::iter` and `Actors::count` (an `ActorCount`, as the dialogue's `actor.count`). |
+| `Runner` | Runs one dialogue: made by `Runner::new` from an engine, a dialogue and a context, it owns the state of the run and its JS context, so it is `!Send`. |
+| `View` | What to show now: `Message`, `Confirm`, `Choice`, `Terminated(exit_code)` or `None`. |
+| `Action` | The player's input: `Advance`, `Select(key)`, `Confirm(bool)`, `Skip` and `ToggleFastForward`. |
+
+## Running a dialogue
+
+1. **Start.** `Runner::new` checks the context against the dialogue (actor count, args, and system messages if the context refuses them), then runs from the start of `main` until the first line that waits for the player.
+2. **Advance time.** The dialogue never reads the wall clock: typing, fast-forward and choice timeouts only progress by `Runner::advance_time`, e.g. by each frame's delta. Stop calling it to pause, and tests are deterministic. Its JavaScript reads the same time: `Date.now()`, `new Date()` and `Temporal.Now` give the dialogue's time as a date (the real time it started at, plus the time advanced since), on the same time as the instants the runner gives, such as `lines.<id>.selected_at`. The time does not move while a script runs, so a loop waiting for `Date.now()` to pass a time never ends: wait with a choice's `timeout` instead.
+3. **Update the view.** `Runner::update_view` applies the elapsed time and returns the new `View` if it changed, or `None` if not. `Runner::view` returns the current one.
+4. **Dispatch actions.** `Runner::dispatch` returns `Ok(Dispatched::Accepted)` when it carries the action out, and `Ok(Dispatched::Rejected(rejection))` when the action does not apply now, e.g. `Select` on a message, or `Advance` while the message is typing: a `Rejection` says why, and changes nothing, so a host may ignore it. It returns `Err(RunError)` when the dialogue fails to run on from the action, e.g. its JavaScript throws or a `goto` names no line: the dialogue cannot go on, `Runner::failure` keeps the error, and every later action is rejected with `Rejection::Failed`. `Runner::new` fails with a `StartError`: the context does not fit the dialogue (`ActorCount`, `SystemMessagesRefused`, `Args`), or a `RunError` before the first line that waits.
+5. **Finish.** `Runner::exit_code` is `Some(code)` once the dialogue ends, by `exit:` or by reaching the end of `main` (`0`).
+
+### Messages
+
+A message types its text over time; `MessageView::visible_str` is the part shown so far and `MessageView::text` the whole text. `MessageView::lifecycle` goes `Typing` → `Completed`, with the time the whole text was shown: when it typed out, however long after that the view is updated. `Advance` moves on from a completed message. `Skip` shows the whole text at once.
+
+`View::actor` is the speaker of the message shown, or `None` when no actor speaks it: a `ViewActor` with the actor ID its `owner` names (`ViewActor::id`, to tell actors apart even when they share a name, e.g. to pick a portrait) and its name in `Config::language` (`ViewActor::name`). `View::message_kind` tells a story message (`Speech`: an actor's line, or narration without an actor) from a system message (`System`: one from the game itself, such as "Save the game?"), which a host may show apart. A host that runs dialogues it did not write itself, such as dialogues generated by an AI agent, can refuse system messages with `DialogueCtxBuilder::allow_system_messages(Some(false))`.
+
+### Choices and confirms
+
+`ChoiceView::items` lists the items (`ChoiceItem::key` and `ChoiceItem::text`), and `Action::Select(key)` picks one and moves on. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`: `ChoiceView::can_select` turns false, and `View::selectable` offers nothing to select from it. The time counts from when the choice's message is completed (typed out or skipped), or from when the line is reached if it has no message; it does not run while the message is typing. `ConfirmView::responses` gives the yes and no texts (`ConfirmResponses::yes` and `ConfirmResponses::no`), or `None` when the confirm does not write them and the host shows its own, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`); a confirm also only until it is answered (`ConfirmView::can_answer`).
+
+## Args
+
+The values of the params a dialogue declares (`params`), its args, are given as a JSON object when it starts. The dialogue can change the args of `mut` params from JavaScript, and the host can change any arg:
+
+| Method | Description |
+|---|---|
+| `Runner::args` | Current values, in declaration order, as `ArgValue`s. |
+| `Runner::args_json` | Current values as a JSON object, e.g. to start the dialogue again with them. |
+| `Runner::take_arg_changes` | `ArgChange`s made by the dialogue since the last call, one per arg (`old` → `new`). |
+| `Runner::set_args` | Sets some args from a JSON object (`{"gold": 70}`). Type-checked; all or nothing. |
+
+Args that do not match the declaration are rejected with an `ArgsError`, by `Runner::new` (where `DialogueCtx` giving no args is the same as `{}`) and by `Runner::set_args`. It lists every rejected arg as an `ArgError`: not defined, not given, or not of the declared type.
+
+## Configuration
+
+Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. `Engine::new` reads the real time from the system (`SystemClock`, which also works on the web); give your own `WallClock`, or any `Fn() -> SystemTime`, with `Engine::with_wall_clock`, e.g. a fixed time so that tests see the same dates every run. A dialogue reads it once, when it starts: that is the date its time starts at. Its JavaScript reads it again on each `realtime.now()`. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports. Setters that take a number check it and return an `InvalidConfigValue` for a value out of range:
+
+```rust
+use diavolo::language_tags::LanguageTag;
+use diavolo::{CharsPerSecond, Config, Engine};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::new(LanguageTag::parse("ja")?);
+    let typing = config.typing_mut();
+    typing.set_speed_factor(1.5)?;
+    typing.set_language_speed(LanguageTag::parse("ja")?, CharsPerSecond::new(18.0)?);
+    let engine = Engine::new(config);
+
+    assert_eq!(engine.config().language().as_str(), "ja");
+    // `ja-JP` has no speed of its own, so it uses the speed of `ja`.
+    let ja_jp = LanguageTag::parse("ja-JP")?;
+    assert_eq!(engine.config().typing().speed_for(&ja_jp).get(), 18.0);
+    Ok(())
+}
+```
+
+`Config::language` picks the texts of that language from multi-language texts. `Config::typing` sets how fast messages are typed. A message is typed at the speed of its language, adjusted to the kind of characters in it, times the speed factor and the line's own `speed` option:
+
+| Setting | Default | Description |
+|---|---|---|
+| `language_speed` | `en` 30, `ja` 20, … | Characters per second of a language. A language without one uses that of the language with its last subtag removed (`ja-JP` → `ja`). |
+| `default_speed` | 25 | Characters per second of a language without any speed. |
+| `speed_factor` | 1.0 | The factor every speed is multiplied by, e.g. for a text speed setting. |
+| `fast_forward_factor` | 2.0 | How many times faster messages are typed while fast-forwarding. At least 1. |
+| `start_delay` | 300 ms | How long a message waits before it starts typing. |
+| `auto_adjust` | on | Whether kana and kanji are typed slower than ASCII letters. |
+
+## WebAssembly
+
+For `wasm32-unknown-unknown`, `getrandom` needs the `wasm_js` backend. This crate's `.cargo/config.toml` sets it when building inside the crate; when building from elsewhere, set it in your own config:
+
+```toml
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+```

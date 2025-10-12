@@ -1,0 +1,82 @@
+# examples/ui.rs で使う会話。actor 0 がプレイヤー、1 が店主。
+# yaml-language-server: $schema=https://raw.githubusercontent.com/diavolo-org/diavolo/refs/heads/main/crates/dialogue/schema/dialogue.schema.json
+name: Shop
+actor:
+  count: 2
+params:
+  player_name: string
+  gold: mut integer
+nodes:
+  main:
+  - owner: 1
+    message: Welcome, ${player_name}! Take a look around.
+  - id: shop
+    choice:
+      potion: Potion (30 gold)
+      sword: Sword (80 gold)
+      bulk: Buy in bulk
+      leave: Leave
+    options:
+      message:
+        owner: 1
+        texts: You have ${gold} gold. What would you like?
+      default: leave
+      timeout: 15.0
+  - if: lines.shop.selected === "leave"
+    goto: bye
+  - call: ${lines.shop.selected}
+  - goto: shop
+  - id: bye
+    owner: 0
+    message: I'll come back later.
+  - owner: 1
+    message: Safe travels, ${player_name}!
+  - exit: 0
+  potion:
+  - id: ask
+    owner: 1
+    confirm: A potion is 30 gold. Buy it?
+    options:
+      response:
+        yes: Buy
+        no: No thanks
+  - if: lines.ask.approved
+    call: '${gold >= 30 ? "buy_potion" : "too_poor"}'
+  sword:
+  - id: ask
+    owner: 1
+    confirm: A sword is 80 gold. Buy it?
+    options:
+      response:
+        yes: Buy
+        no: No thanks
+  - if: lines.ask.approved
+    call: '${gold >= 80 ? "buy_sword" : "too_poor"}'
+  bulk:
+  - id: cart
+    selection:
+      potion: Potion (30 gold each)
+      ether: Ether (50 gold each)
+    options:
+      message:
+        owner: 1
+        texts: How many would you like? You have ${gold} gold.
+      quantity:
+        max: 5
+        total: { min: 1, max: 6 }
+      # 合計が所持金を超えると確定できず、選択肢に戻る (`is_rejected` で知らせる)
+      valid: gold >= 30 * (self.quantities.potion ?? 0) + 50 * (self.quantities.ether ?? 0)
+  - eval: gold -= 30 * (lines.cart.quantities.potion ?? 0) + 50 * (lines.cart.quantities.ether ?? 0)
+  - owner: 1
+    message: Thank you! You have ${gold} gold left.
+  buy_potion:
+  - eval: gold -= 30
+  - owner: 1
+    message: Here's your potion. You have ${gold} gold left.
+  buy_sword:
+  - eval: gold -= 80
+  - owner: 1
+    message: A fine blade! You have ${gold} gold left.
+  too_poor:
+  - owner: 1
+    message: Sorry, you can't afford that.

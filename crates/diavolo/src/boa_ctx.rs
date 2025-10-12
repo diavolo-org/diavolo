@@ -1,0 +1,673 @@
+mod evaluated;
+
+pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+
+use super::arg_value::ArgValue;
+use super::clock::Clock;
+use super::data::Data;
+use super::engine::Engine;
+use dialogue::{
+    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
+};
+
+use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{IntegrityLevel, ObjectInitializer};
+use boa_engine::property::PropertyDescriptor;
+use boa_engine::{
+    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
+};
+use language_tags::LanguageTag;
+
+use std::cell::RefCell;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+
+#[derive(Debug)]
+pub(crate) struct BoaCtx {
+    context: Context,
+    /// The language of the text being evaluated, while [`BoaCtx::eval_texts`] evaluates the
+    /// text of one language: `actors` gives names in it.
+    text_language: Rc<RefCell<Option<LanguageTag>>>,
+}
+
+impl Deref for BoaCtx {
+    type Target = Context;
+
+    fn deref(&self) -> &Self::Target {
+        &self.context
+    }
+}
+
+impl DerefMut for BoaCtx {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.context
+    }
+}
+
+impl BoaCtx {
+    /// A context whose `Date` and `Temporal` read the time of `clock`, the dialogue's.
+    pub(crate) fn new(clock: Clock) -> Self {
+        let context = Context::builder()
+            .clock(Rc::new(clock))
+            .build()
+            .expect("a context with the default intrinsics builds");
+        Self {
+            context,
+            text_language: Rc::default(),
+        }
+    }
+
+    /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
+    /// or falsy, is a `TypeError`.
+    pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> JsResult<bool> {
+        self.eval_boolean(line_if.expression())?.map_err(|result| {
+            JsNativeError::typ()
+                .with_message(format!(
+                    "if must evaluate to a boolean, but `{line_if}` evaluated to {} ({})",
+                    result.display(),
+                    result.type_of()
+                ))
+                .into()
+        })
+    }
+
+    /// Evaluates `expression`, which should give a boolean: `Err` holds the value it gave
+    /// instead, for the caller to say what it was for.
+    pub(crate) fn eval_boolean(
+        &mut self,
+        expression: &JsExpression,
+    ) -> JsResult<Result<bool, JsValue>> {
+        let value = self.eval_expression(expression)?;
+        Ok(value.as_boolean().ok_or(value))
+    }
+
+    /// Evaluates `expression` as one expression: `{a: 1}` is an object, not a block.
+    pub(crate) fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
+        let source = expression.source();
+        self.context.eval(Source::from_bytes(source.as_bytes()))
+    }
+
+    /// Runs `script`; its value is that of its last statement.
+    pub(crate) fn eval_script(&mut self, script: &JsScript) -> JsResult<JsValue> {
+        self.context
+            .eval(Source::from_bytes(script.as_str().as_bytes()))
+    }
+
+    /// Evaluates every language's text. Taking only the dialogue's [`Texts`], it cannot be
+    /// given texts it has already evaluated.
+    ///
+    /// The text of one language is evaluated in it: `actors[i].name` is the name in that
+    /// language. A text for every language is evaluated in the engine's.
+    pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts> {
+        Ok(match texts {
+            Texts::Universal(text) => EvaluatedTexts::Universal(self.eval_text(text)?),
+            Texts::Multilingual(lang_texts) => {
+                let evaluated = lang_texts.try_map(|language, text| {
+                    *self.text_language.borrow_mut() = Some(language.clone());
+                    self.eval_text(text)
+                });
+                *self.text_language.borrow_mut() = None;
+                EvaluatedTexts::Multilingual(evaluated?)
+            }
+        })
+    }
+
+    pub(crate) fn eval_choice_texts(
+        &mut self,
+        texts: &ChoiceTexts,
+    ) -> JsResult<EvaluatedChoiceTexts> {
+        let evaluated = texts
+            .iter()
+            .map(|(key, texts)| Ok((key.clone(), self.eval_texts(texts)?)))
+            .collect::<JsResult<Vec<_>>>()?;
+        Ok(EvaluatedChoiceTexts::new(evaluated))
+    }
+
+    /// The value of `text`: a literal's as parsed, a template's by running it.
+    pub(crate) fn eval_text(&mut self, text: &Text) -> JsResult<String> {
+        match text {
+            Text::Literal(literal) => Ok(literal.value().to_owned()),
+            Text::Template(template) => self.eval_template(template),
+        }
+    }
+
+    /// Runs `template` as a template literal. The dialogue checked when it was loaded that
+    /// the template is one template literal and nothing else.
+    pub(crate) fn eval_template(&mut self, template: &TemplateText) -> JsResult<String> {
+        tracing::debug!("Evaluating template: {}", template);
+        let result = self
+            .context
+            .eval(Source::from_bytes(template.source().as_bytes()))?;
+        Ok(result
+            .as_string()
+            .expect("a template literal should evaluate to a string")
+            .to_std_string_escaped())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn eval_for_assert(&mut self, source: &str) {
+        let assert_fn = r#"
+            function assert(condition, message) {
+                if (!condition) {
+                    throw new Error(`assertion failed: ${condition}`);
+                }
+            }
+            function assert_eq(lhs, rhs, message) {
+                if (lhs !== rhs) {
+                    const msg = [
+                        `assertion \`left == right\` failed: ${message}`,
+                        `  left: ${lhs}`,
+                        ` right: ${rhs}`,
+                    ].join('\n');
+                    throw new Error(msg);
+                }
+            }
+        "#;
+        self.context.eval(Source::from_bytes(assert_fn)).unwrap();
+        self.context
+            .eval(Source::from_bytes(source))
+            .map_err(|e| {
+                e.into_opaque(&mut self.context)
+                    .and_then(|value| value.to_string(&mut self.context))
+                    .unwrap()
+                    .to_std_string_escaped()
+            })
+            .expect("Boa script should run without errors");
+    }
+
+    /// Defines the runtime globals. `language` is the engine's: `actors` gives names in it,
+    /// but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in that one.
+    /// `realtime` reads the real time from `engine`'s wall clock.
+    pub(crate) fn define_properties(
+        &mut self,
+        data: Rc<RefCell<Data>>,
+        language: LanguageTag,
+        engine: Engine,
+    ) -> JsResult<()> {
+        let lines_getter = Self::lines_getter(data.clone(), false);
+        // Only `self` has `entered_count`, so it reads lines built with it.
+        let self_lines_getter = Self::lines_getter(data.clone(), true);
+        let self_getter = Self::line_getter(data.clone(), self_lines_getter, 0);
+        let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
+        let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
+        let actors_getter = Self::actors_getter(data.clone(), language, self.text_language.clone());
+        let params_getter = Self::params_getter(data);
+
+        // The names come from `dialogue`, which keeps params from taking them.
+        let [lines, self_, prev, next, actors, params, realtime] = dialogue::RUNTIME_GLOBALS;
+        Self::define_property(&mut self.context, lines, lines_getter)?;
+        Self::define_property(&mut self.context, self_, self_getter)?;
+        Self::define_property(&mut self.context, prev, prev_getter)?;
+        Self::define_property(&mut self.context, next, next_getter)?;
+        Self::define_property(&mut self.context, actors, actors_getter)?;
+        Self::define_property(&mut self.context, params, params_getter)?;
+        self.define_realtime(realtime, engine)?;
+
+        Ok(())
+    }
+
+    /// `realtime`: a frozen object whose `now()` gives the real time, as the host's
+    /// [`WallClock`](crate::WallClock) tells it, as a `Temporal.Instant` (in milliseconds, as
+    /// `Temporal.Now.instant()`). Unlike the dialogue's time, it moves while a script runs.
+    fn define_realtime(&mut self, name: &str, engine: Engine) -> JsResult<()> {
+        // SAFETY: the closure holds no GC-managed value, only the engine.
+        let now = unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let now = crate::clock::epoch_millis(engine.wall_clock().now());
+                    Self::create_instant(now, context)
+                },
+            )
+        };
+        let realtime = ObjectInitializer::new(&mut self.context)
+            .function(now, js_string!("now"), 0)
+            .build();
+        realtime.set_integrity_level(IntegrityLevel::Frozen, &mut self.context)?;
+        self.context.global_object().define_property_or_throw(
+            js_string!(name),
+            PropertyDescriptor::builder()
+                .value(realtime)
+                .writable(false)
+                .enumerable(true)
+                .configurable(false)
+                .build(),
+            &mut self.context,
+        )?;
+        Ok(())
+    }
+
+    /// `params`: the value each param of the running node got from its `call`, as a frozen
+    /// object with no prototype, so `params.<name>` reads only a param. `main` has none.
+    fn params_getter(data: Rc<RefCell<Data>>) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let data = data.borrow();
+                    Ok(Self::params_object(data.call_stack.current_params(), context)?.into())
+                },
+            )
+        }
+    }
+
+    /// The values of a call's params as a frozen object with no prototype, in the order the
+    /// node declares them: `params`, and a `call` line's `args`.
+    fn params_object(
+        params: &[(ParamName, ArgValue)],
+        context: &mut Context,
+    ) -> JsResult<JsObject> {
+        let object = JsObject::with_null_proto();
+        for (name, value) in params {
+            let value = value.to_js(context)?;
+            object.set(js_string!(name.as_str()), value, true, context)?;
+        }
+        object.set_integrity_level(IntegrityLevel::Frozen, context)?;
+        Ok(object)
+    }
+
+    /// `actors`: the actors the host gave, by actor ID, each a frozen `{id, name, data}`.
+    /// `name` is in the language of the text being evaluated, or the engine's outside a text
+    /// of one language; `data` is the host's own data, and absent if it gave none.
+    fn actors_getter(
+        data: Rc<RefCell<Data>>,
+        language: LanguageTag,
+        text_language: Rc<RefCell<Option<LanguageTag>>>,
+    ) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let data = data.borrow();
+                    let text_language = text_language.borrow();
+                    let language = text_language.as_ref().unwrap_or(&language);
+                    let actors = JsArray::new(context)?;
+                    for actor in data.dialogue_ctx.actors().iter() {
+                        let object = JsObject::with_object_proto(context.intrinsics());
+                        object.set(js_string!("id"), actor.id().get(), true, context)?;
+                        object.set(
+                            js_string!("name"),
+                            js_string!(actor.name(language)),
+                            true,
+                            context,
+                        )?;
+                        if let Some(value) = actor.data() {
+                            let value = JsValue::from_json(value, context)?;
+                            if let Some(value) = value.as_object() {
+                                value.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                            }
+                            object.set(js_string!("data"), value, true, context)?;
+                        }
+                        object.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                        actors.push(object, context)?;
+                    }
+                    actors.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                    Ok(actors.into())
+                },
+            )
+        }
+    }
+
+    fn define_property(
+        context: &mut Context,
+        name: &str,
+        getter: NativeFunction,
+    ) -> JsResult<bool> {
+        context.global_object().define_property_or_throw(
+            js_string!(name),
+            PropertyDescriptor::builder()
+                .get(getter.to_js_function(context.realm()))
+                .enumerable(true)
+                .configurable(false)
+                .build(),
+            context,
+        )
+    }
+
+    fn line_getter(
+        data: Rc<RefCell<Data>>,
+        lines_getter: NativeFunction,
+        offset: isize,
+    ) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let property_name = match offset {
+                        -1 => "prev",
+                        0 => "self",
+                        1 => "next",
+                        _ => unreachable!(),
+                    };
+                    tracing::debug!("Accessing {property_name} property from BoaCtx");
+                    let lines = lines_getter.call(&JsValue::undefined(), &[], context)?;
+                    // Before the first line, `next` is line 0 and `self`/`prev` do not exist.
+                    let line_position = data.borrow().call_stack.current_line_position();
+                    let idx = match line_position.index() {
+                        Some(index) => index as isize,
+                        None => -1,
+                    };
+                    lines
+                        .as_object()
+                        .unwrap()
+                        .get(idx + offset, context)
+                        .or(Ok(JsValue::undefined()))
+                },
+            )
+        }
+    }
+
+    /// With `with_entered_count`, the current line gets `entered_count` and
+    /// `entered_count_in_call`, for `self`.
+    /// A getter for `self.<name>` that throws: read in the line's `if`, the count would
+    /// include a visit that may not happen.
+    fn not_in_if_getter(name: &'static str) -> NativeFunction {
+        let visited_name = name.replace("entered", "visited");
+        unsafe {
+            NativeFunction::from_closure(move |_, _, _| {
+                Err(JsNativeError::typ()
+                    .with_message(format!(
+                        "self.{name} is not available in if, \
+                         since the line has not been entered yet: use self.{visited_name}"
+                    ))
+                    .into())
+            })
+        }
+    }
+
+    fn lines_getter(data: Rc<RefCell<Data>>, with_entered_count: bool) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    tracing::debug!("Accessing 'lines' property from BoaCtx");
+                    let data = data.borrow();
+                    let node_visits = data.node_visits_or_panic();
+                    // Visits by nested calls of this node (when it calls itself) are left out:
+                    // each line shows what this call, or an earlier one, did there.
+                    let frame = data.call_stack.current_frame_id();
+                    let current_index = data.call_stack.current_line_position().index();
+                    let lines_obj = JsObject::with_object_proto(context.intrinsics());
+
+                    for (index, (line_id, line_visits)) in node_visits.iter().enumerate() {
+                        let line_obj = JsObject::with_object_proto(context.intrinsics());
+
+                        let key = js_string!("id");
+                        let value = match line_id {
+                            Some(line_id) => JsValue::from(js_string!(line_id.as_str())),
+                            None => JsValue::null(),
+                        };
+                        line_obj.set(key, value, true, context)?;
+
+                        let key = js_string!("visited");
+                        let value = line_visits.is_visited();
+                        line_obj.set(key, value, true, context)?;
+
+                        let key = js_string!("visited_count");
+                        let value = line_visits.visited_count();
+                        line_obj.set(key, value, true, context)?;
+
+                        // The same, counting only this call's own visits.
+                        let visited_count_in_call = line_visits.visited_count_in(frame);
+
+                        let key = js_string!("visited_in_call");
+                        line_obj.set(key, visited_count_in_call > 0, true, context)?;
+
+                        let key = js_string!("visited_count_in_call");
+                        line_obj.set(key, visited_count_in_call, true, context)?;
+
+                        if with_entered_count && current_index == Some(index) {
+                            let entered_counts = [
+                                ("entered_count", line_visits.visited_count()),
+                                ("entered_count_in_call", visited_count_in_call),
+                            ];
+                            for (name, visited_count) in entered_counts {
+                                let key = js_string!(name);
+                                if data.evaluating_if {
+                                    // The `if` decides whether the line is entered at all, so
+                                    // nothing has been entered yet: reading the count is an
+                                    // error.
+                                    line_obj.define_property_or_throw(
+                                        key,
+                                        PropertyDescriptor::builder()
+                                            .get(
+                                                Self::not_in_if_getter(name)
+                                                    .to_js_function(context.realm()),
+                                            )
+                                            .enumerable(true)
+                                            .configurable(false)
+                                            .build(),
+                                        context,
+                                    )?;
+                                } else {
+                                    // JS runs only while a line is evaluated, before its visit
+                                    // is recorded, so the line being entered counts that visit
+                                    // itself.
+                                    line_obj.set(key, visited_count + 1, true, context)?;
+                                }
+                            }
+                        }
+
+                        use super::visit_log::LineVisits;
+
+                        match line_visits {
+                            LineVisits::Message(_state) => {}
+                            LineVisits::Confirm(state) => {
+                                if let Some(approved) = state.confirmed(frame) {
+                                    let key = js_string!("approved");
+                                    line_obj.set(key, approved, true, context)?;
+                                    let key = js_string!("rejected");
+                                    line_obj.set(key, !approved, true, context)?;
+                                }
+                            }
+                            LineVisits::Choice(state) => {
+                                if let Some(selected) = state.selected(frame) {
+                                    let key = js_string!("selected");
+                                    let value = js_string!(selected.choice_key.as_str());
+                                    line_obj.set(key, value, true, context)?;
+
+                                    let key = js_string!("selected_at");
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(selected.selected_at),
+                                        context,
+                                    )?;
+
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            // Only once committed: the keys selected while waiting are not the
+                            // line's answer yet.
+                            LineVisits::Selection(state) => {
+                                if let Some(committed) = state.committed(frame) {
+                                    let keys = committed
+                                        .keys()
+                                        .map(|key| JsValue::from(js_string!(key.as_str())));
+                                    let value = JsArray::from_iter(keys, context);
+                                    line_obj.set(js_string!("selected"), value, true, context)?;
+
+                                    // Only the selected items, in the order of the items.
+                                    let quantities =
+                                        JsObject::with_object_proto(context.intrinsics());
+                                    for (key, quantity) in &committed.items {
+                                        // A quantity is within ±2^53 - 1, so this is exact.
+                                        let value = JsValue::from(*quantity as f64);
+                                        quantities.set(
+                                            js_string!(key.as_str()),
+                                            value,
+                                            true,
+                                            context,
+                                        )?;
+                                    }
+                                    let key = js_string!("quantities");
+                                    line_obj.set(key, quantities, true, context)?;
+
+                                    let key = js_string!("selected_at");
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(committed.committed_at),
+                                        context,
+                                    )?;
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            LineVisits::Eval(state) => {
+                                if let Some(value) = state.value(frame) {
+                                    let key = js_string!("value");
+                                    line_obj.set(key, value.clone(), true, context)?;
+                                }
+                            }
+                            LineVisits::Goto(state) => {
+                                // As written in a dialogue file: a number for an index, a
+                                // string for an id, so `lines[target]` is the line jumped to.
+                                if let Some(target) = state.target(frame) {
+                                    let key = js_string!("target");
+                                    let value = match target {
+                                        GotoTarget::Index(index) => JsValue::from(*index),
+                                        GotoTarget::Id(id) => {
+                                            JsValue::from(js_string!(id.to_string()))
+                                        }
+                                    };
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            LineVisits::Call(state) => {
+                                if let Some(target) = state.target(frame) {
+                                    let key = js_string!("target");
+                                    let value = js_string!(target.to_string());
+                                    line_obj.set(key, value, true, context)?;
+                                }
+
+                                if let Some(args) = state.args(frame) {
+                                    let key = js_string!("args");
+                                    let value = Self::params_object(args, context)?;
+                                    line_obj.set(key, value, true, context)?;
+                                }
+
+                                if let Some(returned) = state.returned(frame) {
+                                    let key = js_string!("returned");
+                                    let value = returned.value.clone();
+                                    line_obj.set(key, value, true, context)?;
+
+                                    let key = js_string!("returned_at");
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(returned.returned_at),
+                                        context,
+                                    )?;
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            LineVisits::Return(_state) => {}
+                            LineVisits::Exit => {}
+                        }
+
+                        line_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
+
+                        lines_obj.set(index, line_obj, true, context)?;
+                        let Some(line_id) = line_id else {
+                            continue;
+                        };
+                        lines_obj.define_property_or_throw(
+                            js_string!(line_id.as_str()),
+                            PropertyDescriptor::builder()
+                                .get(
+                                    NativeFunction::from_copy_closure(move |this, _, ctx| {
+                                        this.as_object().unwrap().get(index, ctx)
+                                    })
+                                    .to_js_function(context.realm()),
+                                )
+                                .enumerable(true)
+                                .configurable(false)
+                                .build(),
+                            context,
+                        )?;
+                    }
+
+                    lines_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                    Ok(lines_obj.into())
+                },
+            )
+        }
+    }
+
+    /// A JS `Temporal.Instant` of `epoch_millis`, the milliseconds since the Unix epoch: the
+    /// same precision as `Temporal.Now.instant()`, so an instant taken now equals it.
+    fn create_instant(epoch_millis: i64, context: &mut Context) -> JsResult<JsValue> {
+        let instant = context
+            .global_object()
+            .get(js_string!("Temporal"), context)?
+            .to_object(context)?
+            .get(js_string!("Instant"), context)?
+            .to_object(context)?;
+        let from_epoch_millis = instant
+            .get(js_string!("fromEpochMilliseconds"), context)?
+            .as_callable()
+            .expect("Temporal.Instant.fromEpochMilliseconds is a function");
+        from_epoch_millis.call(
+            &instant.into(),
+            &[JsValue::from(epoch_millis as f64)],
+            context,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boa_engine::property::PropertyKey;
+
+    /// `dialogue` keeps args from taking a global the engine defines; its list must cover
+    /// every property of Boa's global object.
+    #[test]
+    fn no_arg_can_take_a_builtin_global() {
+        let mut context = Context::default();
+        let keys = context
+            .global_object()
+            .own_property_keys(&mut context)
+            .unwrap();
+        let names: Vec<String> = keys
+            .iter()
+            .filter_map(|key| match key {
+                PropertyKey::String(name) => Some(name.to_std_string_escaped()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.iter().any(|name| name == "Date"), "{names:?}");
+        let accepted: Vec<&String> = names
+            .iter()
+            .filter(|name| name.parse::<dialogue::ParamName>().is_ok())
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "add these to dialogue::JS_BUILTIN_GLOBALS: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn runtime_globals_are_defined() {
+        let mut boa_ctx = BoaCtx::new(Clock::default());
+        boa_ctx
+            .define_properties(
+                Rc::new(RefCell::new(Data::default())),
+                "en".parse().unwrap(),
+                Engine::default(),
+            )
+            .unwrap();
+        for name in dialogue::RUNTIME_GLOBALS {
+            let defined = boa_ctx
+                .context
+                .global_object()
+                .has_own_property(js_string!(name), &mut boa_ctx.context)
+                .unwrap();
+            assert!(defined, "{name}");
+        }
+    }
+}
