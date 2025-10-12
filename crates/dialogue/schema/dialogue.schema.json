@@ -1,0 +1,615 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/dialogue.schema.json",
+  "title": "diavolo dialogue",
+  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, declared and non-recursive types, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["nodes"],
+  "properties": {
+    "$schema": {
+      "description": "URL or path of the JSON Schema this file follows. Editor hint only; ignored by the parser.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Format version the file is written in, MAJOR.MINOR as a quoted string ('1.0', not 1.0). A parser reads every MINOR of its MAJOR up to its own: declare the version whose features the file uses, so that an older parser reports it is too old. Optional.",
+      "type": "string",
+      "enum": ["1.0"]
+    },
+    "name": {
+      "description": "Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace.",
+      "type": "string",
+      "pattern": "^[^\\s\\u0085](?:[\\s\\S]*[^\\s\\u0085])?$"
+    },
+    "actor": {
+      "type": "object",
+      "description": "Every key is optional, but `actor` must not be empty: leave it out to use the defaults.",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "count": {
+          "description": "Number of actors. Actor IDs are 0 … count - 1. Defaults to 0: messages without an owner need no actor.",
+          "$ref": "#/$defs/u8"
+        }
+      }
+    },
+    "params": {
+      "description": "Params the host gives values for (its args). Every declared param is required.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/paramName" },
+      "additionalProperties": { "$ref": "#/$defs/paramVar" }
+    },
+    "types": {
+      "description": "Record types the params use by name (`quest: Quest`, `quests: list<Quest>`). A type must not contain itself, through its fields or theirs; every type a param or a field names must be declared here. Both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/typeName" },
+      "additionalProperties": { "$ref": "#/$defs/recordType" }
+    },
+    "nodes": {
+      "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
+      "type": "object",
+      "required": ["main"],
+      "propertyNames": { "$ref": "#/$defs/nodeKey" },
+      "properties": {
+        "main": {
+          "$ref": "#/$defs/node",
+          "not": {
+            "type": "object",
+            "required": ["params"],
+            "properties": { "params": { "minProperties": 1 } }
+          }
+        }
+      },
+      "additionalProperties": { "$ref": "#/$defs/node" }
+    }
+  },
+  "$defs": {
+    "u8": { "type": "integer", "minimum": 0, "maximum": 255 },
+
+    "paramVar": {
+      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. A `mut` map or record can be written into; a list is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
+      "type": "string",
+      "pattern": "^(mut )?((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+    },
+
+    "paramType": {
+      "description": "A type: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. That `<` and `>` pair up is checked by the parser.",
+      "type": "string",
+      "pattern": "^((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+    },
+
+    "typeName": {
+      "description": "Name of a record type. Starts with an uppercase ASCII letter, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9_]*$"
+    },
+
+    "recordType": {
+      "description": "Fields of a record type and their types. A field written with `?` after its name (`due?`) may be left out of a value.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\??$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/paramType" }
+    },
+
+    "node": {
+      "description": "A node: its lines, or, when it takes params, a map of `params` and `lines`.",
+      "oneOf": [
+        { "$ref": "#/$defs/lines" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lines"],
+          "properties": {
+            "params": {
+              "description": "Params a `call` of the node gives values for (its `args`), read as `params.<name>`. Never `mut`.",
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/paramName" },
+              "additionalProperties": { "$ref": "#/$defs/paramType" }
+            },
+            "lines": { "$ref": "#/$defs/lines" }
+          }
+        }
+      ]
+    },
+
+    "lines": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/line" }
+    },
+
+    "line": {
+      "description": "A line has exactly one of: message, choice, selection, confirm, eval, goto, call, return, exit.",
+      "type": "object",
+      "oneOf": [
+        { "$ref": "#/$defs/messageLine" },
+        { "$ref": "#/$defs/confirmLine" },
+        { "$ref": "#/$defs/choiceLine" },
+        { "$ref": "#/$defs/selectionLine" },
+        { "$ref": "#/$defs/evalLine" },
+        { "$ref": "#/$defs/gotoLine" },
+        { "$ref": "#/$defs/callLine" },
+        { "$ref": "#/$defs/returnLine" },
+        { "$ref": "#/$defs/exitLine" }
+      ]
+    },
+
+    "nodeKey": {
+      "description": "Name of a node. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "paramName": {
+      "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params, realtime) or a built-in global (Date, Math, undefined, ...).",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "not": {
+        "enum": [
+          "lines", "self", "prev", "next", "actors", "params", "realtime",
+          "await", "break", "case", "catch", "class", "const", "continue", "debugger",
+          "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
+          "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
+          "let", "new", "null", "package", "private", "protected", "public", "return",
+          "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void",
+          "while", "with", "yield",
+          "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array",
+          "BigUint64Array", "Boolean", "DataView", "Date", "Error", "EvalError",
+          "FinalizationRegistry", "Float16Array", "Float32Array", "Float64Array", "Function",
+          "Infinity", "Int16Array", "Int32Array", "Int8Array", "Intl", "Iterator", "JSON",
+          "Map", "Math", "NaN", "Number", "Object", "Promise", "Proxy", "RangeError",
+          "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String",
+          "Symbol", "SyntaxError", "Temporal", "TypeError", "TypedArray", "URIError",
+          "Uint16Array", "Uint32Array", "Uint8Array", "Uint8ClampedArray", "WeakMap",
+          "WeakRef", "WeakSet", "decodeURI", "decodeURIComponent", "encodeURI",
+          "encodeURIComponent", "escape", "eval", "globalThis", "isFinite", "isNaN",
+          "parseFloat", "parseInt", "undefined", "unescape"
+        ]
+      }
+    },
+    "lineId": {
+      "description": "Name of the line, unique within its node. Used by `goto` and `lines.<id>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "lineIf": {
+      "description": "JavaScript expression evaluated before the line runs: the line runs when it is true and is skipped when it is false. Any other value (even a truthy or falsy one such as 1, '' or undefined) is an error.",
+      "$ref": "#/$defs/jsCode"
+    },
+    "jsCode": {
+      "description": "JavaScript code. Must not be empty or blank, nor hold a bidirectional control (U+202A to U+202E, U+2066 to U+2069) as written: in a string, write one as an escape such as \\u2067.",
+      "type": "string",
+      "allOf": [
+        { "pattern": "[^\\s\\u0085]" },
+        { "pattern": "^[^\\u202A-\\u202E\\u2066-\\u2069]*$" }
+      ]
+    },
+    "owner": {
+      "description": "Actor ID of the speaker (less than actor.count). Leave it out for a message no actor speaks: narration, or a system message (options.kind: system), which must not have one.",
+      "$ref": "#/$defs/u8"
+    },
+
+    "messageLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "message": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/messageOptions" }
+      }
+    },
+    "confirmLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["confirm"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "confirm": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/confirmOptions" }
+      }
+    },
+    "choiceLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["choice"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "choice": {
+          "oneOf": [
+            { "$ref": "#/$defs/choiceTexts" },
+            {
+              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique) and `text` (a string, or an object of language tag to string), and no other property. `options.default`, if written, must be one of the keys.",
+              "$ref": "#/$defs/jsCode"
+            }
+          ]
+        },
+        "options": { "$ref": "#/$defs/choiceOptions" }
+      }
+    },
+    "selectionLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selection"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "selection": {
+          "oneOf": [
+            { "$ref": "#/$defs/choiceTexts" },
+            {
+              "description": "JavaScript expression evaluated each time the line is reached, giving an array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `min` and `max` (with `options.quantity`) and `initial` (an integer, or a boolean). `options.initial` and `options.quantity.items` cannot be written with it.",
+              "$ref": "#/$defs/jsCode"
+            }
+          ]
+        },
+        "options": { "$ref": "#/$defs/selectionOptions" }
+      },
+      "if": {
+        "required": ["selection"],
+        "properties": { "selection": { "type": "string" } }
+      },
+      "then": {
+        "description": "Items from an expression are known only when the line is reached: options that name them cannot be written.",
+        "properties": {
+          "options": {
+            "not": {
+              "anyOf": [
+                { "required": ["initial"] },
+                {
+                  "required": ["quantity"],
+                  "properties": { "quantity": { "required": ["items"] } }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "evalLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eval"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "eval": {
+          "description": "JavaScript script: any statements.",
+          "$ref": "#/$defs/jsCode"
+        }
+      }
+    },
+    "gotoLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["goto"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "goto": {
+          "description": "Line index or line id in the current node, as a number or a text. A text in canonical decimal form (`0`, or digits not starting with `0`) is an index. A text with ${...} is a template, evaluated when the line is run, whose result is read the same way; any other text is read once its escapes are resolved.",
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            {
+              "$ref": "#/$defs/text",
+              "anyOf": [
+                { "pattern": "^(0|[1-9][0-9]*)$" },
+                { "$ref": "#/$defs/lineId" },
+                { "pattern": "\\$\\{|[\\\\`]" }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "callLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "call": {
+          "description": "Name of the node to call, as a text. A value with ${...} is a template evaluated when the line is run; any other value, once its escapes are resolved, must name a node.",
+          "$ref": "#/$defs/text",
+          "anyOf": [
+            { "$ref": "#/$defs/nodeKey" },
+            { "pattern": "\\$\\{|[\\\\`]" }
+          ]
+        },
+        "args": {
+          "description": "A value for each param of the called node, each evaluated as one JavaScript expression as `return` is. null gives undefined.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/paramName" },
+          "additionalProperties": {
+            "anyOf": [
+              { "$ref": "#/$defs/jsCode" },
+              { "type": ["number", "boolean", "null"] }
+            ]
+          }
+        }
+      }
+    },
+    "returnLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["return"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "return": {
+          "description": "Returned value, evaluated as one JavaScript expression. null returns undefined.",
+          "anyOf": [
+            { "$ref": "#/$defs/jsCode" },
+            { "type": ["number", "boolean", "null"] }
+          ]
+        }
+      }
+    },
+    "exitLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "exit": {
+          "description": "Exit code from 0 to 255, written without a decimal point, or a JavaScript expression whose result must be such a number.",
+          "oneOf": [
+            { "$ref": "#/$defs/jsCode" },
+            { "$ref": "#/$defs/u8" }
+          ]
+        }
+      }
+    },
+
+    "text": {
+      "description": "The body of a template literal: write a backtick as \\`. It holds no control character but tab and line feed, and no bidirectional control (U+202A to U+202E, U+2066 to U+2069) or U+FEFF as written: write those as escapes such as \\u2067.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]*$"
+    },
+
+    "texts": {
+      "description": "A text, or texts keyed by BCP 47 language tag.",
+      "oneOf": [
+        { "$ref": "#/$defs/text" },
+        {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^(?:[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*|[IiXx](?:-[A-Za-z0-9]{1,8})+)$"
+          },
+          "additionalProperties": { "$ref": "#/$defs/text" }
+        }
+      ]
+    },
+
+    "messageOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "speech (default): part of the story, an actor's line or narration. system: a message from the game itself (e.g. \"Save the game?\"), with no owner; a host may refuse dialogues that contain one.",
+          "enum": ["speech", "system"]
+        },
+        "emotion": { "type": "string" },
+        "speed": {
+          "description": "Typing speed factor.",
+          "type": "number"
+        },
+        "font": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "weight": { "type": "integer", "minimum": 0, "maximum": 65535 },
+            "color": { "type": "string" },
+            "size": { "type": "number" }
+          }
+        },
+        "listeners": {
+          "description": "Actor IDs of the listeners.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/u8" }
+        }
+      }
+    },
+
+    "confirmOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "response": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["yes", "no"],
+          "properties": {
+            "yes": { "$ref": "#/$defs/texts" },
+            "no": { "$ref": "#/$defs/texts" }
+          }
+        },
+        "message": { "$ref": "#/$defs/messageOptions" }
+      }
+    },
+
+    "itemKey": {
+      "description": "Key of an item of a choice or a selection. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`; or an index such as \"0\" or \"12\" (no leading zeros), as the keys of a list of items are. Always a string, also in expressions: for a list choice, `lines.<id>.selected` is \"0\", not 0.",
+      "type": "string",
+      "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*|0|[1-9][0-9]*)$"
+    },
+
+    "choiceTexts": {
+      "description": "Map of item key to text, or a list (keys become \"0\", \"1\", …).",
+      "oneOf": [
+        {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/itemKey" },
+          "additionalProperties": { "$ref": "#/$defs/texts" }
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/texts" }
+        }
+      ]
+    },
+
+    "choiceOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "description": "A message shown with the choices. Its text goes under `texts`.",
+          "$ref": "#/$defs/optionsMessage"
+        },
+        "default": {
+          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "$ref": "#/$defs/itemKey"
+        },
+        "timeout": {
+          "description": "Seconds, from 0 and less than 2^64.",
+          "type": "number",
+          "minimum": 0,
+          "exclusiveMaximum": 18446744073709551616
+        }
+      }
+    },
+
+    "selectionOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "dependentSchemas": {
+        "initial": {
+          "if": { "required": ["quantity"] },
+          "then": {
+            "description": "With `quantity`, `initial` is a map of key to quantity.",
+            "properties": { "initial": { "type": "object" } }
+          },
+          "else": {
+            "description": "Without `quantity`, `initial` is a list of keys.",
+            "properties": { "initial": { "type": "array" } }
+          }
+        }
+      },
+      "properties": {
+        "message": {
+          "description": "A message shown with the items. Its text goes under `texts`.",
+          "$ref": "#/$defs/optionsMessage"
+        },
+        "quantity": {
+          "description": "Lets each item take a quantity in a range, not only 0 or 1. 0 leaves an item unselected, so every range must include it.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "description": "The least quantity of every item (default 0).",
+              "$ref": "#/$defs/quantityMin"
+            },
+            "max": {
+              "description": "The most quantity of every item (default 1).",
+              "$ref": "#/$defs/quantityMax"
+            },
+            "items": {
+              "description": "The range of some items, by key, in place of `min` and `max`. A bound an item leaves out is the line's. Each key must be one of the item keys.",
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/itemKey" },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "min": { "$ref": "#/$defs/quantityMin" },
+                  "max": { "$ref": "#/$defs/quantityMax" }
+                }
+              }
+            },
+            "total": {
+              "description": "The range of the sum of every item's quantity, negative ones included. Unlike an item's range it need not include 0. Where both ends are numbers, `min` must not be above `max`.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min": { "$ref": "#/$defs/quantityBound" },
+                "max": { "$ref": "#/$defs/quantityBound" }
+              }
+            }
+          }
+        },
+        "initial": {
+          "description": "What is selected when the line is reached: a list of keys without `quantity`, a map of key to quantity with it. Each key must be one of the item keys, each quantity in its item's range, and no more than `max` items selected.",
+          "oneOf": [
+            {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/itemKey" }
+            },
+            {
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/itemKey" },
+              "additionalProperties": { "$ref": "#/$defs/quantity" }
+            }
+          ]
+        },
+        "min": {
+          "description": "How many items must be selected to commit. Not above `max`, nor above the number of items.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "description": "How many items may be selected at once.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "valid": {
+          "description": "JavaScript expression evaluated when the player commits, with the quantities about to be committed as `self.selected` and `self.quantities`: false refuses the commit, true lets it through. Any other value is an error.",
+          "$ref": "#/$defs/jsCode"
+        }
+      }
+    },
+
+    "quantity": {
+      "description": "A quantity of a selection item: an integer that JavaScript holds exactly.",
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+
+    "quantityBound": {
+      "description": "A quantity, or a JavaScript expression evaluated when the line is reached, whose value must be one.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity" },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+    "quantityMin": {
+      "description": "The least quantity of an item: a number not above 0, or a JavaScript expression evaluated when the line is reached, whose value must be such an integer.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity", "maximum": 0 },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+    "quantityMax": {
+      "description": "The most quantity of an item: a number not below 0, or a JavaScript expression evaluated when the line is reached, whose value must be such an integer.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity", "minimum": 0 },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+
+    "optionsMessage": {
+      "description": "A message written in a line's `options`: its text goes under `texts`, and it accepts `owner` and the same `options` as a message line.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texts"],
+      "properties": {
+        "texts": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/messageOptions" }
+      }
+    }
+  }
+}

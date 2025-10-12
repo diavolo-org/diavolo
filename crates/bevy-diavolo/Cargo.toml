@@ -1,0 +1,30 @@
+[package]
+name = "bevy-diavolo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Bevy plugin for running diavolo dialogues"
+
+[features]
+default = ["asset", "input"]
+## Loads dialogue files as Bevy assets (`DialogueAsset`).
+asset = ["bevy/bevy_asset", "dep:thiserror"]
+## Default input bindings for keyboard, mouse and gamepad (`DiavoloInputPlugin`).
+input = ["bevy/keyboard", "bevy/mouse", "bevy/gamepad"]
+## For the examples: turns on Bevy's default features (rendering, UI, windows and so on).
+examples = ["asset", "input", "bevy/default"]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["std"] }
+diavolo-player.workspace = true
+thiserror = { workspace = true, optional = true }
+
+[[example]]
+name = "ui"
+required-features = ["examples"]
+
+[lints]
+workspace = true

@@ -1,0 +1,786 @@
+# diavolo-dialogue
+
+Data model and YAML format for diavolo dialogue scripts.
+
+```rust
+use diavolo_dialogue::Dialogue;
+
+let dialogue: Dialogue = "nodes:\n  main:\n  - message: Hello world\n".parse()?;
+```
+
+`Dialogue::from_yaml` (also `str::parse`) parses the text and then validates it (see [Validation](#validation)). A `Dialogue` is always valid: its fields are read through methods, and to change one, take it apart with `into_parts` and put it back with `Dialogue::from_parts`, which validates it again.
+
+A failed validation is `ParseDialogueError::Validation` with every contradiction found (`ValidationErrors`), each with its kind, its line (`main[2]`) and, when read from text, its line and column in the text. Deserializing through serde (`serde_yaml::from_str`) validates too, but reports the contradictions as a message only.
+
+## File naming
+
+Name dialogue files `<name>.dialogue.yml`, e.g. `intro.dialogue.yml`. The parser does not look at the file name, but this pattern lets editors pick the [JSON Schema](#json-schema) by file name, and bevy-diavolo loads only files with this extension.
+
+## Example
+
+### Hello world
+
+```yaml
+nodes:
+  main:
+  - message: Hello world
+```
+
+### Feature tour
+
+A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, and `goto`, `call`, `return` and `exit` with templates and expressions.
+
+<!-- allow-non-english: shows multilingual texts -->
+```yaml
+$schema: ./dialogue.schema.json
+version: '1.0'
+name: Village shop
+actor:
+  count: 2  # 0: the player, 1: the shopkeeper
+types:
+  Quest:
+    id: string
+    title: string
+    reward: integer
+    due?: integer
+params:
+  player_name: string
+  quests: list<Quest>
+  gold: mut integer
+  inventory: mut map<integer>
+  visits: mut integer
+nodes:
+  main:
+  - message: It was a quiet morning in the village.
+  - owner: 1
+    message:
+      en: Welcome, ${player_name}! You have ${gold}G.
+      ja: いらっしゃい、${player_name}さん！所持金は${gold}Gだね。
+    options:
+      emotion: happy
+      speed: 1.2
+      font:
+        weight: 700
+        color: "#ffcc00"
+        size: 28
+      listeners: [0]
+  - eval: visits += 1
+  - if: visits > 1
+    owner: 1
+    message:
+      en: Back again? That makes ${visits} visits.
+      ja: また来てくれたね。${visits}回目だ。
+  - id: menu
+    choice:
+      buy: { en: Buy, ja: 買う }
+      quest: { en: Quests, ja: 依頼 }
+      leave: { en: Leave, ja: 立ち去る }
+    options:
+      message:
+        owner: 1
+        texts:
+          en: What can I do for you?
+          ja: 何にする？
+      default: leave
+      timeout: 30
+  - call: '${lines.menu.selected === "leave" ? "farewell" : lines.menu.selected}'
+  - if: lines.menu.selected !== "leave"
+    goto: menu
+  - id: save
+    confirm:
+      en: Save the game?
+      ja: セーブしますか？
+    options:
+      response:
+        yes: { en: Save, ja: セーブする }
+        no: { en: Don't save, ja: セーブしない }
+      message:
+        kind: system
+  - exit: 'lines.save.approved ? 1 : 0'  # 1 asks the host to save
+
+  buy:
+  - id: cart
+    selection:
+      potion: { en: Potion (50G), ja: ポーション (50G) }
+      ether: { en: Ether (200G), ja: エーテル (200G) }
+      herb: Herb (10G)
+    options:
+      message:
+        owner: 1
+        texts:
+          en: How many would you like?
+          ja: いくつ買う？
+      quantity:
+        max: 9
+        items:
+          ether: { max: 'Math.max(0, Math.min(3, Math.floor(gold / 200)))' }
+        total: { max: 10 }
+      initial: { potion: 1 }
+      max: 2
+      valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0) + 10 * (self.quantities.herb ?? 0)'
+  - if: lines.cart.selected.length === 0
+    return: false
+  - id: paid
+    call: pay
+    args:
+      amount: '50 * (lines.cart.quantities.potion ?? 0) + 200 * (lines.cart.quantities.ether ?? 0) + 10 * (lines.cart.quantities.herb ?? 0)'
+  - eval: |
+      for (const [key, count] of Object.entries(lines.cart.quantities)) {
+        inventory[key] = (inventory[key] ?? 0) + count;
+      }
+  - owner: 1
+    message:
+      en: Thank you! You have ${lines.paid.returned}G left.
+      ja: 毎度あり！残りは${lines.paid.returned}Gだよ。
+  - return: true
+
+  pay:
+    params:
+      amount: integer
+    lines:
+    - eval: gold -= params.amount
+    - return: gold
+
+  quest:
+  - id: board
+    choice: '[...quests.map(q => ({ key: q.id, text: q.title })), { key: "back", text: { en: "Back", ja: "戻る" } }]'
+    options:
+      default: back
+      timeout: 20.5
+  - if: lines.board.selected === "back"
+    return: null
+  - id: chosen
+    eval: quests.find(q => q.id === lines.board.selected)
+  - id: accept
+    owner: 0
+    confirm:
+      en: Take "${lines.chosen.value.title}" for ${lines.chosen.value.reward}G?
+      ja: 「${lines.chosen.value.title}」を${lines.chosen.value.reward}Gで受ける？
+    options:
+      response:
+        yes: { en: Take it, ja: 受ける }
+        no: { en: Not now, ja: やめておく }
+      message:
+        emotion: thinking
+  - if: lines.accept.rejected
+    goto: '${lines.board.visited_count < 3 ? "board" : "give_up"}'
+  - owner: 1
+    message:
+      en: Good luck out there!
+      ja: 気をつけて行っておいで！
+  - return: true
+  - id: give_up
+    owner: 1
+    message:
+      en: Come back when you have made up your mind.
+      ja: 決まったらまたおいで。
+  - return: false
+
+  farewell:
+  - id: words
+    choice:
+    - { en: Goodbye., ja: さようなら。 }
+    - { en: See you tomorrow., ja: また明日。 }
+    options:
+      default: '0'
+      timeout: 5
+  - owner: 1
+    message: '${lines.words.selected === "1" ? "See you tomorrow!" : "Take care."}'
+```
+
+## Top-level keys
+
+| Key | Required | Description |
+|---|---|---|
+| `$schema` | no | URL or path of the JSON Schema the file follows. Editor hint only; kept on round-trip, otherwise ignored. |
+| `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '1.0'`. See [Format version](#format-version). |
+| `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
+| `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
+| `types` | no | Record types the params use by name, in declaration order. See [Compound types](#compound-types). |
+| `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
+| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
+
+## Format version
+
+`version` declares which version of this format the file is written in. A new MINOR only adds to the format (a key, a line type, an option); a new MAJOR may change what a file means. A parser reads every file of its MAJOR up to its own MINOR, so declare the version whose features the file uses: a parser too old for it then says so (`format version 1.3 is not supported: this diavolo reads 1.0 to 1.0; update diavolo to read this file`) instead of failing on a key it does not know. A file with no `version` is read as any version the parser reads.
+
+The current format version is `1.0`. It is versioned apart from the crates: a crate release changes it only when the format changes.
+
+Quote it: YAML reads `1.0` as the number 1, and `1.10` as `1.1`.
+
+## Names
+
+Node names, line ids, item keys and param names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
+
+Unknown top-level keys are rejected.
+
+## Params
+
+Each param is declared as `<name>: [mut ]<type>`. The host gives each one a value, its arg, when the dialogue starts.
+
+| Type | JSON type |
+|---|---|
+| `string` | string |
+| `integer` | integer |
+| `number` | number |
+| `boolean` | boolean |
+| `list<T>` | array of values of type `T` |
+| `map<T>` | object whose values are of type `T`, under keys the value decides |
+| a type declared under `types`, such as `Quest` | object with the fields of the type |
+
+Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
+
+Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`, `realtime`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+
+### Compound types
+
+`list<T>` and `map<T>` take any type as `T`, `list<map<integer>>` included. A record type is declared under the top-level `types` key, by a name starting with an uppercase letter, as a map of its field names to their types; a field written with `?` after its name may be left out:
+
+```yaml
+types:
+  Quest:
+    id: string
+    reward: integer
+    due?: integer
+    tags: list<string>
+params:
+  quests: mut list<Quest>
+  bag: map<integer>
+```
+
+A value is checked down to its fields when the host gives it and when the dialogue assigns it:
+
+- A record has every field that is not optional, and no other. `null` is no value of any type: leave an optional field out instead, and it is then absent (`quest.due` is `undefined`).
+- The keys of a map follow the rule for [names](#names): `potion` is a key, but `"1"` or `"a b"` are not.
+- A list or a map may be empty.
+
+An error says where in the value it is, as in ``arg 'quests' at [2].reward expects a safe integer, got "100"``.
+
+A record type must be declared, and must not contain itself, through its fields or theirs (`children: list<Tree>` in `Tree`). Neither may a field be `mut`: `mut` is written on a param, for the whole of its value.
+
+In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). Reading a param twice gives the same object.
+
+A param that is not `mut` is frozen, down to its values: writing into it (`bag.potion = 1`) has no effect, as assigning it has none.
+
+A `mut` one can be written into, and each write is checked against its type, as an assignment of the whole param is:
+
+```yaml
+- eval: inventory.potion -= 1
+- eval: player.bag.ether = 3
+- eval: player.quests[0].reward = 20
+- eval: delete inventory.herb
+```
+
+- A key of a map can be set or `delete`d. A field of a record can be set, and `delete`d only if it is optional.
+- A list is changed only by assigning a whole new value to the param, or to the field or key that holds it: writing an element or the `length` of a list, `push` and `splice` included, throws. A map or a record in a list can be written into.
+- `Object.defineProperty`, `Object.freeze` and `Object.setPrototypeOf` throw: a value is changed only by assignment.
+- A write that does not fit the type throws, and changes nothing.
+
+```yaml
+- eval: player.quests = [...player.quests, { id: "new", reward: 10 }]
+- eval: quests = quests.filter(q => q.id !== "done")
+```
+
+An object read from a `mut` param always shows the param's current value there, even after the param is assigned a new value. The host is told of a change with the whole new value of the param, even when only one of its values was written.
+
+### Node params
+
+A node other than `main` may take params too. It is then written as a map of `params` and `lines`; a node with no params is written as a list of its lines, as before.
+
+```yaml
+nodes:
+  main:
+  - call: greet
+    args:
+      name: player_name
+      times: 2
+  greet:
+    params:
+      name: string
+      times: integer
+    lines:
+    - message: 'Hello, ${params.name}!'
+```
+
+A node's params are declared as the dialogue's are, with the same types (the dialogue's `types` included) and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
+
+## Lines
+
+Every line has exactly one of these keys, which decides its type:
+
+| Key | Description | Can be used with |
+|---|---|---|
+| `message` | Shows a message. | `owner`, `options` |
+| `choice` | Shows choices and waits for a selection. | `options` |
+| `selection` | Shows items to select any number of, and waits for them to be committed. | `options` |
+| `confirm` | Asks a yes/no question. | `owner`, `options` |
+| `eval` | Runs a JavaScript statement. | |
+| `goto` | Jumps to a line in the current node. | |
+| `call` | Calls another node. | |
+| `return` | Returns from the current node with a value. | |
+| `exit` | Ends the whole dialogue with an exit code. | |
+
+Any line can also have:
+
+- `id`: a name for the line, used by `goto` and by `lines.<id>` in expressions. It must be unique within the node, and follow the rule for [names](#names) (`choice_a`); it cannot start with a digit, so it is never read as a line index.
+- `if`: a JavaScript expression, evaluated just before the line runs. The line runs if it evaluates to `true` and is skipped if it evaluates to `false`. Any other value is an error, even a truthy or falsy one such as `1`, `''` or `undefined`: write `count > 0`, not `count`. It must not be empty, and a syntax error in it is a parse error, not an error when the line is reached.
+
+Any other key is rejected.
+
+### Texts
+
+Wherever text is expected (`message`, `confirm`, choice items, `options.message.texts`, `options.response.yes/no`), either form is accepted:
+
+```yaml
+message: Hello            # one text, shown whatever the language
+```
+
+<!-- allow-non-english: shows a multilingual text -->
+```yaml
+message:                  # multilingual, keyed by BCP 47 language tag
+  en: Hello
+  ja: こんにちは
+```
+
+A multilingual text needs at least one language. When it has no text for the language being shown, the text for a less specific tag is used (`en-US` uses `en`); failing that, the English text (`en`, or English of any region such as `en-GB`), and without English the text of the language first in tag order (`de` before `ja`, however they are written). Actors' names per language fall back the same way. Tags are canonicalized (`en-us` is read as `en-US`, `iw` as `he`), and two tags that name the same language are an error.
+
+Text is evaluated as a JavaScript template literal, so `${expression}` is replaced with the value of the expression (e.g. `Hello ${player_name}`).
+
+A text is parsed as the body of a template literal when the dialogue is loaded, so these are parse errors:
+
+- A `` ` `` outside `${...}`: write it as `` \` ``.
+- An escape a template literal does not accept, such as `\x4` or `\01`, or a `\` at the end.
+- A `${` with no matching `}`, or one whose expression is not valid JavaScript.
+- An escape for half a surrogate pair (`\uD800`) in a text with no `${...}`.
+- A control character other than tab and line feed, written as is or, in a text with no `${...}`, as an escape (`\0`, `\r`). Line breaks are line feeds only.
+- A bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), or U+FEFF, written as is: these cannot be seen, and can make the text or the code in `${...}` look other than it is ([Trojan Source](https://trojansource.codes/)). Write them as escapes instead (`\u2067`), as right-to-left text may need them. The marks U+200E, U+200F and U+061C are allowed as written.
+
+A text with no `${...}` runs no JavaScript: its escapes are resolved when it is loaded (`a\nb` is two lines, `\${x}` is `${x}` as written).
+
+An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in YAML, e.g. `'${ok ? "yes" : "no"}'`.
+
+### `message`
+
+```yaml
+- message: Hello
+  owner: 0
+  options:
+    emotion: happy
+    speed: 1.0
+    font:
+      weight: 700
+      color: "#ff0000"
+      size: 32
+    listeners: [1]
+```
+
+| Key | Description |
+|---|---|
+| `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
+| `options.kind` | `speech` (default) or `system`; see [Speakers](#speakers). |
+| `options.emotion` | Free-form string. |
+| `options.speed` | Typing speed factor (number). |
+| `options.font.weight` | Integer (e.g. `400`, `700`). |
+| `options.font.color` | String. |
+| `options.font.size` | Number. |
+| `options.listeners` | List of actor IDs. |
+
+All `options` keys are optional.
+
+#### Speakers
+
+A message is spoken by one of the dialogue's actors, or by none:
+
+| Message | Written as | What it is |
+|---|---|---|
+| An actor's line | `owner: <actor ID>` | Part of the story, spoken by that actor. |
+| Narration | no `owner` | Part of the story, spoken by no actor (e.g. "It was a quiet night."). |
+| System message | no `owner`, `options.kind: system` | A message from the game itself rather than from the story (e.g. "Save the game?"). It must not have an `owner`. |
+
+```yaml
+- message: It was a quiet night.
+- message: Hello.
+  owner: 0
+- confirm: Save the game?
+  options:
+    message:
+      kind: system
+```
+
+The host decides how each is shown (e.g. a name box for an actor, none for narration, a separate window for a system message). A host that runs dialogues it did not write itself, such as dialogues generated by an AI agent, can refuse those that contain system messages, so that only the game shows them. Text generated by an AI agent is best given to an actor (e.g. a guide character the host defines) rather than shown as narration or a system message.
+
+### `choice`
+
+Choices are a map of item key to text, or a list (keys become `"0"`, `"1"`, …). It must not be empty, and the same key must not appear twice.
+
+An item key follows the rule for [names](#names), or is an index without leading zeros (`"0"`, `"12"`) as the keys of a list choice are.
+
+An item key is always a string, also in expressions. For a list choice, compare `lines.<id>.selected` with `"0"`, `"1"`, …, not with numbers: `lines.choice_a.selected === "0"` is `true`, `lines.choice_a.selected === 0` is `false`. In the same way, `options.default` of a list choice is written `'1'`, not `1`.
+
+```yaml
+- choice:
+    tokyo: Tokyo
+    kyoto: Kyoto
+  options:
+    message:
+      owner: 0
+      texts: What is the capital of Japan?
+      options:
+        speed: 1.0
+    default: tokyo
+    timeout: 10.0
+```
+
+```yaml
+- choice:
+  - Yes
+  - No
+```
+
+| Key | Description |
+|---|---|
+| `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
+| `options.default` | Item key selected when the timeout expires. Must be one of the item keys. |
+| `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. |
+
+The selected key is available as `lines.<id>.selected`.
+
+#### Choices from an expression
+
+When the choices are not known until the line is reached, such as the quests open now, `choice` may be a string: a JavaScript expression evaluated each time the line is reached, which gives an array of choices. Quote it, as YAML would read `: ` in it as a key.
+
+```yaml
+- id: board
+  choice: '[...quests.map(q => ({ key: q.id, text: q.title })), { key: "later", text: "Later" }]'
+  options:
+    default: later
+    timeout: 10.0
+```
+
+Each choice is an object with a `key` and a `text`, and no other property, as a [selection's items from an expression](#items-from-an-expression) are. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item, and `options.default`, if written, must be one of the keys given.
+
+### `selection`
+
+Items are written as a [`choice`](#choice)'s are, with the same keys, or given by a JavaScript expression (see [Items from an expression](#items-from-an-expression)). The player selects and unselects items, as many as `options.max` at once, then commits once at least `options.min` are selected.
+
+```yaml
+- selection:
+    sword: Sword
+    shield: Shield
+    potion: Medicine
+  options:
+    message:
+      texts: Choose up to two things to take with you.
+    initial: [potion]
+    min: 1
+    max: 2
+```
+
+| Key | Description |
+|---|---|
+| `options.message` | A message shown with the items, as a choice's. The items can be selected once it has been shown in full. |
+| `options.quantity` | Lets each item take a quantity, not only be selected or not (see below). |
+| `options.initial` | What is selected when the line is reached: a list of keys, or with `quantity` a map of key to quantity. Each key must be one of the keys, written once, and no more than `max` selected. |
+| `options.min` | How many items must be selected to commit (default 0). Not above `max`, nor above the number of items. |
+| `options.max` | How many items may be selected at once (default: every item). At least 1. |
+| `options.valid` | A JavaScript expression checked when the player commits (see [Quantities](#quantities)). |
+
+The committed keys are available as `lines.<id>.selected`, an array in the order the items are written (`["sword", "potion"]`), so `lines.<id>.selected.includes("sword")` tells whether one was committed.
+
+#### Why a selection is a line
+
+Choosing what to take on a journey, whom to bring along, which evidence to present, or what to buy and sell in a shop is a dialogue too. The game puts a question, the player answers, and the answer decides what happens next. Only the type of the answer changes:
+
+| Line | Answer |
+|---|---|
+| `confirm` | yes or no |
+| `choice` | one key |
+| `selection` | a quantity for each key |
+
+Games usually build these as screens of their own, apart from the dialogue, for they need their own layout and their own data. Yet to the player, the shopkeeper's greeting, the purchase and "not enough gold" are one conversation. A selection line keeps them together, and splits the work this way:
+
+- **The dialogue decides what is asked**: the items, how many of each may be taken (`quantity`), how many in all (`min`, `max`, `quantity.total`), and which answers are refused (`valid`). The runner keeps the state and enforces these rules, so every host gets them right the same way.
+- **The game carries the answer out, and draws it**: a commit only records the answer, as `lines.<id>.selected` and `lines.<id>.quantities`. Changing the inventory or the gold is up to later lines (`eval`) or the host. How the items look (a list, a grid, icons, prices) is up to the host too, which reads them from the view.
+
+#### Quantities
+
+Each item of a selection has a quantity: an integer, 0 when it is not selected. Without `options.quantity` it is 0 or 1. With it, it is any integer in the item's range, negative ones included: a shop can let the player buy (`20`) or sell (`-20`) in one line.
+
+```yaml
+- selection:
+    potion: Potion
+    ether: Ether
+  options:
+    quantity:
+      min: -inventory.potion        # sell as many as the player has
+      max: 20
+      items:
+        ether: { min: 0, max: 'Math.floor(gold / 50)' }
+    initial: { potion: 3 }
+```
+
+| Key | Description |
+|---|---|
+| `options.quantity.min` | The least quantity of every item (default 0). Not above 0. |
+| `options.quantity.max` | The most quantity of every item (default 1). Not below 0. |
+| `options.quantity.items` | The range of some items, by key, with `min` and `max`; a bound left out is the line's. |
+| `options.quantity.total` | The range of the sum of every item's quantity, negative ones included, with `min` and `max` (each optional, unbounded where left out). |
+
+Every range includes 0, which leaves an item unselected, and lies within ±9007199254740991 (`Number.MAX_SAFE_INTEGER`). `options.min` and `options.max` count the items selected, whatever their quantities.
+
+A bound written as a string is a JavaScript [expression](#expressions), evaluated each time the line is reached, once for the line's own `min` and `max` and once for each item's: a shop's range can follow what the player has. Its value must be an integer within that range, `min` not above 0 and `max` not below it, or reaching the line is an error. A quantity in `initial` is checked against the bounds written as numbers when the dialogue is read; against one written as an expression, it is brought within the range when the line is reached (an initial `potion: -3` with `min: -inventory.potion` starts at `-1` when the player has one).
+
+`options.quantity.total` bounds the sum of the quantities: buying 5 and selling 3 sums to 2. Unlike an item's range it need not include 0 (`min: 1` makes the player take something), and its ends may be expressions too. The player cannot change a quantity so that the sum moves further outside the range, or jumps over it to the other side, and cannot commit until it is within. A sum outside from the start (e.g. with `min: 1` and nothing selected) may only move toward it.
+
+`options.valid` is a JavaScript expression evaluated when the player commits, after `min`, `max` and `total` are met, for what they cannot say, such as a price: in it, `self.selected` and `self.quantities` are what is about to be committed. `false` refuses the commit and the selection stays open (the host can tell the player why); `true` commits. Any other value is an error.
+
+```yaml
+- selection:
+    potion: Potion (50G)
+    ether: Ether (200G)
+  options:
+    quantity:
+      max: 9
+      total: { max: bag.room }
+    valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0)'
+```
+
+The committed quantities are available as `lines.<id>.quantities`, an object of key to quantity holding only the selected items, in the order they are written (`{"potion": -3}`). `selected` holds the same keys.
+
+#### Items from an expression
+
+When the items are not known until the line is reached, such as the player's own inventory to sell from, `selection` may be a string: a JavaScript expression evaluated each time the line is reached, which gives an array of items. Quote it, as YAML would read `: ` in it as a key.
+
+```yaml
+- id: sell
+  selection: 'inventory.map(item => ({ key: item.id, text: item.name, min: -item.count, max: 0 }))'
+  options:
+    quantity: {}
+    valid: ...
+```
+
+Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has only `key` and `text`):
+
+<!-- allow-non-english: shows a multilingual text -->
+| Property | Required | Value |
+| --- | --- | --- |
+| `key` | yes | A string, a valid key, unique among the items. |
+| `text` | yes | A string, or an object of language tag to string (`{ en: "Ether", ja: "エーテル" }`). |
+| `min`, `max` | no | The item's range, in place of `options.quantity.min` and `max`, under the same rules. Only with `options.quantity`. |
+| `initial` | no | The quantity it starts with: an integer, or `true` for 1. Brought within its range, as `options.initial` is. |
+
+The items are known only then, so they are checked then, and a wrong one stops the dialogue with an error saying which: not an array, a missing or invalid key, a key given twice, an unknown property, a bound on the wrong side of 0, `options.min` above the number of items, or more items starting selected than `options.max` allows. For the same reason `options.initial` and `options.quantity.items`, which name items, cannot be written: each item gives its own `initial`, `min` and `max`. The array may be empty: the selection is then committed with nothing selected, if `options.min` allows it.
+
+Without `options.max`, every item given may be selected.
+
+### `confirm`
+
+```yaml
+- confirm: Is this okay?
+  owner: 0
+  options:
+    response:
+      yes: Yes
+      no: No
+    message:
+      speed: 1.0
+```
+
+| Key | Description |
+|---|---|
+| `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
+| `options.response.yes` / `no` | Texts of the two answers. Both are required when `response` is given. |
+| `options.message` | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+
+The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
+
+### `eval`
+
+Runs the value as a JavaScript script (not a template). It may hold several statements.
+
+```yaml
+- eval: score += 10
+- eval: 'gold -= 30; bought = true'
+```
+
+### `goto`
+
+Jumps to a line in the current node, by index (counted from 0) or by `id`. The value is one of:
+
+- A number, or a string of digits without leading zeros (`'1'`, `'0'`): a line index. `'007'` is not accepted, as `lines['007']` is not a line either.
+- A line id (`choice_a`).
+- A template, a [text](#texts) containing `${...}`: evaluated when the line is run, and its result is read as an index or an id in the same way.
+
+A string with no `${...}` is a text too: its escapes are resolved before it is read (`'\x31'` is `1`).
+
+Any other string (`foo-bar`, `'+1'`, `'007'`) is a parse error. Fixed indexes and ids must name a line of the same node; this is checked when the dialogue is loaded. A template's result is checked when the line is run, and an unknown target is an error then.
+
+```yaml
+- goto: 0
+- goto: choice_a
+- goto: '${score > 10 ? "high" : "low"}'
+```
+
+### `call`
+
+Calls a node by name. When the called node returns (by `return` or by reaching its last line), execution continues with the next line. The value is a [text](#texts). With no `${...}`, it is the node name once its escapes are resolved (`'\x66oo'` is `foo`), and must follow the rule for [names](#names); otherwise it is evaluated as a template when the line is run, and its result is the node name.
+
+```yaml
+- call: foo
+- call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
+```
+
+The node called is available as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
+
+A node that takes [params](#node-params) is called with `args`: a value for each of its params, and for nothing else. Each value is evaluated as a JavaScript expression, as the value of `return` is, in the order written, before the node is called; its result must be of the param's type, as an arg from the host must.
+
+```yaml
+- call: greet
+  args:
+    name: '"Alice"'
+    times: score + 1
+```
+
+### `return`
+
+Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
+
+```yaml
+- return: 42
+- return: score > 10
+- return: '"done"'
+```
+
+Reaching the last line of a node returns `undefined`. Returning from `main` ends the dialogue.
+
+### `exit`
+
+Ends the whole dialogue. The value is an exit code from `0` to `255`, written without a decimal point, or a string evaluated as a JavaScript expression. The string's result must be a number that is an integer from `0` to `255`; any other result, such as `300`, `1.5` or `undefined`, is an error when the line runs.
+
+```yaml
+- exit: 0
+- exit: 'score > 10 ? 0 : 1'
+```
+
+## Expressions
+
+JavaScript is evaluated in these places:
+
+| Where | How |
+|---|---|
+| Texts, `goto`, `call` | Template literal: `${...}` is replaced |
+| `if`, `return`, `exit` (string), `args` of `call` | The whole value is one JavaScript expression |
+| `eval` | The whole value is a JavaScript script: any statements |
+
+An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. A script may hold any statements; its value is that of the last one. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
+
+These globals are available:
+
+| Global | Description |
+|---|---|
+| each of the dialogue's params | Its value. Writable if declared `mut`. |
+| `params` | The current node's params, by name (`params.name`). Read-only. |
+| `lines` | Lines of the current node, by index (`lines[0]`) and by `id` (`lines.choice_a`). |
+| `self` | The current line. |
+| `prev` | The previous line in the current node. |
+| `next` | The next line in the current node. |
+| `actors` | The actors the host gave, by actor ID (`actors[1]`), each with `id`, `name` and, if the host gave one, `data` (its own data about the actor, e.g. `actors[1].data.portrait`). In the text of one language `name` is the name in that language; elsewhere it is the name in the engine's language. Read-only. |
+| `realtime` | The real time: `realtime.now()` gives it as a `Temporal.Instant`, as the host's clock tells it now (in milliseconds). Unlike `Temporal.Now` and `Date.now()`, which give the dialogue's time, it moves while the game is paused and while a script runs, so it differs from run to run: it is for what really depends on the time of day or the date (`realtime.now().toZonedDateTimeISO('UTC').hour`), not for timing the dialogue. Read-only. |
+
+Each line object has:
+
+| Property | Lines | Description |
+|---|---|---|
+| `id` | all | Line ID, or `null` if none was given. |
+| `visited` | all | Whether the line has been visited. |
+| `visited_count` | all | Number of visits. |
+| `visited_in_call` / `visited_count_in_call` | all | The same, counting only the current call's own visits: not those of an earlier call of the node, nor of its nested calls when it calls itself. |
+| `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
+| `selected` | `choice` | Selected item key, a string (`"0"` for the first item of a list choice). |
+| `selected_at` | `choice` | `Temporal.Instant` of the selection. |
+| `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |
+| `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
+| `selected_at` | `selection` | `Temporal.Instant` of the commit. |
+| `approved` / `rejected` | `confirm` | The answer. |
+| `value` | `eval` | Value of the script on the last visit: that of its last statement. |
+| `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
+| `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
+| `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
+| `returned` | `call` | Value returned by the called node. |
+| `returned_at` | `call` | `Temporal.Instant` of the return. |
+
+Properties that have no value yet (e.g. `selected` before a selection) are `undefined`.
+
+The times (`selected_at`, `returned_at`) are on the dialogue's time, as `Temporal.Now.instant()` and `Date.now()` are: it only moves as the host advances it. An instant cannot be subtracted with `-`: take the time between two with `until`/`since`, e.g. `lines.b.selected_at.since(lines.a.selected_at).total('seconds')`, and compare them with `Temporal.Instant.compare(a, b)`.
+
+`visited`, `visited_count` and `entered_count` count every visit to the line; their `_in_call` forms count only the current call's. The other properties come from the line's latest visit by the current call of the node or by an earlier call; a node that calls itself does not see its nested calls' visits there, so after `call` returns, `returned` is what this call received.
+
+## Validation
+
+Parsing fails when:
+
+- `version` is not a quoted `MAJOR.MINOR`, or is a version the parser does not read. This is reported before anything else in the file.
+- `nodes.main` is missing or takes params, or a node name is written twice.
+- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
+- A node name, line id, item key or param name does not follow the rule for [names](#names).
+- A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
+- A line has none of, or more than one of, the line type keys.
+- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `selection` / `confirm`.
+- A choice or selection list or map is empty, or a map has the same key twice.
+- A param type is unknown, or names a record type not declared under `types`.
+- A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, a field is declared twice (`due` and `due?`), or a record type contains itself.
+- A selection's options contradict themselves or its items: `max` is 0, `min` is above `max` or above the number of items, `initial` names a key that is not an item, names one twice or selects more than `max`, `initial` is a map without `quantity` or a list with it, a quantity range leaves out 0, a quantity in `initial` is outside its range, `quantity.items` names a key that is not an item, or `quantity.total.min` is above `quantity.total.max`.
+- A selection whose items come from an expression has `options.initial` or `options.quantity.items`.
+- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities) is written with a decimal point (`1.0`).
+- `args` is used with a line other than `call`.
+- An `owner` is `actor.count` or greater.
+- A system message (`options.kind: system`) has an `owner`.
+- A choice's `options.default` is not one of its item keys.
+- Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
+- `options.timeout` is negative or too large.
+- A `goto` value is neither an index, a line id nor a template.
+- A `goto` with a fixed index or id names no line of its node.
+- A `call` value that is not a template names no node, or is empty.
+- A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
+- A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
+- JavaScript code (`if`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `return`, `exit`), or holds a bidirectional control as written.
+
+`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg is checked only when the line is run.
+
+## JSON Schema
+
+[`schema/dialogue.schema.json`](schema/dialogue.schema.json) describes the format for editors (completion and checks while writing YAML). With the YAML language server, put this at the top of a dialogue file:
+
+```yaml
+# yaml-language-server: $schema=<path or URL to>/dialogue.schema.json
+```
+
+Or map the [file naming](#file-naming) pattern to the schema in the editor settings, e.g. in VS Code with the YAML extension:
+
+```json
+"yaml.schemas": {
+  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"]
+}
+```
+
+The schema checks structure only. Whatever the schema rejects, the parser rejects too; these are checked by the parser alone:
+
+- An `owner` is `actor.count` or greater.
+- A system message (`options.kind: system`) has an `owner`.
+- A choice's `options.default` is not one of its item keys.
+- A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
+- Two lines in the same node have the same `id`.
+- A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a field is declared twice (`due` and `due?`), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
+- A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
+- A `call` value that is not a template names no node, or gives `args` that do not match its params.
+- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
+- JavaScript code has a syntax error, or is not one expression where one belongs.
+- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, and a selection's `min`, `max` and quantities.
+- An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
+- A param or a field names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
+
+The schema does check that a selection's `options.initial` is a list without `options.quantity` and a map with it, and that a selection whose items come from an expression has neither `options.initial` nor `options.quantity.items`.
+
+Both reject a key written with no value (`name:`, `speed: null`, `params:`, `main:`, `args:`): leave an optional key out instead, and write an empty map or list as `{}` or `[]`. And both take only a string where one is expected: quote `name: '1'`.
+
+`tests/schema.rs` checks the README examples, the tester example and a list of valid and invalid cases against both the schema and the parser. When the format changes, update the schema until those tests pass.

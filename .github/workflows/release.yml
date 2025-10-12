@@ -1,0 +1,185 @@
+# Publishes the workspace's crates to crates.io, then tags the commit v<version> and makes a
+# GitHub release of its changelog section. Design and steps: docs/releasing.md.
+#
+# Started by hand ("Run workflow"):
+# - release: from main, or from the release branch of an older line. Publishes the version in
+#   Cargo.toml.
+# - dry-run: from any branch. Builds what would be published, and publishes nothing.
+#
+# If publish fails part way, use "Re-run failed jobs": crates already on crates.io are
+# skipped.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do
+        type: choice
+        options: [dry-run, release]
+        default: dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.mode == 'dry-run' && format('release-dry-run-{0}', github.run_id) || 'release' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # CI's runs on the commit
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(cargo pkgid -p diavolo | sed 's/.*[@#]//')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "diavolo $version, mode $MODE, commit $GITHUB_SHA"
+        env:
+          MODE: ${{ inputs.mode }}
+
+      - name: Check that the version can be released
+        if: inputs.mode == 'release'
+        run: |
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+
+          # The line: 0.1 for 0.1.2. It is released from main until it has a branch.
+          core=${VERSION%%[-+]*}
+          branch="release/v${core%.*}"
+          if [ -z "$(git ls-remote --heads "$remote" "refs/heads/$branch")" ]; then
+            branch=main
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/$branch" ]; then
+            echo "::error::$VERSION is released from $branch only, not $GITHUB_REF; use dry-run on other branches"
+            exit 1
+          fi
+
+          if [ -n "$(git ls-remote --tags "$remote" "refs/tags/v$VERSION")" ]; then
+            echo "::error::tag v$VERSION exists: raise the version first"
+            exit 1
+          fi
+
+          # Tests are CI's (ci.yml), on the push of this commit to the branch: only its result
+          # is read.
+          ci=$(gh run list --workflow ci.yml --branch "$branch" --commit "$GITHUB_SHA" \
+            --event push --limit 1 \
+            --json status,conclusion,url --jq '.[0] // empty')
+          if [ -z "$ci" ]; then
+            echo "::error::CI has not run on $GITHUB_SHA in $branch"
+            exit 1
+          fi
+          if [ "$(jq -r .conclusion <<<"$ci")" != success ]; then
+            echo "::error::CI on $GITHUB_SHA is $(jq -r '.status + " " + .conclusion' <<<"$ci"), not passed: $(jq -r .url <<<"$ci")"
+            exit 1
+          fi
+
+          bash .github/scripts/release-notes.sh "$VERSION"
+          bash .github/scripts/unpublished-crates.sh "$VERSION" "$GITHUB_SHA"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  dry-run:
+    name: Dry run
+    if: inputs.mode == 'dry-run'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Publish nothing
+        run: cargo publish --workspace --locked --dry-run
+
+  publish:
+    name: Publish
+    if: inputs.mode == 'release'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # crates.io accepts the token of this environment only, and it waits for a reviewer.
+    environment: release
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # crates.io's trusted publishing
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      # None are left when the first version was published by hand (see docs/releasing.md), or
+      # when only the steps after publishing failed.
+      - name: List the crates to publish
+        id: crates
+        run: |
+          crates=$(bash .github/scripts/unpublished-crates.sh "$VERSION" "$GITHUB_SHA")
+          echo "crates=${crates//$'\n'/ }" >> "$GITHUB_OUTPUT"
+
+      # No cache: what is published is built from nothing.
+      - name: Build the crates
+        if: steps.crates.outputs.crates != ''
+        run: |
+          read -ra crates <<<"$CRATES"
+          cargo publish --locked --dry-run "${crates[@]/#/--package=}"
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+
+      # After the build, which runs the dependencies' build scripts: they never see the token.
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+        if: steps.crates.outputs.crates != ''
+
+      # In dependency order, which Cargo works out itself.
+      - name: Publish the crates
+        if: steps.crates.outputs.crates != ''
+        run: |
+          read -ra crates <<<"$CRATES"
+          cargo publish --locked --no-verify "${crates[@]/#/--package=}"
+        env:
+          CRATES: ${{ steps.crates.outputs.crates }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+      # Last, so that a tag only exists for a version that is wholly on crates.io.
+      - name: Tag and publish the release
+        run: |
+          bash .github/scripts/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "diavolo $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -1,0 +1,50 @@
+mod dialogue;
+
+// The crate's public API: every public item is listed here, and only here. A `pub` item a
+// module does not get listed is not reachable from outside, which `unreachable_pub` reports.
+
+pub use dialogue::actor_info::{ActorCount, ActorInfo};
+pub use dialogue::dialogue_name::DialogueName;
+pub use dialogue::format_version::{
+    FormatVersion, ParseFormatVersionError, UnsupportedVersionError,
+};
+pub use dialogue::hidden_char::{HiddenChar, find_hidden_in_name};
+pub use dialogue::ident::{Ident, ParseIdentError};
+pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLOBALS};
+pub use dialogue::line::{
+    Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Confirm, ConfirmOptions,
+    ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval, Exit, ExitValue,
+    FontProperties, Goto, GotoTarget, GotoValue, ItemKey, ItemQuantity, Items, Listeners,
+    MAX_QUANTITY, Message, MessageKind, MessageOptions, Owner, ParseGotoTargetError,
+    ParseItemKeyError, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return,
+    Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout, TotalQuantity,
+    TypingSpeedFactor,
+};
+pub use dialogue::line::{
+    JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,
+    ParseLineIdError, ParseLineIfError,
+};
+pub use dialogue::line_location::{DialogueLocation, LineLocation};
+pub use dialogue::name::{Name, ParseNameError};
+pub use dialogue::node::{MutableNodeParamError, Node};
+pub use dialogue::node_key::{NodeKey, ParseNodeKeyError};
+pub use dialogue::nodes::{Nodes, NodesError};
+pub use dialogue::params::{
+    DuplicateParamError, Mutability, ParamName, ParamType, ParamVar, Params, ParamsIter,
+    ParseParamNameError, ParseParamTypeError, ParseParamVarError,
+};
+pub use dialogue::texts::{
+    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText,
+    Text, Texts, fallback_language, lookup, lookup_ranges,
+};
+pub use dialogue::types::{
+    DuplicateFieldError, DuplicateTypeError, Field, FieldName, ParseFieldNameError,
+    ParseTypeNameError, RecordType, TypeName, Types,
+};
+pub use dialogue::{
+    Dialogue, DialogueParts, ParseDialogueError, SourcePosition, ValidationError,
+    ValidationErrorKind, ValidationErrors,
+};
+
+/// JSON Schema of the dialogue file format (`schema/dialogue.schema.json`).
+pub const JSON_SCHEMA: &str = include_str!("../schema/dialogue.schema.json");

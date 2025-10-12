@@ -1,0 +1,44 @@
+# What cargo-deny accepts in the dependency graph. CI runs it (see CONTRIBUTING.md).
+# https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+# Every platform's dependencies count, not only the host's.
+all-features = false
+
+[advisories]
+# Known vulnerabilities fail; so do crates RustSec marks unmaintained, when a workspace crate
+# depends on them directly (deeper ones are for their dependents to replace).
+unmaintained = "workspace"
+yanked = "deny"
+# Each entry says why it does not apply, and is dropped once the crate can be updated.
+ignore = []
+
+[licenses]
+# Permissive licenses only. A crate offered under several (`MIT OR Apache-2.0`) needs one of
+# them here.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Bevy and Boa pull in several versions of some crates; that is reported, not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

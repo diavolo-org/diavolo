@@ -1,0 +1,7 @@
+#!/bin/sh
+# Checks that the staged Rust files are formatted, and warns about a commit made on main. Git
+# runs this once `cargo xtask install-hooks` has been run in the clone; `git commit --no-verify`
+# skips it.
+#
+# It builds in a directory of its own, so that a commit does not wait for another build.
+exec cargo run --quiet --package xtask --target-dir target/xtask -- pre-commit

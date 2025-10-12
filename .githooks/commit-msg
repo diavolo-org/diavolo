@@ -1,0 +1,11 @@
+#!/bin/sh
+# Checks the message of the commit being made against CONTRIBUTING.md. Git runs this once
+# `cargo xtask install-hooks` has been run in the clone.
+#
+# It builds in a directory of its own, so that a commit does not wait for another build.
+cargo run --quiet --package xtask --target-dir target/xtask -- check-commit "$1" && exit
+
+echo >&2
+echo "Nothing was committed. To correct the message and commit:" >&2
+echo "  git commit --edit --file=\"$1\"" >&2
+exit 1

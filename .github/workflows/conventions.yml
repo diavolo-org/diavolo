@@ -1,0 +1,59 @@
+# Checks a pull request's title and description, which become the message of its squashed
+# commit, and its branch's name, against CONTRIBUTING.md. The commit-msg hook (.githooks) checks
+# the commits themselves, which squashing drops.
+#
+# Apart from ci.yml, since it runs again when the title or description is edited.
+
+name: Conventions
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conventions-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  conventions:
+    name: Conventions
+    # Dependabot words its titles and names its branches itself.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request merged into its base, and both parents: the first is the base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Git skips a hook that is not executable, and Windows does not show that it is not.
+      - name: Check that the hooks are executable
+        run: test -x .githooks/commit-msg && test -x .githooks/pre-commit
+
+      - name: Build xtask
+        run: |
+          rustup toolchain install
+          cargo build --locked --package xtask
+
+      # Through the environment, never written into the script: anyone can choose the text.
+      - name: Title and description
+        run: cargo xtask check-pull-request --title "$TITLE" --body "$BODY" --base 'HEAD^1'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+
+      # Also when those are wrong, to report both at once. A fork's branches are its owner's.
+      - name: Branch name
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: cargo xtask check-branch "$BRANCH"
+        env:
+          BRANCH: ${{ github.head_ref }}

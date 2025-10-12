@@ -1,0 +1,25 @@
+[package]
+name = "diavolo-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "The `diavolo` command: play dialogue files in a terminal and print their JSON Schema"
+
+[[bin]]
+name = "diavolo"
+path = "src/main.rs"
+
+[dependencies]
+dialogue.workspace = true
+diavolo-player.workspace = true
+diavolo-tester.workspace = true
+clap.workspace = true
+color-eyre = "0.6.5"
+tokio = { version = "1.48", features = ["rt-multi-thread", "macros"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

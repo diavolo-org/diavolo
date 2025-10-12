@@ -1,0 +1,51 @@
+# A short dialogue that plays on its own, with no actors or args.
+# yaml-language-server: $schema=https://raw.githubusercontent.com/diavolo-org/diavolo/refs/heads/main/crates/dialogue/schema/dialogue.schema.json
+version: '1.0'
+name: The Riddle Gate
+nodes:
+  main:
+  - message: The road ends at an old stone gate. A face carved into it opens its eyes.
+  - message: '"Answer my riddle, traveler, and I will let you pass."'
+  - id: riddle
+    choice:
+      shadow: A shadow
+      echo: An echo
+      river: A river
+      leave: Turn back
+    options:
+      message:
+        texts: '"I answer every call, yet I have no voice of my own. What am I?"'
+      default: leave
+      timeout: 30
+  - if: lines.riddle.selected === "leave"
+    goto: turn_back
+  - id: final
+    confirm: '"Is that your final answer?"'
+    options:
+      response:
+        yes: It is
+        no: Let me think
+  - if: lines.final.rejected
+    goto: riddle
+  - id: verdict
+    call: '${lines.riddle.selected === "echo" ? "correct" : "incorrect"}'
+  - if: '!lines.verdict.returned'
+    goto: riddle
+  - message: You walk on, and the gate closes behind you.
+  - exit: 0
+  - id: turn_back
+    message: You turn back. Behind you, the stone eyes slowly close.
+  - exit: 1
+
+  correct:
+  - message: '"An echo. Well said."'
+  - message: The gate grinds open, and sunlight spills through.
+  - return: true
+
+  incorrect:
+  - message: The ground trembles. "No."
+  - id: tries
+    message: '"That makes ${self.entered_count} wrong ${self.entered_count === 1 ? "answer" : "answers"}. Try again."'
+  - if: lines.tries.visited_count >= 2
+    message: '"A hint, then: shout into a canyon, and listen."'
+  - return: false
