@@ -1,0 +1,139 @@
+mod call;
+mod choice;
+mod confirm;
+mod eval;
+mod exit;
+mod goto;
+mod message;
+mod r#return;
+
+pub use call::{Call, CallTarget};
+pub use choice::{
+    Choice, ChoiceKey, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ParseChoiceKeyError,
+    Timeout,
+};
+pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
+pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
+pub use eval::Eval;
+pub use exit::{Exit, ExitValue};
+pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
+pub use message::{FontProperties, Listeners, Message, MessageOptions, Owner, TypingSpeedFactor};
+pub use r#return::Return;
+
+use std::fmt;
+
+/// What a line does. It is read and written by [`Line`](super::Line), which picks the variant
+/// by its key (see [`LineKind::key`]) and writes that key itself: a variant's struct reads and
+/// writes only the value of the key, if it can be read or written on its own at all.
+#[derive(Debug, PartialEq, Clone)]
+pub enum LineType {
+    Message(Message),
+    Confirm(Confirm),
+    Choice(Choice),
+    // TODO: Add an `Input` line type (not yet designed).
+    Eval(Eval),
+    // TODO: Add `Event` and `Use` line types (not yet designed).
+    Goto(Goto),
+    Call(Call),
+    Return(Return),
+    Exit(Exit),
+}
+
+impl LineType {
+    pub const fn kind(&self) -> LineKind {
+        match self {
+            LineType::Message(_) => LineKind::Message,
+            LineType::Confirm(_) => LineKind::Confirm,
+            LineType::Choice(_) => LineKind::Choice,
+            LineType::Eval(_) => LineKind::Eval,
+            LineType::Goto(_) => LineKind::Goto,
+            LineType::Call(_) => LineKind::Call,
+            LineType::Return(_) => LineKind::Return,
+            LineType::Exit(_) => LineKind::Exit,
+        }
+    }
+}
+
+/// The kind of a [`LineType`], without its value: the one place that says which key a kind is
+/// written with and which other keys it may have beside it.
+///
+/// A new line type needs a variant here, in [`LineKind::ALL`] and in [`LineType`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    Message,
+    Confirm,
+    Choice,
+    Eval,
+    Goto,
+    Call,
+    Return,
+    Exit,
+}
+
+impl LineKind {
+    /// Every kind, in the order error messages list them.
+    pub const ALL: [LineKind; 8] = [
+        LineKind::Message,
+        LineKind::Confirm,
+        LineKind::Choice,
+        LineKind::Eval,
+        LineKind::Goto,
+        LineKind::Call,
+        LineKind::Return,
+        LineKind::Exit,
+    ];
+
+    /// The key a line of this kind is written with, such as `message`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            LineKind::Message => "message",
+            LineKind::Confirm => "confirm",
+            LineKind::Choice => "choice",
+            LineKind::Eval => "eval",
+            LineKind::Goto => "goto",
+            LineKind::Call => "call",
+            LineKind::Return => "return",
+            LineKind::Exit => "exit",
+        }
+    }
+
+    /// The kind written with `key`, or `None` if `key` names no kind.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    /// Whether a line of this kind may have an `owner` key.
+    pub const fn allows_owner(self) -> bool {
+        matches!(self, LineKind::Message | LineKind::Confirm)
+    }
+
+    /// Whether a line of this kind may have an `options` key.
+    pub const fn allows_options(self) -> bool {
+        matches!(
+            self,
+            LineKind::Message | LineKind::Confirm | LineKind::Choice
+        )
+    }
+}
+
+impl fmt::Display for LineKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.key())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn keys_are_distinct_and_read_back() {
+        let keys: HashSet<_> = LineKind::ALL.iter().map(|kind| kind.key()).collect();
+        assert_eq!(keys.len(), LineKind::ALL.len());
+        for kind in LineKind::ALL {
+            assert_eq!(LineKind::from_key(kind.key()), Some(kind));
+        }
+        assert_eq!(LineKind::from_key("owner"), None);
+    }
+}

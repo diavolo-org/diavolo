@@ -1,0 +1,410 @@
+# diavolo-dialogue
+
+Data model and YAML format for diavolo dialogue scripts.
+
+```rust
+use diavolo_dialogue::Dialogue;
+
+let dialogue: Dialogue = "nodes:\n  main:\n  - message: Hello world\n".parse()?;
+```
+
+`Dialogue::from_yaml` (also `str::parse`) parses the text and then validates it (see [Validation](#validation)). A `Dialogue` is always valid: its fields are read through methods, and to change one, take it apart with `into_parts` and put it back with `Dialogue::from_parts`, which validates it again.
+
+A failed validation is `ParseDialogueError::Validation` with every contradiction found (`ValidationErrors`), each with its kind, its line (`main[2]`) and, when read from text, its line and column in the text. Deserializing through serde (`serde_yaml::from_str`) validates too, but reports the contradictions as a message only.
+
+## File naming
+
+Name dialogue files `<name>.dialogue.yml`, e.g. `intro.dialogue.yml`. The parser does not look at the file name, but this pattern lets editors pick the [JSON Schema](#json-schema) by file name, and bevy-diavolo loads only files with this extension.
+
+## Example
+
+### Hello world
+
+```yaml
+nodes:
+  main:
+  - message: Hello world
+```
+
+### Complete
+
+```yaml
+name: Example dialogue
+actor:
+  count: 2
+args:
+  player_name: string
+  score: mut integer
+nodes:
+  main:
+  - owner: 0
+    message:
+      en: Hello ${player_name}.
+      ja: こんにちは ${player_name}。
+    options:
+      emotion: happy
+      speed: 1.0
+      font:
+        weight: 700
+        color: "#ff0000"
+        size: 32
+      listeners: [1]
+  - id: choice_a
+    choice:
+      foo:
+        en: Foo
+      bar:
+        en: Bar
+    options:
+      message:
+        owner: 0
+        texts:
+          en: Please select an option.
+          ja: オプションを選択してください。
+      default: bar
+      timeout: 10.0
+  - call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
+  - confirm:
+      en: Is this okay?
+      ja: これでよろしいですか？
+    owner: 1
+    options:
+      response:
+        yes:
+          en: Yes
+          ja: はい
+        no:
+          en: No
+          ja: いいえ
+      message:
+        speed: 0.5
+  - if: prev.rejected
+    goto: choice_a
+  - exit: 0
+  foo:
+  - message:
+      en: Foo is selected.
+      ja: Fooが選択されました。
+  - eval: score += 10
+  bar:
+  - message:
+      en: Bar is selected.
+      ja: Barが選択されました。
+```
+
+## Top-level keys
+
+| Key | Required | Description |
+|---|---|---|
+| `$schema` | no | URL or path of the JSON Schema the file follows. Editor hint only; kept on round-trip, otherwise ignored. |
+| `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
+| `actor.count` | no | Number of actors (`0`–`255`). Defaults to `1`. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
+| `args` | no | Arguments passed in by the host, in declaration order. See [Args](#args). |
+| `nodes` | yes | Map of node name to a list of lines. A node named `main` is required; execution starts there. See [Names](#names). |
+
+## Names
+
+Node names, line ids, choice keys and arg names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `購入` are not. Choice keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and arg names have further limits (see [Args](#args)).
+
+Unknown top-level keys are rejected.
+
+## Args
+
+Each arg is declared as `<name>: [mut ]<type>`.
+
+| Type | JSON type |
+|---|---|
+| `string` | string |
+| `integer` | integer |
+| `number` | number |
+| `boolean` | boolean |
+
+Every declared arg is required. Args are exposed to expressions as global variables. Only `mut` args can be assigned (e.g. in `eval`); assigning to an immutable arg has no effect.
+
+Since an arg is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+
+## Lines
+
+Every line has exactly one of these keys, which decides its type:
+
+| Key | Description | Can be used with |
+|---|---|---|
+| `message` | Shows a message. | `owner`, `options` |
+| `choice` | Shows choices and waits for a selection. | `options` |
+| `confirm` | Asks a yes/no question. | `owner`, `options` |
+| `eval` | Runs a JavaScript statement. | |
+| `goto` | Jumps to a line in the current node. | |
+| `call` | Calls another node. | |
+| `return` | Returns from the current node with a value. | |
+| `exit` | Ends the whole dialogue with an exit code. | |
+
+Any line can also have:
+
+- `id`: a name for the line, used by `goto` and by `lines.<id>` in expressions. It must be unique within the node, and follow the rule for [names](#names) (`choice_a`); it cannot start with a digit, so it is never read as a line index.
+- `if`: a JavaScript expression, evaluated just before the line runs. The line runs if it evaluates to `true` and is skipped if it evaluates to `false`. Any other value is an error, even a truthy or falsy one such as `1`, `''` or `undefined`: write `count > 0`, not `count`. It must not be empty, and a syntax error in it is a parse error, not an error when the line is reached.
+
+Any other key is rejected.
+
+### Texts
+
+Wherever text is expected (`message`, `confirm`, choice items, `options.message.texts`, `options.response.yes/no`), either form is accepted:
+
+```yaml
+message: Hello            # one text, shown whatever the language
+```
+
+```yaml
+message:                  # multilingual, keyed by BCP 47 language tag
+  en: Hello
+  ja: こんにちは
+```
+
+A multilingual text needs at least one language. When it has no text for the language being shown, the text for a less specific tag is used (`en-US` uses `en`); failing that, the text of the language first in tag order (`en` before `ja`, however they are written). Tags are canonicalized (`en-us` is read as `en-US`, `iw` as `he`), and two tags that name the same language are an error.
+
+Text is evaluated as a JavaScript template literal, so `${expression}` is replaced with the value of the expression (e.g. `Hello ${player_name}`).
+
+A text is parsed as the body of a template literal when the dialogue is loaded, so these are parse errors:
+
+- A `` ` `` outside `${...}`: write it as `` \` ``.
+- An escape a template literal does not accept, such as `\x4` or `\01`, or a `\` at the end.
+- A `${` with no matching `}`, or one whose expression is not valid JavaScript.
+- An escape for half a surrogate pair (`\uD800`) in a text with no `${...}`.
+- A control character other than tab and line feed, written as is or, in a text with no `${...}`, as an escape (`\0`, `\r`). Line breaks are line feeds only.
+- A bidirectional embedding, override or isolate (U+202A to U+202E, U+2066 to U+2069), or U+FEFF, written as is: these cannot be seen, and can make the text or the code in `${...}` look other than it is ([Trojan Source](https://trojansource.codes/)). Write them as escapes instead (`\u2067`), as right-to-left text may need them. The marks U+200E, U+200F and U+061C are allowed as written.
+
+A text with no `${...}` runs no JavaScript: its escapes are resolved when it is loaded (`a\nb` is two lines, `\${x}` is `${x}` as written).
+
+An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in YAML, e.g. `'${ok ? "yes" : "no"}'`.
+
+### `message`
+
+```yaml
+- message: Hello
+  owner: 0
+  options:
+    emotion: happy
+    speed: 1.0
+    font:
+      weight: 700
+      color: "#ff0000"
+      size: 32
+    listeners: [1]
+```
+
+| Key | Description |
+|---|---|
+| `owner` | Actor ID of the speaker. Defaults to `0`. |
+| `options.emotion` | Free-form string. |
+| `options.speed` | Typing speed factor (number). |
+| `options.font.weight` | Integer (e.g. `400`, `700`). |
+| `options.font.color` | String. |
+| `options.font.size` | Number. |
+| `options.listeners` | List of actor IDs. |
+
+All `options` keys are optional.
+
+### `choice`
+
+Choices are a map of choice key to text, or a list (keys become `"0"`, `"1"`, …). It must not be empty, and the same key must not appear twice.
+
+A choice key follows the rule for [names](#names), or is an index without leading zeros (`"0"`, `"12"`) as the keys of a list choice are.
+
+A choice key is always a string, also in expressions. For a list choice, compare `lines.<id>.selected` with `"0"`, `"1"`, …, not with numbers: `lines.choice_a.selected === "0"` is `true`, `lines.choice_a.selected === 0` is `false`. In the same way, `options.default` of a list choice is written `'1'`, not `1`.
+
+```yaml
+- choice:
+    tokyo: 東京
+    kyoto: 京都
+  options:
+    message:
+      owner: 0
+      texts: 日本の首都は？
+      options:
+        speed: 1.0
+    default: tokyo
+    timeout: 10.0
+```
+
+```yaml
+- choice:
+  - Yes
+  - No
+```
+
+| Key | Description |
+|---|---|
+| `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
+| `options.default` | Choice key selected when the timeout expires. Must be one of the choice keys. |
+| `options.timeout` | Seconds (a non-negative number). |
+
+The selected key is available as `lines.<id>.selected`.
+
+### `confirm`
+
+```yaml
+- confirm: Is this okay?
+  owner: 0
+  options:
+    response:
+      yes: Yes
+      no: No
+    message:
+      speed: 1.0
+```
+
+| Key | Description |
+|---|---|
+| `owner` | Actor ID of the speaker. Defaults to `0`. |
+| `options.response.yes` / `no` | Texts of the two answers. Both are required when `response` is given. |
+| `options.message` | The same options as a [`message`](#message) line (`emotion`, `speed`, `font`, `listeners`). |
+
+The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
+
+### `eval`
+
+Runs the value as a JavaScript script (not a template). It may hold several statements.
+
+```yaml
+- eval: score += 10
+- eval: 'gold -= 30; bought = true'
+```
+
+### `goto`
+
+Jumps to a line in the current node, by index (counted from 0) or by `id`. The value is one of:
+
+- A number, or a string of digits without leading zeros (`'1'`, `'0'`): a line index. `'007'` is not accepted, as `lines['007']` is not a line either.
+- A line id (`choice_a`).
+- A template, a [text](#texts) containing `${...}`: evaluated when the line is run, and its result is read as an index or an id in the same way.
+
+A string with no `${...}` is a text too: its escapes are resolved before it is read (`'\x31'` is `1`).
+
+Any other string (`foo-bar`, `'+1'`, `'007'`) is a parse error. Fixed indexes and ids must name a line of the same node; this is checked when the dialogue is loaded. A template's result is checked when the line is run, and an unknown target is an error then.
+
+```yaml
+- goto: 0
+- goto: choice_a
+- goto: '${score > 10 ? "high" : "low"}'
+```
+
+### `call`
+
+Calls a node by name. When the called node returns (by `return` or by reaching its last line), execution continues with the next line. The value is a [text](#texts). With no `${...}`, it is the node name once its escapes are resolved (`'\x66oo'` is `foo`), and must follow the rule for [names](#names); otherwise it is evaluated as a template when the line is run, and its result is the node name.
+
+```yaml
+- call: foo
+- call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
+```
+
+### `return`
+
+Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
+
+```yaml
+- return: 42
+- return: score > 10
+- return: '"done"'
+```
+
+Reaching the last line of a node returns `undefined`. Returning from `main` ends the dialogue.
+
+### `exit`
+
+Ends the whole dialogue. The value is an exit code from `0` to `255`, written without a decimal point, or a string evaluated as a JavaScript expression. The string's result must be a number that is an integer from `0` to `255`; any other result, such as `300`, `1.5` or `undefined`, is an error when the line runs.
+
+```yaml
+- exit: 0
+- exit: 'score > 10 ? 0 : 1'
+```
+
+## Expressions
+
+JavaScript is evaluated in these places:
+
+| Where | How |
+|---|---|
+| Texts, `goto`, `call` | Template literal: `${...}` is replaced |
+| `if`, `return`, `exit` (string) | The whole value is one JavaScript expression |
+| `eval` | The whole value is a JavaScript script: any statements |
+
+An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. A script may hold any statements; its value is that of the last one. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
+
+These globals are available:
+
+| Global | Description |
+|---|---|
+| each arg | The arg's value. Writable if declared `mut`. |
+| `lines` | Lines of the current node, by index (`lines[0]`) and by `id` (`lines.choice_a`). |
+| `self` | The current line. |
+| `prev` | The previous line in the current node. |
+| `next` | The next line in the current node. |
+
+Each line object has:
+
+| Property | Lines | Description |
+|---|---|---|
+| `id` | all | Line ID, or `null` if none was given. |
+| `visited` | all | Whether the line has been visited. |
+| `visited_count` | all | Number of visits. |
+| `visited_count_next` | all | `visited_count + 1`. |
+| `selected` | `choice` | Selected choice key, a string (`"0"` for the first item of a list choice). |
+| `selected_at` | `choice` | `Date` of the selection. |
+| `approved` / `rejected` | `confirm` | The answer. |
+| `returned` | `call` | Value returned by the called node. |
+
+Properties that have no value yet (e.g. `selected` before a selection) are `undefined`.
+
+## Validation
+
+Parsing fails when:
+
+- `nodes.main` is missing, or a node name is written twice.
+- A node name, line id, choice key or arg name does not follow the rule for [names](#names).
+- A line has none of, or more than one of, the line type keys.
+- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `confirm`.
+- A choice list or map is empty, or a choice map has the same key twice.
+- An arg type is unknown.
+- `actor.count` is `0` and a `message`, `confirm`, or `choice` with `options.message` is present.
+- An `owner` is `actor.count` or greater.
+- A choice's `options.default` is not one of its choice keys.
+- Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
+- `options.timeout` is negative or too large.
+- A `goto` value is neither an index, a line id nor a template.
+- A `goto` with a fixed index or id names no line of its node.
+- A `call` value that is not a template names no node, or is empty.
+- A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
+- JavaScript code (`if`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `return`, `exit`), or holds a bidirectional control as written.
+
+`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then.
+
+## JSON Schema
+
+[`schema/dialogue.schema.json`](schema/dialogue.schema.json) describes the format for editors (completion and checks while writing YAML). With the YAML language server, put this at the top of a dialogue file:
+
+```yaml
+# yaml-language-server: $schema=<path or URL to>/dialogue.schema.json
+```
+
+Or map the [file naming](#file-naming) pattern to the schema in the editor settings, e.g. in VS Code with the YAML extension:
+
+```json
+"yaml.schemas": {
+  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"]
+}
+```
+
+The schema checks structure only. Whatever the schema rejects, the parser rejects too; these are checked by the parser alone:
+
+- An `owner` is `actor.count` or greater, or `actor.count` is `0` and a message is present.
+- A choice's `options.default` is not one of its choice keys.
+- Two lines in the same node have the same `id`.
+- A key is written twice in the same map (an arg, a node, a choice key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
+- A `goto` with a fixed index or id names no line of its node.
+- A `call` value that is not a template names no node.
+- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
+- JavaScript code has a syntax error, or is not one expression where one belongs.
+- An `exit` code is written with a decimal point (`1.0`).
+
+Both reject an optional key written with no value (`name:`, `speed: null`): leave the key out instead. And both take only a string where one is expected: quote `name: '1'`.
+
+`tests/schema.rs` checks the README examples, the tester example and a list of valid and invalid cases against both the schema and the parser. When the format changes, update the schema until those tests pass.

@@ -1,0 +1,844 @@
+mod action_handler_impl;
+mod evaluated_line;
+
+use super::arg_value::ArgValue;
+use super::args_state::ArgChange;
+use super::boa_ctx::{BoaCtx, EvaluatedResponse};
+use super::clock::Timestamp;
+use super::line_state::{ChoiceState, ConfirmState, MessageState};
+use super::store::Store;
+use super::view::View;
+use dialogue::{CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, NodeKey};
+pub(crate) use evaluated_line::EvaluatedLine;
+
+use std::ops::ControlFlow;
+
+pub struct Runner {
+    store: Store,
+    dialogue: Dialogue,
+    boa_ctx: BoaCtx,
+    view: View<'static>,
+}
+
+impl Runner {
+    pub fn instantiate(
+        store: Store,
+        dialogue: Dialogue,
+    ) -> Result<Runner, Box<dyn std::error::Error>> {
+        // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
+        // checked for syntax errors too: a `JsExpression`, a `JsScript` and a `Text` are only
+        // made from valid code.
+        Self {
+            store,
+            dialogue,
+            boa_ctx: BoaCtx::default(),
+            view: View::default(),
+        }
+        .init()
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        matches!(
+            View::new(
+                &self.store.engine,
+                &mut self.store.data.lock().unwrap(),
+                &self.dialogue.nodes(),
+            ),
+            View::Terminated(_)
+        )
+    }
+
+    /// The exit code if the dialogue has finished (by `exit:` or by reaching the end),
+    /// `None` while it is still running.
+    ///
+    /// Unlike [`Runner::view`], this does not depend on [`Runner::update_view`] being called.
+    pub fn exit_code(&self) -> Option<u8> {
+        let data = self.store.data.lock().unwrap();
+        data.state_machine
+            .call_stack
+            .is_empty()
+            .then(|| data.exit_code.unwrap_or_default())
+    }
+
+    pub fn view(&self) -> &View<'static> {
+        &self.view
+    }
+
+    /// Current values of the args, in declaration order.
+    pub fn args(&self) -> Vec<(String, ArgValue)> {
+        let data = self.store.data.lock().unwrap();
+        data.args
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.clone()))
+            .collect()
+    }
+
+    /// Current values of the args as a JSON object string, the form in which args are given
+    /// to start a dialogue (e.g. to start it again with them).
+    pub fn args_json(&self) -> String {
+        self.store.data.lock().unwrap().args.to_json().to_string()
+    }
+
+    /// Returns the changes made to `mut` args by the dialogue since the last call.
+    ///
+    /// Args are only mutated while JS runs inside `instantiate`, `dispatch` and
+    /// `update_view`, so calling this after each of those is enough to see every change.
+    pub fn take_arg_changes(&mut self) -> Vec<ArgChange> {
+        self.store.data.lock().unwrap().args.take_changes()
+    }
+
+    /// Sets args to values changed outside the dialogue, given as a JSON object string of some
+    /// of the args (such as `{"gold": 70}`).
+    ///
+    /// Any arg can be set, `mut` or not. The values are type-checked, and either all of them
+    /// or none is set. They are not reported by [`Runner::take_arg_changes`].
+    ///
+    /// Lines are evaluated when they are visited, so the current line (e.g. a message
+    /// interpolating an arg) keeps its text; the new values apply from the next evaluation.
+    pub fn set_args(&mut self, values: &str) -> Result<(), String> {
+        let values: serde_json::Value = serde_json::from_str(values).map_err(|e| e.to_string())?;
+        self.store.data.lock().unwrap().args.set_from_host(&values)
+    }
+
+    /// Advances the dialogue's time by `delta`, e.g. the time since the last frame.
+    ///
+    /// The dialogue never reads the wall clock: typing, fast-forward and choice timeouts
+    /// only progress by this. Call [`Runner::update_view`] afterwards to see the effect.
+    pub fn advance_time(&mut self, delta: std::time::Duration) {
+        self.store.data.lock().unwrap().clock.advance(delta);
+    }
+
+    /// The dialogue's current time: the sum of every [`Runner::advance_time`].
+    pub fn now(&self) -> Timestamp {
+        self.store.data.lock().unwrap().clock.now()
+    }
+
+    pub fn update_view(&mut self) -> Option<&View<'static>> {
+        let mut data = self.store.data.lock().unwrap();
+
+        let updated = self
+            .view
+            .update(&self.store.engine, &mut data, &self.dialogue.nodes());
+
+        if updated && self.view.has_message_finished() {
+            tracing::debug!("Completing message automatically as it has finished");
+            tracing::trace!("Current view: {:?}", self.view);
+            data.complete_message_or_panic(&self.view);
+            self.view
+                .update(&self.store.engine, &mut data, &self.dialogue.nodes());
+        }
+
+        updated.then_some(&self.view)
+    }
+
+    pub fn dispatch(&mut self, action: Action) -> bool {
+        let result = match action {
+            Action::Advance => self.handle_advance(),
+            Action::ToggleFastForward => self.handle_toggle_fast_forward(),
+            Action::Skip => self.handle_skip(),
+            Action::Confirm(approved) => self.handle_confirm(approved),
+            Action::Select(ref choice_key) => self.handle_select(choice_key),
+        };
+
+        match result {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::warn!("Error handling action {:?}: {}", action, e);
+                false
+            }
+        }
+    }
+}
+
+impl Runner {
+    fn init(mut self) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut data = self.store.data.lock().unwrap();
+
+        if self.dialogue.actor_count().get() != data.dialogue_ctx.actors_count() {
+            return Err(format!(
+                "Dialogue expects {} actors, but DialogueCtx has {} actors",
+                self.dialogue.actor_count(),
+                data.dialogue_ctx.actors_count()
+            )
+            .into());
+        }
+
+        self.boa_ctx.define_properties(self.store.data.clone())?;
+
+        if let Some(args) = data.dialogue_ctx.parsed_args(&self.dialogue.args())? {
+            // Only defines properties; no JS is evaluated while `data` is locked here.
+            args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
+            data.args = args;
+        };
+
+        data.call(&self.dialogue.nodes());
+        drop(data);
+        self.advance()?;
+
+        Ok(self)
+    }
+
+    fn advance(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let mut skipped: Option<()> = None;
+
+        loop {
+            let mut data = self.store.data.lock().unwrap();
+            let state_machine = &data.state_machine;
+            if state_machine.call_stack.is_empty() {
+                tracing::debug!("Call stack is empty, dialogue execution finished");
+                break Ok(());
+            }
+
+            if let None = skipped.take() {
+                if let Err(e) =
+                    Self::try_commit_fast_forward(&mut data, &self.dialogue.nodes(), true)
+                {
+                    tracing::debug!("Failed to commit fast forward: {}", e);
+                };
+            }
+
+            if data.state_machine.is_last_line(&self.dialogue.nodes()) {
+                tracing::debug!("Cannot advance further, returning to caller");
+                data.ret();
+                continue;
+            }
+            data.state_machine.advance();
+            drop(data);
+
+            match self.evaluate()? {
+                ControlFlow::Continue(ContinueReason::Skip) => skipped = Some(()),
+                ControlFlow::Continue(ContinueReason::ControlLine) => (),
+                ControlFlow::Break(_) => break Ok(()),
+            }
+        }
+    }
+
+    fn evaluate(&mut self) -> Result<ControlFlow<(), ContinueReason>, Box<dyn std::error::Error>> {
+        let mut loop_counter = 0;
+
+        loop {
+            loop_counter += 1;
+            if loop_counter > 1000 {
+                return Err("Infinite loop detected in dialogue evaluation".into());
+            }
+
+            let line_if_result = {
+                (self.store.data.lock().unwrap())
+                    .state_machine
+                    .current_line_if(&self.dialogue.nodes())
+            }
+            .map(|line_if| self.boa_ctx.eval_if(line_if))
+            .transpose()?
+            .unwrap_or(true);
+
+            if !line_if_result {
+                tracing::debug!("Line if condition evaluated to false, skipping line");
+                break Ok(ControlFlow::Continue(ContinueReason::Skip));
+            }
+
+            let data = self.store.data.lock().unwrap();
+            let state_machine = &data.state_machine;
+            let line_type = state_machine
+                .current_line_type(&self.dialogue.nodes())
+                .expect("Current line type should exist");
+            drop(data);
+
+            let ctx = &mut self.boa_ctx;
+
+            let evaluated_line = {
+                match line_type {
+                    LineType::Message(message) => {
+                        EvaluatedLine::Message(ctx.eval_texts(&message.texts)?)
+                    }
+                    LineType::Confirm(confirm) => {
+                        let texts = ctx.eval_texts(&confirm.message.texts)?;
+                        let response_texts = confirm
+                            .response()
+                            .map(|response_texts| {
+                                Ok::<_, boa_engine::JsError>(EvaluatedResponse {
+                                    yes: ctx.eval_texts(&response_texts.yes)?,
+                                    no: ctx.eval_texts(&response_texts.no)?,
+                                })
+                            })
+                            .transpose()?;
+                        EvaluatedLine::Confirm(texts, response_texts)
+                    }
+                    LineType::Choice(choice) => {
+                        let choice_texts = ctx.eval_choice_texts(&choice.texts)?;
+                        let texts = choice
+                            .message()
+                            .map(|message| ctx.eval_texts(&message.texts))
+                            .transpose()?;
+                        EvaluatedLine::Choice(choice_texts, texts)
+                    }
+                    LineType::Eval(eval) => {
+                        tracing::debug!("Evaluating Eval line: {}", eval.script);
+                        EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
+                    }
+                    LineType::Goto(goto) => {
+                        let target = match &goto.value {
+                            GotoValue::Target(target) => target.clone(),
+                            GotoValue::Template(template) => {
+                                ctx.eval_template(template)?.parse()?
+                            }
+                        };
+                        let data = self.store.data.lock().unwrap();
+                        let node_key = data.state_machine.current_node_key();
+                        let node = self
+                            .dialogue
+                            .nodes()
+                            .get(node_key)
+                            .expect("Current node should exist");
+                        let line_index = target.resolve(node).ok_or_else(|| {
+                            format!("goto target '{target}' is not a line of node '{node_key}'")
+                        })?;
+                        EvaluatedLine::Goto(target, line_index)
+                    }
+                    LineType::Call(call) => {
+                        let node_key: NodeKey = match &call.target {
+                            CallTarget::Node(node_key) => node_key.clone(),
+                            CallTarget::Template(template) => {
+                                NodeKey::try_from(ctx.eval_template(template)?)
+                                    .map_err(|e| format!("call target '{template}': {e}"))?
+                            }
+                        };
+                        if !self.dialogue.nodes().contains_key(&node_key) {
+                            return Err(format!("call target '{node_key}' is not a node").into());
+                        }
+                        EvaluatedLine::Call(node_key)
+                    }
+                    LineType::Return(r#return) => {
+                        EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
+                    }
+                    LineType::Exit(exit) => {
+                        use dialogue::ExitValue;
+                        let code = match &exit.value {
+                            ExitValue::Expression(source) => {
+                                let value = ctx.eval_expression(source)?;
+                                exit_code_of(&value).ok_or_else(|| {
+                                    format!(
+                                        "an exit code must be an integer from 0 to 255, \
+                                         but '{source}' evaluated to {}",
+                                        value.display()
+                                    )
+                                })?
+                            }
+                            ExitValue::ExitCode(code) => *code,
+                        };
+                        self.store.data.lock().unwrap().exit(code);
+                        break Ok(ControlFlow::Continue(ContinueReason::ControlLine));
+                    }
+                }
+            };
+
+            let mut data = self.store.data.lock().unwrap();
+            data.visit_line(evaluated_line);
+
+            match &line_type {
+                LineType::Goto(_) => data.goto(),
+                LineType::Call(_) => data.call(&self.dialogue.nodes()),
+                LineType::Return(_) => data.ret(),
+                _ => (),
+            }
+
+            match line_type {
+                LineType::Goto(_) => continue,
+                LineType::Eval(_) | LineType::Call(_) | LineType::Return(_) => {
+                    break Ok(ControlFlow::Continue(ContinueReason::ControlLine));
+                }
+                _ => break Ok(ControlFlow::Break(())),
+            }
+        }
+    }
+
+    fn try_commit_fast_forward(
+        data: &mut super::data::Data,
+        nodes: &dialogue::Nodes,
+        re_enter: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = data.clock.now();
+        let fast_forward = &mut data.state_machine.fast_forward;
+
+        let start = (fast_forward.is_some() && re_enter)
+            .then(|| fast_forward.replace(now))
+            .unwrap_or(fast_forward.take())
+            .ok_or("Not in fast forward state")?;
+        let elapsed = now.since(start);
+
+        let msg = "No current line to commit fast forward. Probably the first line has not been visited yet";
+        let current_line_type = data.state_machine.current_line_type(nodes).ok_or(msg)?;
+
+        match current_line_type {
+            LineType::Message(_) => data
+                .visiting_state_mut::<MessageState>()
+                .map(|message_state| message_state.commit_fast_forward(elapsed))
+                .ok_or("No message visiting state found"),
+            LineType::Confirm(_) => data
+                .visiting_state_mut::<ConfirmState>()
+                .map(|cs| cs.commit_fast_forward(elapsed))
+                .ok_or("No confirm visiting state found"),
+            LineType::Choice(_) => data
+                .visiting_state_mut::<ChoiceState>()
+                .map(|cs| cs.try_commit_fast_forward(elapsed))
+                .transpose()?
+                .ok_or("No choice visiting state found"),
+            _ => Err("Cannot commit fast forward on non-message line".into()),
+        }?;
+
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+enum ContinueReason {
+    Skip,
+    ControlLine,
+}
+
+/// The exit code `value` names, if it is a number that is an integer from 0 to 255.
+///
+/// Stricter than JavaScript's `ToUint8`, which wraps 300 to 44 and turns `undefined` or `NaN`
+/// into 0: a mistake in an `exit` expression would end the dialogue as if it had succeeded.
+fn exit_code_of(value: &boa_engine::JsValue) -> Option<u8> {
+    let n = value.as_number()?;
+    (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
+}
+
+#[derive(Debug)]
+pub enum Action {
+    Advance,
+    ToggleFastForward,
+    Skip,
+    Confirm(bool),
+    Select(ChoiceKey),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Data, Dialogue, DialogueCtx, Engine, Store};
+
+    fn runner_with_args(
+        raw_dialogue: &str,
+        args: &str,
+    ) -> Result<Runner, Box<dyn std::error::Error>> {
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
+        let store = Store::new(Engine::default(), Data::with_ctx(ctx));
+        Runner::instantiate(store, dialogue)
+    }
+
+    #[test]
+    fn test_arg_mutation_is_detected() {
+        let mut runner = runner_with_args(
+            r#"
+args:
+  count: mut integer
+  name: string
+nodes:
+  main:
+  - eval: count = count + 1
+  - eval: count = count + 1
+  - eval: name = "changed"
+  - confirm: OK?
+  - eval: count = 10
+  - eval: count = 10
+"#,
+            r#"{"count": 1, "name": "a"}"#,
+        )
+        .unwrap();
+
+        // instantiate で confirm まで進む。2 回の代入は 1 件にまとめられ、
+        // immutable な name への代入 (sloppy mode) は無視される
+        assert_eq!(
+            runner.take_arg_changes(),
+            vec![ArgChange {
+                key: "count".into(),
+                old: ArgValue::from(1),
+                new: ArgValue::from(3),
+            }]
+        );
+        assert!(runner.take_arg_changes().is_empty());
+
+        runner.dispatch(Action::Skip);
+        runner.dispatch(Action::Confirm(true));
+        assert_eq!(
+            runner.take_arg_changes(),
+            vec![ArgChange {
+                key: "count".into(),
+                old: ArgValue::from(3),
+                new: ArgValue::from(10),
+            }]
+        );
+        assert_eq!(
+            runner.args(),
+            [
+                ("count".to_owned(), ArgValue::from(10)),
+                ("name".to_owned(), ArgValue::from("a"))
+            ]
+        );
+        assert_eq!(runner.args_json(), r#"{"count":10,"name":"a"}"#);
+    }
+
+    #[test]
+    fn test_arg_mutation_type_error() {
+        let result = runner_with_args(
+            "args:\n  count: mut integer\nnodes:\n  main:\n  - eval: count = 'x'\n",
+            r#"{"count": 1}"#,
+        );
+        let err = result
+            .err()
+            .expect("assigning a string to an integer must fail");
+        assert!(err.to_string().contains("expects a safe integer"), "{err}");
+    }
+
+    #[test]
+    fn test_confirm() {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .try_init()
+            .ok();
+
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - confirm: OK?
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store: Store = Store::new(engine, Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+        runner.dispatch(Action::Skip);
+        runner.dispatch(Action::Confirm(true));
+        dbg!(runner.update_view());
+        assert!(matches!(runner.view(), View::Terminated(_)));
+    }
+
+    #[test]
+    fn test_goto() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - goto: 1
+  - goto: line_id_123
+  - id: line_id_123
+    message: ok
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store = Store::new(engine, Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
+    fn goto_template_resolves_to_index_or_id() {
+        for target in ["'${1 + 1}'", "'${\"o\" + \"k\"}'"] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - goto: {target}\n  - exit: 1\n  - id: ok\n    message: ok\n"
+            )
+            .parse()
+            .unwrap();
+
+            let store = Store::new(Engine::default(), Data::default());
+            let mut runner = Runner::instantiate(store, dialogue).unwrap();
+            runner.update_view();
+            assert!(matches!(runner.view(), View::Message(_)), "{target}");
+        }
+    }
+
+    #[test]
+    fn goto_template_to_unknown_line_is_an_error() {
+        for (target, message) in [
+            ("'${\"nowhere\"}'", "is not a line of node 'main'"),
+            ("'${9}'", "is not a line of node 'main'"),
+            ("'${\"foo-bar\"}'", "neither a line index nor a line id"),
+        ] {
+            let dialogue: Dialogue = format!("nodes:\n  main:\n  - goto: {target}\n")
+                .parse()
+                .unwrap();
+
+            let store = Store::new(Engine::default(), Data::default());
+            let error = Runner::instantiate(store, dialogue).err().unwrap();
+            assert!(error.to_string().contains(message), "{target}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_call() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - call: foo
+  foo:
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store = Store::new(engine, Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+        runner.update_view();
+        assert_eq!(runner.view(), &View::Terminated(0));
+    }
+
+    #[test]
+    fn call_template_resolves_to_node() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: c
+    call: '${"f" + "oo"}'
+  - if: lines.c.returned === 42
+    message: ok
+  foo:
+  - return: 42
+"#
+        .parse()
+        .unwrap();
+
+        let store = Store::new(Engine::default(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
+    fn call_template_to_unknown_node_is_an_error() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - call: '${\"nowhere\"}'\n"
+            .parse()
+            .unwrap();
+
+        let store = Store::new(Engine::default(), Data::default());
+        let error = Runner::instantiate(store, dialogue).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("call target 'nowhere' is not a node"),
+            "{error}"
+        );
+
+        // A text with no `${...}` but an escape names its node when the dialogue is loaded.
+        let error = "nodes:\n  main:\n  - call: '\\x6eowhere'\n"
+            .parse::<Dialogue>()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("call target 'nowhere' is not a node"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_return() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - call: foo
+  - call: bar
+  - if: lines[0].returned === undefined && lines[1].returned === 42
+    message: ok
+  foo:
+  - return:
+  bar:
+  - return: 42
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store = Store::new(engine, Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+        let source = r#"
+            assert_eq(lines[0].returned, undefined, "Returned value should be undefined");
+            assert_eq(lines[1].returned, 42, "Returned value should be 42");
+        "#;
+        runner.boa_ctx.eval_for_assert(source);
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
+    fn test_exit() {
+        let engine = Engine::default();
+
+        let dialogue1: Dialogue = "nodes:\n  main:\n  - exit: 3".parse().unwrap();
+        let store = Store::new(engine.clone(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue1).unwrap();
+        assert_eq!(runner.update_view(), Some(&View::Terminated(3)));
+
+        let dialogue2: Dialogue = "nodes:\n  main:\n  - exit: '1 + 2'".parse().unwrap();
+        let store = Store::new(engine.clone(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue2).unwrap();
+        assert_eq!(runner.update_view(), Some(&View::Terminated(3)));
+
+        let dialogue3: Dialogue = "nodes:\n  main:".parse().unwrap();
+        let store = Store::new(engine.clone(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue3).unwrap();
+        assert_eq!(runner.update_view(), Some(&View::Terminated(0)));
+    }
+
+    fn run_to_exit(lines: &str) -> Result<Option<View<'static>>, String> {
+        let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}").parse().unwrap();
+        let store = Store::new(Engine::default(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).map_err(|e| e.to_string())?;
+        Ok(runner.update_view().cloned())
+    }
+
+    #[test]
+    fn expressions_are_evaluated_as_one_expression() {
+        for (lines, code) in [
+            // As a script, `{a: 7}` would be a block holding the label `a`.
+            ("  - exit: '{a: 7}.a'\n", 7),
+            ("  - if: '{a: 1}.a === 1'\n    exit: 1\n  - exit: 2\n", 1),
+            // A `//` comment at the end does not hide the closing parenthesis.
+            ("  - exit: '3 // three'\n", 3),
+            // A script may still hold statements.
+            ("  - eval: 'let a = 4; a'\n  - exit: 'a'\n", 4),
+        ] {
+            assert_eq!(
+                run_to_exit(lines),
+                Ok(Some(View::Terminated(code))),
+                "{lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn exit_expression_must_give_a_code_from_0_to_255() {
+        for (source, expected) in [
+            ("255", None),
+            ("'2 * 1.5'", None),
+            ("'300'", Some("'300' evaluated to 300")),
+            ("'-1'", Some("'-1' evaluated to -1")),
+            ("'1.5'", Some("'1.5' evaluated to 1.5")),
+            ("'undefined'", Some("'undefined' evaluated to undefined")),
+            ("'0 / 0'", Some("'0 / 0' evaluated to NaN")),
+            ("'\"1\"'", Some("'\"1\"' evaluated to \"1\"")),
+        ] {
+            let dialogue: Dialogue = format!("nodes:\n  main:\n  - exit: {source}\n")
+                .parse()
+                .unwrap();
+            let store = Store::new(Engine::default(), Data::default());
+            let result = Runner::instantiate(store, dialogue);
+            match expected {
+                None => assert!(result.is_ok(), "{source}"),
+                Some(expected) => {
+                    let error = result.err().unwrap().to_string();
+                    assert!(
+                        error.contains("an exit code must be an integer from 0 to 255")
+                            && error.contains(expected),
+                        "{source}: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_boa() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: line1
+    if: self.visited === false
+    choice:
+      foo: foo
+  - id: line2
+    if: lines.line1.selected === "foo"
+    message: line2 text
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store = Store::new(engine.clone(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+
+        let source = r#"
+            assert_eq(lines[0].id, "line1", "Line ID should be line1");
+            assert_eq(lines[0].visited, true, "Line visited should be true");
+            assert_eq(lines[0].visited_count, 1, "Line visited count should be 1");
+            assert_eq(lines[0].visited_count_next, 2, "Line next visited count should be 2");
+            assert_eq(lines[0].selected, undefined, "Line selected should be undefined");
+            assert_eq(lines.line1.id, lines[0].id, "Line access by ID should work");
+            assert_eq(self.id, lines[0].id, "Self line access should work");
+            assert_eq(prev, undefined, "Prev line access should be undefined");
+            assert_eq(next.id, lines[1].id, "Next line access should work");
+
+            assert_eq(lines[1].id, "line2", "Line ID should be line2");
+            assert_eq(lines[1].visited, false, "Line visited should be false");
+            assert_eq(lines[1].visited_count, 0, "Line visited count should be 0");
+        "#;
+        runner.boa_ctx.eval_for_assert(source);
+
+        runner.dispatch(Action::Select("foo".parse().unwrap()));
+        runner.dispatch(Action::Advance);
+
+        let source = r#"
+            assert_eq(lines.line1.selected, "foo", "Line ID should be line1");
+            assert_eq(lines.line2.visited, true, "Line visited should be true");
+            assert_eq(lines.line2.visited_count, 1, "Line visited count should be 1");
+        "#;
+        runner.boa_ctx.eval_for_assert(source);
+    }
+    #[test]
+    fn lines_without_id_have_null_id() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - message: first
+  - id: confirm_buy
+    message: second
+  - id: _a1
+    message: third
+"#
+        .parse()
+        .unwrap();
+
+        let engine = Engine::default();
+        let store = Store::new(engine.clone(), Data::default());
+        let mut runner = Runner::instantiate(store, dialogue).unwrap();
+
+        let source = r#"
+            assert_eq(lines[0].id, null, "A line without id has a null id");
+            assert_eq(Object.keys(lines).join(","), "0,1,2,confirm_buy,_a1", "Only ids are named");
+            assert_eq(lines.confirm_buy.id, "confirm_buy", "An id is reachable by name");
+            const l = lines;
+            assert_eq(l.confirm_buy, l[1], "By name and by index are the same line");
+            assert_eq(lines._a1.id, "_a1", "An id with _ and digits is reachable by name");
+        "#;
+        runner.boa_ctx.eval_for_assert(source);
+    }
+    #[test]
+    fn if_that_is_not_a_boolean_is_an_error() {
+        for (expr, shown) in [
+            ("1", "1 (number)"),
+            ("0", "0 (number)"),
+            ("'yes'", "\"yes\" (string)"),
+            ("''", "\"\" (string)"),
+            ("undefined", "undefined (undefined)"),
+            ("null", "null (object)"),
+        ] {
+            let dialogue: Dialogue =
+                format!("nodes:\n  main:\n  - if: \"{expr}\"\n    message: hi\n")
+                    .parse()
+                    .unwrap();
+
+            let store = Store::new(Engine::default(), Data::default());
+            let error = Runner::instantiate(store, dialogue).err().unwrap();
+            assert!(
+                error.to_string().contains(&format!(
+                    "if must evaluate to a boolean, but `{expr}` evaluated to {shown}"
+                )),
+                "{expr}: {error}"
+            );
+        }
+    }
+}

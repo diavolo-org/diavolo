@@ -1,0 +1,375 @@
+mod evaluated;
+
+pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+
+use super::data::Data;
+use dialogue::{ChoiceTexts, JsExpression, JsScript, LineIf, TemplateText, Text, Texts};
+
+use boa_engine::object::IntegrityLevel;
+use boa_engine::property::PropertyDescriptor;
+use boa_engine::{
+    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
+};
+
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Default)]
+pub(crate) struct BoaCtx {
+    context: Context,
+}
+
+impl Deref for BoaCtx {
+    type Target = Context;
+
+    fn deref(&self) -> &Self::Target {
+        &self.context
+    }
+}
+
+impl DerefMut for BoaCtx {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.context
+    }
+}
+
+impl BoaCtx {
+    /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
+    /// or falsy, is a `TypeError`.
+    pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> JsResult<bool> {
+        let result = self.eval_expression(line_if.expression())?;
+        result.as_boolean().ok_or_else(|| {
+            JsNativeError::typ()
+                .with_message(format!(
+                    "if must evaluate to a boolean, but `{line_if}` evaluated to {} ({})",
+                    result.display(),
+                    result.type_of()
+                ))
+                .into()
+        })
+    }
+
+    /// Evaluates `expression` as one expression: `{a: 1}` is an object, not a block.
+    pub(crate) fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
+        let source = expression.source();
+        self.context.eval(Source::from_bytes(source.as_bytes()))
+    }
+
+    /// Runs `script`; its value is that of its last statement.
+    pub(crate) fn eval_script(&mut self, script: &JsScript) -> JsResult<JsValue> {
+        self.context
+            .eval(Source::from_bytes(script.as_str().as_bytes()))
+    }
+
+    /// Evaluates every language's text. Taking only the dialogue's [`Texts`], it cannot be
+    /// given texts it has already evaluated.
+    pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts> {
+        Ok(match texts {
+            Texts::Universal(text) => EvaluatedTexts::Universal(self.eval_text(text)?),
+            Texts::Multilingual(lang_texts) => EvaluatedTexts::Multilingual(
+                lang_texts
+                    .iter()
+                    .map(|(language, text)| Ok((language.clone(), self.eval_text(text)?)))
+                    .collect::<JsResult<_>>()?,
+            ),
+        })
+    }
+
+    pub(crate) fn eval_choice_texts(
+        &mut self,
+        texts: &ChoiceTexts,
+    ) -> JsResult<EvaluatedChoiceTexts> {
+        let evaluated = texts
+            .iter()
+            .map(|(key, texts)| Ok((key.clone(), self.eval_texts(texts)?)))
+            .collect::<JsResult<Vec<_>>>()?;
+        Ok(EvaluatedChoiceTexts::new(evaluated))
+    }
+
+    /// The value of `text`: a literal's as parsed, a template's by running it.
+    pub(crate) fn eval_text(&mut self, text: &Text) -> JsResult<String> {
+        match text {
+            Text::Literal(literal) => Ok(literal.value().to_owned()),
+            Text::Template(template) => self.eval_template(template),
+        }
+    }
+
+    /// Runs `template` as a template literal. The dialogue checked when it was loaded that
+    /// the template is one template literal and nothing else.
+    pub(crate) fn eval_template(&mut self, template: &TemplateText) -> JsResult<String> {
+        tracing::debug!("Evaluating template: {}", template);
+        let result = self
+            .context
+            .eval(Source::from_bytes(template.source().as_bytes()))?;
+        Ok(result
+            .as_string()
+            .expect("a template literal should evaluate to a string")
+            .to_std_string_escaped())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn eval_for_assert(&mut self, source: &str) {
+        let assert_fn = r#"
+            function assert(condition, message) {
+                if (!condition) {
+                    throw new Error(`assertion failed: ${condition}`);
+                }
+            }
+            function assert_eq(lhs, rhs, message) {
+                if (lhs !== rhs) {
+                    const msg = [
+                        `assertion \`left == right\` failed: ${message}`,
+                        `  left: ${lhs}`,
+                        ` right: ${rhs}`,
+                    ].join('\n');
+                    throw new Error(msg);
+                }
+            }
+        "#;
+        self.context.eval(Source::from_bytes(assert_fn)).unwrap();
+        self.context
+            .eval(Source::from_bytes(source))
+            .map_err(|e| {
+                e.into_opaque(&mut self.context)
+                    .and_then(|value| value.to_string(&mut self.context))
+                    .unwrap()
+                    .to_std_string_escaped()
+            })
+            .expect("Boa script should run without errors");
+    }
+
+    pub(crate) fn define_properties(&mut self, data: Arc<Mutex<Data>>) -> JsResult<()> {
+        let lines_getter = Self::lines_getter(data.clone());
+        let self_getter = Self::line_getter(data.clone(), lines_getter.clone(), 0);
+        let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
+        let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
+
+        // The names come from `dialogue`, which keeps args from taking them.
+        let [lines, self_, prev, next] = dialogue::RUNTIME_GLOBALS;
+        Self::define_property(&mut self.context, lines, lines_getter)?;
+        Self::define_property(&mut self.context, self_, self_getter)?;
+        Self::define_property(&mut self.context, prev, prev_getter)?;
+        Self::define_property(&mut self.context, next, next_getter)?;
+
+        Ok(())
+    }
+
+    fn define_property(
+        context: &mut Context,
+        name: &str,
+        getter: NativeFunction,
+    ) -> JsResult<bool> {
+        context.global_object().define_property_or_throw(
+            js_string!(name),
+            PropertyDescriptor::builder()
+                .get(getter.to_js_function(context.realm()))
+                .enumerable(true)
+                .configurable(false)
+                .build(),
+            context,
+        )
+    }
+
+    fn line_getter(
+        data: Arc<Mutex<Data>>,
+        lines_getter: NativeFunction,
+        offset: isize,
+    ) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let property_name = match offset {
+                        -1 => "prev",
+                        0 => "self",
+                        1 => "next",
+                        _ => unreachable!(),
+                    };
+                    tracing::debug!("Accessing {property_name} property from BoaCtx");
+                    let lines = lines_getter.call(&JsValue::undefined(), &[], context)?;
+                    // Before the first line, `next` is line 0 and `self`/`prev` do not exist.
+                    let line_position = data.lock().unwrap().state_machine.current_line_position();
+                    let idx = match line_position.index() {
+                        Some(index) => index as isize,
+                        None => -1,
+                    };
+                    lines
+                        .as_object()
+                        .unwrap()
+                        .get(idx + offset, context)
+                        .or(Ok(JsValue::undefined()))
+                },
+            )
+        }
+    }
+
+    fn lines_getter(data: Arc<Mutex<Data>>) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    tracing::debug!("Accessing 'lines' property from BoaCtx");
+                    let data = data.lock().unwrap();
+                    let line_visits = data.line_visits_or_panic();
+                    let lines_obj = JsObject::with_object_proto(context.intrinsics());
+
+                    for (index, (line_id, visiting_counting)) in line_visits.iter().enumerate() {
+                        let line_obj = JsObject::with_object_proto(context.intrinsics());
+
+                        let key = js_string!("id");
+                        let value = match line_id {
+                            Some(line_id) => JsValue::from(js_string!(line_id.as_str())),
+                            None => JsValue::null(),
+                        };
+                        line_obj.set(key, value, true, context)?;
+
+                        let key = js_string!("visited");
+                        let value = visiting_counting.is_visited();
+                        line_obj.set(key, value, true, context)?;
+
+                        let key = js_string!("visited_count");
+                        let value = visiting_counting.visited_count();
+                        line_obj.set(key, value, true, context)?;
+
+                        let key = js_string!("visited_count_next");
+                        let value = visiting_counting.visited_count() + 1;
+                        line_obj.set(key, value, true, context)?;
+
+                        use super::visiting_states::VisitingCounting;
+
+                        match visiting_counting {
+                            VisitingCounting::Message(_state) => {}
+                            VisitingCounting::Confirm(state) => {
+                                if let Some(approved) = state.confirmed() {
+                                    let key = js_string!("approved");
+                                    line_obj.set(key, approved, true, context)?;
+                                    let key = js_string!("rejected");
+                                    line_obj.set(key, !approved, true, context)?;
+                                }
+                            }
+                            VisitingCounting::Choice(state) => {
+                                if let Some(selected) = state.selected() {
+                                    let key = js_string!("selected");
+                                    let value = js_string!(selected.choice_key.as_str());
+                                    line_obj.set(key, value, true, context)?;
+
+                                    let key = js_string!("selected_at");
+                                    let value = Self::create_date(
+                                        data.clock.to_system_time(selected.selected_at),
+                                        context,
+                                    )?;
+
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            VisitingCounting::Eval(_state) => {}
+                            VisitingCounting::Goto(_state) => {}
+                            VisitingCounting::Call(state) => {
+                                if let Some(returned_value) = state.returned_value() {
+                                    let key = js_string!("returned");
+                                    let value = returned_value.clone();
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
+                            VisitingCounting::Return(_state) => {}
+                            VisitingCounting::Exit => {}
+                        }
+
+                        line_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
+
+                        lines_obj.set(index, line_obj, true, context)?;
+                        let Some(line_id) = line_id else {
+                            continue;
+                        };
+                        lines_obj.define_property_or_throw(
+                            js_string!(line_id.as_str()),
+                            PropertyDescriptor::builder()
+                                .get(
+                                    NativeFunction::from_copy_closure(move |this, _, ctx| {
+                                        this.as_object().unwrap().get(index, ctx)
+                                    })
+                                    .to_js_function(context.realm()),
+                                )
+                                .enumerable(true)
+                                .configurable(false)
+                                .build(),
+                            context,
+                        )?;
+                    }
+
+                    lines_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                    Ok(lines_obj.into())
+                },
+            )
+        }
+    }
+
+    /// A JS `Date` of `time`.
+    fn create_date(time: std::time::SystemTime, context: &mut Context) -> JsResult<JsObject> {
+        let timestamp_ms = time
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("Time went backwards")
+            .as_millis();
+
+        let date_ctor = context
+            .global_object()
+            .get(js_string!("Date"), context)?
+            .as_constructor()
+            .unwrap();
+
+        date_ctor.construct(&[JsValue::from(timestamp_ms as f64)], None, context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boa_engine::property::PropertyKey;
+
+    /// `dialogue` keeps args from taking a global the engine defines; its list must cover
+    /// every property of Boa's global object.
+    #[test]
+    fn no_arg_can_take_a_builtin_global() {
+        let mut context = Context::default();
+        let keys = context
+            .global_object()
+            .own_property_keys(&mut context)
+            .unwrap();
+        let names: Vec<String> = keys
+            .iter()
+            .filter_map(|key| match key {
+                PropertyKey::String(name) => Some(name.to_std_string_escaped()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.iter().any(|name| name == "Date"), "{names:?}");
+        let accepted: Vec<&String> = names
+            .iter()
+            .filter(|name| name.parse::<dialogue::ArgName>().is_ok())
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "add these to dialogue::JS_BUILTIN_GLOBALS: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn runtime_globals_are_defined() {
+        let mut boa_ctx = BoaCtx::default();
+        boa_ctx
+            .define_properties(Arc::new(Mutex::new(Data::default())))
+            .unwrap();
+        for name in dialogue::RUNTIME_GLOBALS {
+            let defined = boa_ctx
+                .context
+                .global_object()
+                .has_own_property(js_string!(name), &mut boa_ctx.context)
+                .unwrap();
+            assert!(defined, "{name}");
+        }
+    }
+}

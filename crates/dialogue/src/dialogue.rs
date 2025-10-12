@@ -1,0 +1,704 @@
+pub(crate) mod actor_info;
+pub(crate) mod args;
+mod de;
+pub(crate) mod dialogue_name;
+pub(crate) mod hidden_char;
+pub(crate) mod ident;
+pub(crate) mod js;
+pub(crate) mod line;
+pub(crate) mod line_location;
+pub(crate) mod name;
+pub(crate) mod node;
+pub(crate) mod node_key;
+pub(crate) mod nodes;
+pub(crate) mod texts;
+mod validate_impl;
+
+pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors};
+
+use actor_info::{ActorCount, ActorInfo};
+use args::Args;
+use de::strict;
+use dialogue_name::DialogueName;
+use line_location::LineLocation;
+use nodes::Nodes;
+
+use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+
+/// A dialogue file, always valid: every way to make one checks it.
+///
+/// Read one with [`Dialogue::from_yaml`] (also `str::parse`), which reports every contradiction
+/// with its position in the text, or through [`Deserialize`], which reports them as a message
+/// only. To change one, take it apart with [`Dialogue::into_parts`]
+/// and put it back with [`Dialogue::from_parts`], which checks it again.
+#[derive(Debug, PartialEq, Clone, Default, Deserialize, Serialize)]
+// `remote = "Self"` makes the derives inherent functions (`Dialogue::deserialize`), wrapped by
+// the trait impls below so that deserializing checks the dialogue.
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct Dialogue {
+    #[serde(
+        rename = "$schema",
+        default,
+        deserialize_with = "strict::some_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    schema: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "strict::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    name: Option<DialogueName>,
+    #[serde(default, skip_serializing_if = "ActorInfo::is_unspecified")]
+    actor: ActorInfo,
+    #[serde(default, skip_serializing_if = "Args::is_empty")]
+    args: Args,
+    nodes: Nodes,
+}
+
+/// Why a dialogue file could not be read: [`Dialogue::from_yaml`].
+#[derive(thiserror::Error, Debug)]
+pub enum ParseDialogueError {
+    /// The file is not valid YAML, or a value is not in the form the format allows.
+    #[error("YAML parsing error: {0}")]
+    Yaml(#[from] serde_yaml::Error),
+    /// The file is well-formed, but contradicts itself: every contradiction found.
+    #[error(transparent)]
+    Validation(#[from] ValidationErrors),
+}
+
+/// The parts of a [`Dialogue`], free to change. [`Dialogue::from_parts`] checks them.
+#[derive(Debug, PartialEq, Clone, Default)]
+pub struct DialogueParts {
+    /// URL or path of the JSON Schema the file follows (`$schema`). Editor hint only: kept on
+    /// round-trip, but it does not affect parsing or execution.
+    pub schema: Option<String>,
+    /// The dialogue's name (`name`), for people and tools; not used when running it.
+    pub name: Option<DialogueName>,
+    /// The `actor` section: how many actors speak.
+    pub actor: ActorInfo,
+    /// The arguments the host passes in (`args`), in the order they are written.
+    pub args: Args,
+    /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
+    pub nodes: Nodes,
+}
+
+impl Dialogue {
+    /// Reads a dialogue from YAML and checks it.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseDialogueError::Yaml`] if it is not a dialogue file, [`ParseDialogueError::Validation`] with every
+    /// contradiction, each with its [position](ValidationError::position) in `source`.
+    pub fn from_yaml(source: &str) -> Result<Self, ParseDialogueError> {
+        // Not through `Deserialize`, so that a failed check stays a
+        // `ParseDialogueError::Validation`.
+        let dialogue = Dialogue::deserialize(serde_yaml::Deserializer::from_str(source))?;
+        Ok(dialogue.checked(|location| de::locate::in_yaml(source, location))?)
+    }
+
+    /// Puts a dialogue together from its parts and checks it.
+    ///
+    /// # Errors
+    ///
+    /// Every contradiction, without [positions](ValidationError::position): there is no text.
+    pub fn from_parts(parts: DialogueParts) -> Result<Self, ValidationErrors> {
+        let DialogueParts {
+            schema,
+            name,
+            actor,
+            args,
+            nodes,
+        } = parts;
+        Dialogue {
+            schema,
+            name,
+            actor,
+            args,
+            nodes,
+        }
+        .checked(|_| None)
+    }
+
+    /// Takes the dialogue apart, e.g. to change it and put it back with
+    /// [`Dialogue::from_parts`].
+    pub fn into_parts(self) -> DialogueParts {
+        let Dialogue {
+            schema,
+            name,
+            actor,
+            args,
+            nodes,
+        } = self;
+        DialogueParts {
+            schema,
+            name,
+            actor,
+            args,
+            nodes,
+        }
+    }
+
+    /// The dialogue if it is valid, else every contradiction, each with the position `position`
+    /// finds for its line.
+    fn checked(
+        self,
+        position: impl Fn(&LineLocation) -> Option<SourcePosition>,
+    ) -> Result<Self, ValidationErrors> {
+        let Err(mut errors) = self.validate() else {
+            return Ok(self);
+        };
+        for error in errors.iter_mut() {
+            error.set_position(position(error.location()));
+        }
+        Err(errors)
+    }
+
+    /// URL or path of the JSON Schema the file follows (`$schema`). Editor hint only: kept on
+    /// round-trip, but it does not affect parsing or execution.
+    pub fn schema(&self) -> Option<&str> {
+        self.schema.as_deref()
+    }
+
+    /// The dialogue's name (`name`), for people and tools; not used when running it.
+    pub fn name(&self) -> Option<&DialogueName> {
+        self.name.as_ref()
+    }
+
+    /// The `actor` section as written. See [`Dialogue::actor_count`] for the count itself.
+    pub fn actor(&self) -> &ActorInfo {
+        &self.actor
+    }
+
+    /// The arguments the host passes in (`args`), in the order they are written.
+    pub fn args(&self) -> &Args {
+        &self.args
+    }
+
+    /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
+    pub fn nodes(&self) -> &Nodes {
+        &self.nodes
+    }
+
+    /// The number of actors, [`ActorCount::DEFAULT`] when `actor.count` is not written.
+    pub fn actor_count(&self) -> ActorCount {
+        self.actor.count()
+    }
+
+    /// Whether any line may show a message, i.e. `actor.count` is not 0. This covers every line
+    /// with an owner: `message`, `confirm`, and `choice` with `options.message`.
+    pub fn is_message_allowed(&self) -> bool {
+        self.actor.count().allows_messages()
+    }
+}
+
+/// Reads YAML, as [`Dialogue::from_yaml`].
+impl FromStr for Dialogue {
+    type Err = ParseDialogueError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Dialogue::from_yaml(s)
+    }
+}
+
+/// Checks the dialogue too, but a contradiction can only be reported as a message here, without
+/// its position: use [`Dialogue::from_yaml`] to get
+/// [`ValidationErrors`].
+impl<'de> Deserialize<'de> for Dialogue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let dialogue = Dialogue::deserialize(deserializer)?;
+        dialogue.validate().map_err(serde::de::Error::custom)?;
+        Ok(dialogue)
+    }
+}
+
+impl Serialize for Dialogue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        Dialogue::serialize(self, serializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Owner;
+
+    /// The kind of the first validation error, which must be the only error.
+    fn only_validation_error(result: Result<Dialogue, ParseDialogueError>) -> ValidationError {
+        match result {
+            Err(ParseDialogueError::Validation(errors)) => {
+                let errors = errors.into_vec();
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                errors.into_iter().next().unwrap()
+            }
+            other => panic!("expected a validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serde_default() {
+        let raw_dialogue = r#"
+nodes:
+  main: []
+"#
+        .trim_start();
+        let default_dialogue = Dialogue::default();
+        let deserialized: Dialogue = serde_yaml::from_str(raw_dialogue).unwrap();
+        assert_eq!(deserialized, default_dialogue);
+        let serialized = serde_yaml::to_string(&default_dialogue).unwrap();
+        assert_eq!(serialized, raw_dialogue);
+    }
+
+    #[test]
+    fn schema_field_round_trip() {
+        let raw_dialogue = r#"
+$schema: https://example.com/dialogue.schema.json
+nodes:
+  main: []
+"#
+        .trim_start();
+        let parsed: Dialogue = raw_dialogue.parse().unwrap();
+        assert_eq!(
+            parsed.schema(),
+            Some("https://example.com/dialogue.schema.json")
+        );
+        let serialized = serde_yaml::to_string(&parsed).unwrap();
+        assert_eq!(serialized, raw_dialogue);
+    }
+
+    #[test]
+    fn explicit_actor_serializing() {
+        let raw_dialogue = r#"
+actor:
+  count: 1
+nodes:
+  main: []
+"#
+        .trim_start();
+        let deserialized: Dialogue = serde_yaml::from_str(raw_dialogue).unwrap();
+        assert!(!deserialized.actor().is_unspecified());
+        let serialized = serde_yaml::to_string(&deserialized).unwrap();
+        assert_eq!(raw_dialogue, serialized);
+    }
+
+    #[test]
+    fn parse_no_main() {
+        let raw_dialogue = r#"
+actor:
+  count: 1
+nodes:
+  foo:
+  - message:
+      en: Hello
+    owner: 0
+"#
+        .trim_start();
+        let result = raw_dialogue.parse::<Dialogue>();
+        assert!(matches!(result, Err(ParseDialogueError::Yaml(_))));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("no 'main' node"), "{error}");
+    }
+
+    #[test]
+    fn parse_duplicate_node_name() {
+        let raw_dialogue = "nodes:\n  main: []\n  foo:\n  - eval: x\n  foo:\n  - eval: y\n";
+        let result = raw_dialogue.parse::<Dialogue>();
+        assert!(
+            matches!(result, Err(ParseDialogueError::Yaml(_))),
+            "{result:?}"
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("node 'foo' is defined twice"), "{error}");
+    }
+
+    #[test]
+    fn parse_owner_out_of_range() {
+        let raw_dialogue = r#"
+nodes:
+  main:
+  - message: Hello
+    owner: 1
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::OwnerOutOfRange { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Owner 1 exceeds maximum 0 at main[0] (line 3, column 5)"
+        );
+    }
+
+    #[test]
+    fn parse_confirm_owner_out_of_range() {
+        let raw_dialogue = r#"
+actor:
+  count: 2
+nodes:
+  main:
+  - confirm: OK?
+    owner: 1
+  - confirm: OK?
+    owner: 2
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert_eq!(
+            error.kind(),
+            &ValidationErrorKind::OwnerOutOfRange {
+                owner: Owner::new(2),
+                max_owner: Owner::new(1),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "Owner 2 exceeds maximum 1 at main[1] (line 7, column 5)"
+        );
+    }
+
+    #[test]
+    fn parse_confirm_actor_zero() {
+        let raw_dialogue = r#"
+actor:
+  count: 0
+nodes:
+  main:
+  - confirm: OK?
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert_eq!(error.kind(), &ValidationErrorKind::MessageNotAllowed);
+    }
+
+    #[test]
+    fn parse_actor_zero() {
+        let raw_dialogue = r#"
+actor:
+  count: 0
+nodes:
+  main:
+  - message:
+      en: This message should not be allowed because actor.count is 0.
+    owner: 0
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert_eq!(error.kind(), &ValidationErrorKind::MessageNotAllowed);
+        assert_eq!(
+            error.to_string(),
+            "actor.count is 0, so no message is allowed at main[0] (line 5, column 5)"
+        );
+    }
+
+    #[test]
+    fn parse_invalid_timeout() {
+        for timeout in ["-1.0", "1e30"] {
+            let raw_dialogue = format!(
+                "nodes:\n  main:\n  - choice: [a, b]\n    options:\n      timeout: {timeout}\n"
+            );
+            let result = raw_dialogue.parse::<Dialogue>();
+            assert!(
+                matches!(result, Err(ParseDialogueError::Yaml(_))),
+                "timeout {timeout}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_choice_default_not_found() {
+        let raw_dialogue = r#"
+nodes:
+  main:
+  - choice:
+      foo: Foo
+      bar: Bar
+    options:
+      default: baz
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::ChoiceDefaultNotFound { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Choice default 'baz' is not one of the choice keys at main[0] (line 3, column 5)"
+        );
+
+        let raw_dialogue =
+            "nodes:\n  main:\n  - choice: [a, b]\n    options:\n      default: '1'\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_ok());
+    }
+
+    #[test]
+    fn javascript_with_a_syntax_error_is_a_parse_error() {
+        // Each broken line comes after `exit: 0`, so it would never be reached when run.
+        for (lines, expected) in [
+            (
+                "  - if: 'let a = 1; a'\n    exit: 0\n",
+                "nodes.main[1]: if: JavaScript syntax error",
+            ),
+            (
+                "  - if: 'a &&'\n    message: hi\n",
+                "nodes.main[1]: if: JavaScript syntax error: unexpected token ')', primary \
+                 expression at the end",
+            ),
+            (
+                "  - return: 'a; b'\n",
+                "nodes.main[1].return: JavaScript syntax error",
+            ),
+            (
+                "  - exit: '1); (2'\n",
+                "nodes.main[1].exit: it is not a single expression",
+            ),
+            (
+                "  - eval: 'x = 1;\n\n      y = = 2'\n",
+                "nodes.main[1]: eval: JavaScript syntax error: unexpected token '=', primary \
+                 expression at line 2, column 5",
+            ),
+            (
+                "  - message: 'hi ${name'\n",
+                "is not a valid template literal",
+            ),
+        ] {
+            let raw_dialogue = format!("nodes:\n  main:\n  - exit: 0\n{lines}");
+            let error = raw_dialogue.parse::<Dialogue>().unwrap_err().to_string();
+            assert!(error.contains(expected), "{lines}: {error}");
+        }
+    }
+
+    #[test]
+    fn parse_call_target_not_found() {
+        let raw_dialogue = "nodes:\n  main:\n  - eval: x\n  - call: nowhere\n";
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::CallTargetNotFound { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "call target 'nowhere' is not a node at main[1] (line 4, column 5)"
+        );
+        assert_eq!(
+            error.location(),
+            &LineLocation::new(node_key::NodeKey::main(), 1)
+        );
+        assert_eq!(error.position(), Some(SourcePosition::new(4, 5)));
+
+        for target in ["foo", "main", "'${\"nowhere\"}'", r"'\x66oo'"] {
+            let raw_dialogue = format!("nodes:\n  main:\n  - call: {target}\n  foo: []\n");
+            assert!(raw_dialogue.parse::<Dialogue>().is_ok(), "{target}");
+        }
+    }
+
+    #[test]
+    fn parse_goto_target_not_found() {
+        let raw_dialogue =
+            "nodes:\n  main:\n  - eval: x\n  other:\n  - eval: x\n  - goto: nowhere\n";
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::GotoTargetNotFound { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "goto target 'nowhere' is not a line of node 'other' at other[1] (line 6, column 5)"
+        );
+    }
+
+    #[test]
+    fn parse_empty_call_target() {
+        let result = "nodes:\n  main:\n  - call: ''\n".parse::<Dialogue>();
+        assert!(
+            matches!(result, Err(ParseDialogueError::Yaml(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn parse_duplicate_line_id() {
+        let raw_dialogue = r#"
+nodes:
+  main:
+  - id: a
+    message: one
+  - eval: x
+  - id: a
+    message: two
+  other:
+  - id: a
+    message: same id in another node is fine
+"#
+        .trim_start();
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::DuplicateLineId { .. }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Duplicate line id 'a' (first defined at main[0]) at main[2] (line 6, column 5)"
+        );
+    }
+
+    #[test]
+    fn every_contradiction_is_reported_in_line_order() {
+        let raw_dialogue = r#"
+nodes:
+  main:
+  - goto: nowhere
+  - call: nobody
+  other:
+  - message: hi
+    owner: 3
+"#
+        .trim_start();
+        let Err(ParseDialogueError::Validation(errors)) = raw_dialogue.parse::<Dialogue>() else {
+            panic!("expected validation errors");
+        };
+        let locations: Vec<String> = errors
+            .iter()
+            .map(|error| format!("{} {:?}", error.location(), error.position()))
+            .collect();
+        assert_eq!(
+            locations,
+            [
+                "main[0] Some(SourcePosition { line: 3, column: 5 })",
+                "main[1] Some(SourcePosition { line: 4, column: 5 })",
+                "other[0] Some(SourcePosition { line: 6, column: 5 })",
+            ]
+        );
+        assert_eq!(errors.first().location().to_string(), "main[0]");
+        assert_eq!(
+            errors.to_string(),
+            "goto target 'nowhere' is not a line of node 'main' at main[0] (line 3, column 5)\n\
+             call target 'nobody' is not a node at main[1] (line 4, column 5)\n\
+             Owner 3 exceeds maximum 0 at other[0] (line 6, column 5)"
+        );
+    }
+
+    #[test]
+    fn deserializing_also_validates() {
+        let error = serde_yaml::from_str::<Dialogue>(
+            "nodes:\n  main:\n  - id: a\n    eval: x\n  - id: a\n    eval: y\n",
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("Duplicate line id 'a'"),
+            "{error}"
+        );
+
+        let valid = "nodes:\n  main:\n  - id: a\n    eval: x\n";
+        let dialogue: Dialogue = serde_yaml::from_str(valid).unwrap();
+        let round_trip: Dialogue =
+            serde_yaml::from_str(&serde_yaml::to_string(&dialogue).unwrap()).unwrap();
+        assert_eq!(round_trip, dialogue);
+    }
+
+    #[test]
+    fn from_parts_checks_a_dialogue_changed_by_hand() {
+        let dialogue: Dialogue = "actor:\n  count: 1\nnodes:\n  main:\n  - message: hi\n"
+            .parse()
+            .unwrap();
+        let mut parts = dialogue.clone().into_parts();
+        assert_eq!(Dialogue::from_parts(parts.clone()), Ok(dialogue));
+
+        parts.actor = ActorInfo::new(0);
+        let errors = Dialogue::from_parts(parts).unwrap_err();
+        assert_eq!(
+            errors.first().kind(),
+            &ValidationErrorKind::MessageNotAllowed
+        );
+        assert_eq!(errors.first().position(), None);
+        assert_eq!(
+            errors.to_string(),
+            "actor.count is 0, so no message is allowed at main[0]"
+        );
+    }
+
+    #[test]
+    fn args_preserve_order() {
+        let raw_dialogue = r#"
+args:
+  zeta: string
+  alpha: mut integer
+  mid: boolean
+nodes:
+  main: []
+"#
+        .trim_start();
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
+        let names: Vec<&str> = dialogue.args().keys().map(|name| name.as_str()).collect();
+        assert_eq!(names, ["zeta", "alpha", "mid"]);
+    }
+
+    #[test]
+    fn parse_full_dialogue() {
+        let raw = r#"
+name: test dialogue script
+actor:
+  count: 2
+args:
+  key1: string
+  key2: number
+  key3: mut boolean
+nodes:
+  main:
+  - message:
+      en: Hello
+      ja: こんにちは
+    options:
+      emotion: happy
+      speed: 1.0
+  - choice:
+    - indexed zero
+    - indexed one
+  - choice:
+      foo:
+        en: Foo choice
+        ja: Foo選択肢
+      bar:
+        en: Bar choice
+        ja: Bar選択肢
+    options:
+      message:
+        texts:
+          en: Please choose an option.
+          ja: オプションを選んでください。
+  foo_node:
+  - message:
+      en: Foo is selected.
+      ja: Fooが選択されました。
+  bar_node:
+  - message:
+      en: Bar is selected.
+      ja: Barが選択されました。
+"#;
+        let dialogue = raw.parse::<Dialogue>().unwrap();
+        assert_eq!(
+            dialogue.name().map(|name| name.as_str()),
+            Some("test dialogue script")
+        );
+        assert_eq!(dialogue.actor_count(), ActorCount::new(2));
+        assert!(dialogue.is_message_allowed());
+        let args: Vec<&str> = dialogue.args().keys().map(|name| name.as_str()).collect();
+        assert_eq!(args, ["key1", "key2", "key3"]);
+        let nodes: Vec<&str> = dialogue.nodes().keys().map(|key| key.as_str()).collect();
+        assert_eq!(nodes, ["main", "foo_node", "bar_node"]);
+        assert_eq!(dialogue.nodes().main().len(), 3);
+
+        let round_trip: Dialogue = serde_yaml::to_string(&dialogue).unwrap().parse().unwrap();
+        assert_eq!(round_trip, dialogue);
+    }
+}
