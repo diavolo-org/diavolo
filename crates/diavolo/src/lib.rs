@@ -24,6 +24,7 @@ pub use args_state::ArgChange;
 pub use clock::Timestamp;
 pub use dialogue::Dialogue;
 pub use dialogue_ctx::DialogueCtx;
-pub use engine::{Engine, config::Config};
+pub use engine::Engine;
+pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
 pub use runner::{Action, Runner};
 pub use view::{Selectable, View};

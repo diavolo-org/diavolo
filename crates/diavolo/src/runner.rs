@@ -528,6 +528,37 @@ nodes:
         assert!(matches!(runner.view(), View::Terminated(_)));
     }
 
+    /// The visible characters of the message after `elapsed`, typed with `config`.
+    fn typed_after(config: crate::Config, elapsed: std::time::Duration) -> usize {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - message: abcdefghijklmnopqrst\n"
+            .parse()
+            .unwrap();
+        let engine = Engine::with_config(config);
+        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        runner.advance_time(elapsed);
+        runner.update_view();
+        match runner.view() {
+            View::Message(message) => message.visible_str().chars().count(),
+            view => panic!("expected a message, got {view:?}"),
+        }
+    }
+
+    #[test]
+    fn speed_factor_changes_the_typing_speed() {
+        let mut config = crate::Config::default();
+        config.typing_mut().set_auto_adjust(false);
+        config
+            .typing_mut()
+            .set_start_delay(std::time::Duration::ZERO);
+        let elapsed = std::time::Duration::from_millis(200);
+
+        // English is typed at 30 characters per second by default.
+        assert_eq!(typed_after(config.clone(), elapsed), 6);
+
+        config.typing_mut().set_speed_factor(2.0).unwrap();
+        assert_eq!(typed_after(config, elapsed), 12);
+    }
+
     #[test]
     fn test_goto() {
         let dialogue: Dialogue = r#"

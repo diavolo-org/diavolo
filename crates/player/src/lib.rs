@@ -11,7 +11,10 @@ pub use diavolo::dialogue::{
 };
 /// The crate of [`Config::language`]'s type.
 pub use diavolo::language_tags;
-pub use diavolo::{ArgChange, ArgValue, Config, Dialogue, Engine, View};
+pub use diavolo::{
+    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, InvalidConfigValue,
+    TypingConfig, View,
+};
 
 use diavolo::{DialogueCtx, Runner};
 pub use selectable_list::{ListType, SelectableList};

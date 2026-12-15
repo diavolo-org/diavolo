@@ -92,12 +92,12 @@ impl View<'_> {
             .actor(message.owner())
             .expect("actor for the message owner should exist");
 
-        let view_actor = actor.view_actor(&config.language);
+        let view_actor = actor.view_actor(config.language());
 
         let message_state =
             message_state.unwrap_or_else(|| data.visiting_state_or_panic::<MessageState>());
 
-        let text = &message_state.texts.get(&config.language);
+        let text = &message_state.texts.get(config.language());
 
         let line_speed_factor = message
             .options
@@ -110,9 +110,9 @@ impl View<'_> {
             data.clock.now(),
             state_machine.fast_forward,
             message_state,
-            &config.typing,
+            config.typing(),
             text,
-            &config.language,
+            config.language(),
         );
 
         let lifecycle = Self::lifecycle(text, visible_chars_count, message_state);
@@ -129,8 +129,8 @@ impl View<'_> {
         let cs = data.visiting_state_or_panic::<ConfirmState>();
 
         let responses = cs.response_texts.as_ref().map(|response_texts| {
-            let yes = response_texts.yes.get(&config.language);
-            let no = response_texts.no.get(&config.language);
+            let yes = response_texts.yes.get(config.language());
+            let no = response_texts.no.get(config.language());
             (yes, no)
         });
 
@@ -147,7 +147,7 @@ impl View<'_> {
             .texts
             .iter()
             .map(|(key, texts)| {
-                let text = texts.get(&engine.config().language);
+                let text = texts.get(engine.config().language());
                 (Cow::Borrowed(key), Cow::Borrowed(text))
             })
             .collect::<Vec<_>>();
@@ -204,7 +204,7 @@ impl View<'_> {
         text: &str,
         language_tag: &language_tags::LanguageTag,
     ) -> usize {
-        use std::ops::{Add, AddAssign, Mul};
+        use std::ops::{Add, AddAssign};
 
         if message_state.is_skipped() || message_state.is_completed() {
             return usize::MAX;
@@ -218,19 +218,17 @@ impl View<'_> {
 
         let effective_elapsed = now
             .since(message_state.visited_at)
-            .add(total_fast_forward.mul_f32(*typing.fast_forward_factor))
+            // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
+            // `fast_forward_factor - 1` more times here.
+            .add(total_fast_forward.mul_f32(typing.fast_forward_factor() - 1.0))
             .saturating_sub(
                 (!message_state.initial_fast_forward)
-                    .then(|| typing.start_delay)
+                    .then(|| typing.start_delay())
                     .unwrap_or_default(),
             );
 
         effective_elapsed
-            .mul_f32(
-                typing
-                    .effective_speed(text, language_tag)
-                    .mul(*line_speed_factor),
-            )
+            .mul_f32(typing.chars_per_second(text, language_tag, *line_speed_factor))
             .as_secs() as usize
     }
 }

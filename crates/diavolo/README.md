@@ -90,22 +90,37 @@ Args declared by the dialogue are given as a JSON object when it starts. The dia
 
 ## Configuration
 
-Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports:
+Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports. Setters that take a number check it and return an `InvalidConfigValue` for a value out of range:
 
 ```rust
 use diavolo::language_tags::LanguageTag;
-use diavolo::{Config, Engine};
+use diavolo::{CharsPerSecond, Config, Engine};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut config = Config::default();
-    config.language = LanguageTag::parse("ja")?;
+    let mut config = Config::new(LanguageTag::parse("ja")?);
+    let typing = config.typing_mut();
+    typing.set_speed_factor(1.5)?;
+    typing.set_language_speed(LanguageTag::parse("ja")?, CharsPerSecond::new(18.0)?);
     let engine = Engine::with_config(config);
-    assert_eq!(engine.config().language.as_str(), "ja");
+
+    assert_eq!(engine.config().language().as_str(), "ja");
+    // `ja-JP` has no speed of its own, so it uses the speed of `ja`.
+    let ja_jp = LanguageTag::parse("ja-JP")?;
+    assert_eq!(engine.config().typing().speed_for(&ja_jp).get(), 18.0);
     Ok(())
 }
 ```
 
-`Config::language` picks the texts of that language from multi-language texts. `Config::typing` sets the typing speed: characters per second per language, a speed factor, the fast-forward factor, the delay before typing starts, and whether to adjust the speed to the kind of characters (`auto_adjust`).
+`Config::language` picks the texts of that language from multi-language texts. `Config::typing` sets how fast messages are typed. A message is typed at the speed of its language, adjusted to the kind of characters in it, times the speed factor and the line's own `speed` option:
+
+| Setting | Default | Description |
+|---|---|---|
+| `language_speed` | `en` 30, `ja` 20, … | Characters per second of a language. A language without one uses that of the language with its last subtag removed (`ja-JP` → `ja`). |
+| `default_speed` | 25 | Characters per second of a language without any speed. |
+| `speed_factor` | 1.0 | The factor every speed is multiplied by, e.g. for a text speed setting. |
+| `fast_forward_factor` | 2.0 | How many times faster messages are typed while fast-forwarding. At least 1. |
+| `start_delay` | 300 ms | How long a message waits before it starts typing. |
+| `auto_adjust` | on | Whether kana and kanji are typed slower than ASCII letters. |
 
 ## WebAssembly
 
