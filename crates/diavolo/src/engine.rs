@@ -3,6 +3,10 @@ pub(super) mod config;
 use config::Config;
 use std::sync::Arc;
 
+/// The settings shared by the dialogues it runs. Cheap to clone.
+///
+/// Its [`Config`] is fixed when it is made: build the config first, then make the engine
+/// with [`Engine::with_config`]. To change the settings, make a new engine.
 #[derive(Debug, Default, Clone)]
 pub struct Engine {
     inner: Arc<EngineInner>,
@@ -18,10 +22,6 @@ impl Engine {
     pub fn config(&self) -> &Config {
         self.inner.config()
     }
-
-    pub fn config_mut(&mut self) -> Option<&mut Config> {
-        Arc::get_mut(&mut self.inner).map(|inner| inner.config_mut())
-    }
 }
 
 #[derive(Debug, Default)]
@@ -32,9 +32,5 @@ struct EngineInner {
 impl EngineInner {
     pub(crate) fn config(&self) -> &Config {
         &self.config
-    }
-
-    pub(crate) fn config_mut(&mut self) -> &mut Config {
-        &mut self.config
     }
 }

@@ -10,6 +10,8 @@ pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
 pub use diavolo::{ArgChange, ArgValue, Config, Dialogue, Engine, View};
+/// The crate of [`Config::language`]'s type.
+pub use diavolo::language_tags;
 
 use diavolo::{DialogueCtx, Runner, Store};
 pub use selectable_list::{ListType, SelectableList};

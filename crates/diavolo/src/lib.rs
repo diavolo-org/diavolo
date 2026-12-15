@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 mod arg_value;
 mod args_state;
 mod boa_ctx;
@@ -13,6 +15,9 @@ mod view;
 mod visiting_states;
 
 pub extern crate dialogue;
+/// The crate of [`Config::language`]'s type, so that a host sets it without depending on the
+/// same version of `language_tags` itself.
+pub extern crate language_tags;
 
 pub use arg_value::ArgValue;
 pub use args_state::{ArgChange, ArgsState};

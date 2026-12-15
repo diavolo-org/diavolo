@@ -2,7 +2,9 @@
 
 Runtime for diavolo dialogue scripts. It runs a [`Dialogue`](../dialogue/README.md) line by line and evaluates its JavaScript (texts, `if:`, `eval:`, `call:` …) with [Boa](https://github.com/boa-dev/boa).
 
-This crate is the low-level engine. To play dialogues in an app or game, use `diavolo-player` (sessions, events, selectable lists) or `bevy-diavolo`, which are built on it.
+## Stability
+
+This crate is the low-level engine, and its API is expected to change. To play dialogues in an app or game, use `diavolo-player` (sessions, events, selectable lists) or `bevy-diavolo`, which are built on it: they are the crates meant for hosts, and they re-export the types of this crate that a host needs. Depend on this crate directly only to build a player of your own.
 
 ## Example
 
@@ -10,41 +12,44 @@ This crate is the low-level engine. To play dialogues in an app or game, use `di
 use diavolo::{Action, Data, Dialogue, DialogueCtx, Engine, Runner, Store, View};
 use std::time::Duration;
 
-let dialogue: Dialogue = r#"
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dialogue: Dialogue = r#"
 args:
   name: string
 nodes:
   main:
   - message: Hello ${name}.
   - confirm: Ready?
-  - exit: '${prev.approved ? 0 : 1}'
+  - exit: 'prev.approved ? 0 : 1'
 "#
-.parse()?;
+    .parse()?;
 
-let ctx = DialogueCtx::builder()
-    .args(Some(r#"{"name": "Alice"}"#))?
-    .build();
-let store = Store::new(Engine::default(), Data::with_ctx(ctx));
-let mut runner = Runner::instantiate(store, dialogue)?;
+    let ctx = DialogueCtx::builder()
+        .args(Some(r#"{"name": "Alice"}"#))?
+        .build();
+    let store = Store::new(Engine::default(), Data::with_ctx(ctx));
+    let mut runner = Runner::instantiate(store, dialogue)?;
 
-// The host's loop, e.g. once per frame.
-while runner.exit_code().is_none() {
-    runner.advance_time(Duration::from_millis(16));
-    if let Some(view) = runner.update_view() {
-        // Render the view here.
-        println!("{view:?}");
-    }
-    match runner.view() {
-        View::Message(message) if message.is_finished() => {
-            runner.dispatch(Action::Advance);
+    // The host's loop, e.g. once per frame.
+    while runner.exit_code().is_none() {
+        runner.advance_time(Duration::from_millis(16));
+        if let Some(view) = runner.update_view() {
+            // Render the view here.
+            println!("{view:?}");
         }
-        View::Confirm(confirm) if confirm.is_available() => {
-            runner.dispatch(Action::Confirm(true));
+        match runner.view() {
+            View::Message(message) if message.is_completed() => {
+                runner.dispatch(Action::Advance);
+            }
+            View::Confirm(confirm) if confirm.is_available() => {
+                runner.dispatch(Action::Confirm(true));
+            }
+            _ => {}
         }
-        _ => {}
     }
+    assert_eq!(runner.exit_code(), Some(0));
+    Ok(())
 }
-assert_eq!(runner.exit_code(), Some(0));
 ```
 
 ## Concepts
@@ -69,11 +74,11 @@ assert_eq!(runner.exit_code(), Some(0));
 
 ### Messages
 
-A message types its text over time; `MessageView::visible_str` is the part shown so far and `MessageView::text` the whole text. `MessageView::lifecycle` goes `Typing` → `Finished` (all typed, waiting for `Advance`) → `Completed`. `Advance` while typing shows the whole text at once.
+A message types its text over time; `MessageView::visible_str` is the part shown so far and `MessageView::text` the whole text. `MessageView::lifecycle` goes `Typing` → `Finished` → `Completed`: `update_view` completes a finished message, and `Advance` moves on from a completed one. `Skip` shows the whole text at once.
 
 ### Choices and confirms
 
-`ChoiceView::choices` lists the choice keys with their texts, and `Action::Select(key)` picks one. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out. `ConfirmView::responses` gives the yes and no texts, and `Action::Confirm(approved)` answers.
+`ChoiceView::choices` lists the choice keys with their texts, and `Action::Select(key)` picks one and moves on. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`. `ConfirmView::responses` gives the yes and no texts, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`).
 
 ## Args
 
@@ -88,13 +93,19 @@ Args declared by the dialogue are given as a JSON object when it starts. The dia
 
 ## Configuration
 
-```rust
-use diavolo::{Config, Engine};
-use language_tags::LanguageTag;
+Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports:
 
-let mut config = Config::default();
-config.language = LanguageTag::parse("ja")?;
-let engine = Engine::with_config(config);
+```rust
+use diavolo::language_tags::LanguageTag;
+use diavolo::{Config, Engine};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::default();
+    config.language = LanguageTag::parse("ja")?;
+    let engine = Engine::with_config(config);
+    assert_eq!(engine.config().language.as_str(), "ja");
+    Ok(())
+}
 ```
 
 `Config::language` picks the texts of that language from multi-language texts. `Config::typing` sets the typing speed: characters per second per language, a speed factor, the fast-forward factor, the delay before typing starts, and whether to adjust the speed to the kind of characters (`auto_adjust`).
