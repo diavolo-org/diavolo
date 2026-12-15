@@ -9,11 +9,11 @@ pub use diavolo::dialogue::ParseDialogueError;
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
-pub use diavolo::{ArgChange, ArgValue, Config, Dialogue, Engine, View};
 /// The crate of [`Config::language`]'s type.
 pub use diavolo::language_tags;
+pub use diavolo::{ArgChange, ArgValue, Config, Dialogue, Engine, View};
 
-use diavolo::{DialogueCtx, Runner, Store};
+use diavolo::{DialogueCtx, Runner};
 pub use selectable_list::{ListType, SelectableList};
 pub use session::{EndReason, PlayId, PlayerEvent, Session};
 
@@ -202,9 +202,9 @@ impl Player {
             .system_actor(data.system_actor)
             .build();
 
-        let store = Store::new(self.engine.clone(), diavolo::Data::with_ctx(dialogue_ctx));
         let dialogue = data.raw_dialogue.parse()?;
-        Runner::instantiate(store, dialogue).map_err(|e| Error::Instantiate(e.to_string()))
+        Runner::new(&self.engine, dialogue, dialogue_ctx)
+            .map_err(|e| Error::Instantiate(e.to_string()))
     }
 
     /// Makes `runner` the current dialogue under a new id, ending the previous one, if it

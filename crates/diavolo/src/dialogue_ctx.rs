@@ -27,7 +27,7 @@ impl DialogueCtx {
         self.actors.get(usize::from(owner.get()))
     }
 
-    pub fn parsed_args(
+    pub(crate) fn parsed_args(
         &mut self,
         dialogue_args: &dialogue::Args,
     ) -> Result<Option<crate::args_state::ArgsState>, Box<dyn std::error::Error>> {

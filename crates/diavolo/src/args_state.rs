@@ -18,7 +18,8 @@ use indexmap::IndexMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// A change of a single `mut` arg, coalesced since the last [`ArgsState::take_changes`].
+/// A change of a single `mut` arg, coalesced since the last
+/// [`Runner::take_arg_changes`](crate::Runner::take_arg_changes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArgChange {
     pub key: String,
@@ -37,7 +38,7 @@ struct ArgSlot {
 }
 
 #[derive(Debug, Default)]
-pub struct ArgsState {
+pub(crate) struct ArgsState {
     slots: IndexMap<String, ArgSlot>,
     /// Keys changed since the last `take_changes`, with their value before the first change.
     /// Insertion order is the order in which keys were first changed.
@@ -59,12 +60,12 @@ impl ArgsState {
     }
 
     /// Current value of an arg.
-    pub fn get(&self, key: &str) -> Option<&ArgValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&ArgValue> {
         self.slots.get(key).map(|slot| &slot.value)
     }
 
     /// All args and their current values, in declaration order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &ArgValue)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &ArgValue)> {
         self.slots.iter().map(|(k, slot)| (k.as_str(), &slot.value))
     }
 
@@ -77,7 +78,8 @@ impl ArgsState {
     }
 
     /// Whether there are changes not yet taken.
-    pub fn has_changes(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has_changes(&self) -> bool {
         self.pending
             .iter()
             .any(|(key, old)| self.get(key).is_some_and(|new| new != old))
@@ -87,7 +89,7 @@ impl ArgsState {
     ///
     /// Several assignments to the same key are coalesced into one change, and a key that was
     /// set back to its previous value is not reported.
-    pub fn take_changes(&mut self) -> Vec<ArgChange> {
+    pub(crate) fn take_changes(&mut self) -> Vec<ArgChange> {
         std::mem::take(&mut self.pending)
             .into_iter()
             .filter_map(|(key, old)| {

@@ -10,8 +10,8 @@ use super::visiting_states::{LineVisits, VisitingStates};
 use dialogue::{NodeKey, Nodes};
 
 #[derive(Debug, Default)]
-pub struct Data {
-    pub dialogue_ctx: DialogueCtx,
+pub(crate) struct Data {
+    pub(crate) dialogue_ctx: DialogueCtx,
     pub(crate) state_machine: StateMachine,
     pub(crate) visiting_states: VisitingStates,
     pub(crate) exit_code: Option<u8>,
@@ -20,16 +20,11 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn with_ctx(dialogue_ctx: DialogueCtx) -> Self {
+    pub(crate) fn with_ctx(dialogue_ctx: DialogueCtx) -> Self {
         Self {
             dialogue_ctx,
             ..Default::default()
         }
-    }
-
-    /// Runtime args and their pending changes.
-    pub fn args(&self) -> &ArgsState {
-        &self.args
     }
 
     /// Jumps to the line the last visited `goto` resolved to.

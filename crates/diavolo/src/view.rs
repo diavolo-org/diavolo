@@ -39,7 +39,7 @@ impl<'a> View<'a> {
 }
 
 impl View<'_> {
-    pub fn new<'a>(engine: &'a Engine, data: &'a Data, nodes: &'a Nodes) -> View<'a> {
+    pub(crate) fn new<'a>(engine: &'a Engine, data: &'a Data, nodes: &'a Nodes) -> View<'a> {
         let state_machine = &data.state_machine;
         if state_machine.call_stack.is_empty() {
             View::Terminated(data.exit_code.unwrap_or_default())
@@ -62,7 +62,12 @@ impl View<'_> {
         }
     }
 
-    pub fn update<'a>(&mut self, engine: &'a Engine, data: &'a mut Data, nodes: &'a Nodes) -> bool {
+    pub(crate) fn update<'a>(
+        &mut self,
+        engine: &'a Engine,
+        data: &'a mut Data,
+        nodes: &'a Nodes,
+    ) -> bool {
         let view = Self::new(engine, data, nodes);
 
         if *self != view {

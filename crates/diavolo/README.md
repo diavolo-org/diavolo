@@ -9,7 +9,7 @@ This crate is the low-level engine, and its API is expected to change. To play d
 ## Example
 
 ```rust
-use diavolo::{Action, Data, Dialogue, DialogueCtx, Engine, Runner, Store, View};
+use diavolo::{Action, Dialogue, DialogueCtx, Engine, Runner, View};
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -27,8 +27,7 @@ nodes:
     let ctx = DialogueCtx::builder()
         .args(Some(r#"{"name": "Alice"}"#))?
         .build();
-    let store = Store::new(Engine::default(), Data::with_ctx(ctx));
-    let mut runner = Runner::instantiate(store, dialogue)?;
+    let mut runner = Runner::new(&Engine::default(), dialogue, ctx)?;
 
     // The host's loop, e.g. once per frame.
     while runner.exit_code().is_none() {
@@ -58,15 +57,13 @@ nodes:
 |---|---|
 | `Engine` | Shared settings (`Config`): the language of the texts and the typing speed. Cheap to clone; one engine can run many dialogues. |
 | `DialogueCtx` | What the host gives one run of a dialogue: its actors and its args, as JSON (`DialogueCtx::builder()`). |
-| `Data` | The state of one run: the context, the position in the dialogue, the visited lines, the args and the clock. |
-| `Store` | An `Engine` and the `Data` of one run, given to `Runner::instantiate`. |
-| `Runner` | Runs one dialogue. It owns the JS context, so it is `!Send`. |
+| `Runner` | Runs one dialogue: made by `Runner::new` from an engine, a dialogue and a context, it owns the state of the run and its JS context, so it is `!Send`. |
 | `View` | What to show now: `Message`, `Confirm`, `Choice`, `Terminated(exit_code)` or `None`. |
 | `Action` | The player's input: `Advance`, `Select(key)`, `Confirm(bool)`, `Skip` and `ToggleFastForward`. |
 
 ## Running a dialogue
 
-1. **Instantiate.** `Runner::instantiate` checks the context against the dialogue (actor count, args), then runs from the start of `main` until the first line that waits for the player.
+1. **Start.** `Runner::new` checks the context against the dialogue (actor count, args), then runs from the start of `main` until the first line that waits for the player.
 2. **Advance time.** The dialogue never reads the wall clock: typing, fast-forward and choice timeouts only progress by `Runner::advance_time`, e.g. by each frame's delta. Stop calling it to pause, and tests are deterministic.
 3. **Update the view.** `Runner::update_view` applies the elapsed time and returns the new `View` if it changed, or `None` if not. `Runner::view` returns the current one.
 4. **Dispatch actions.** `Runner::dispatch` returns `false` (and logs a warning) when the action does not fit the current view, e.g. `Select` on a message.
