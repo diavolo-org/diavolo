@@ -206,7 +206,7 @@ impl Player {
             .build();
 
         let dialogue = data.raw_dialogue.parse()?;
-        Runner::new(&self.engine, dialogue, dialogue_ctx)
+        Runner::new(self.engine.clone(), dialogue, dialogue_ctx)
             .map_err(|e| Error::Instantiate(e.to_string()))
     }
 

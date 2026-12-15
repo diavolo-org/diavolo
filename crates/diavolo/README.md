@@ -27,7 +27,7 @@ nodes:
     let ctx = DialogueCtx::builder()
         .args(Some(r#"{"name": "Alice"}"#))?
         .build();
-    let mut runner = Runner::new(&Engine::default(), dialogue, ctx)?;
+    let mut runner = Runner::new(Engine::default(), dialogue, ctx)?;
 
     // The host's loop, e.g. once per frame.
     while runner.exit_code().is_none() {
@@ -55,7 +55,7 @@ nodes:
 
 | Type | Description |
 |---|---|
-| `Engine` | Shared settings (`Config`): the language of the texts and the typing speed. Cheap to clone; one engine can run many dialogues. |
+| `Engine` | Shared settings (`Config`): the language of the texts and the typing speed. Cheap to clone and `Send + Sync`; one engine can run many dialogues, each runner taking a clone. |
 | `DialogueCtx` | What the host gives one run of a dialogue: its actors and its args, as JSON (`DialogueCtx::builder()`). |
 | `Runner` | Runs one dialogue: made by `Runner::new` from an engine, a dialogue and a context, it owns the state of the run and its JS context, so it is `!Send`. |
 | `View` | What to show now: `Message`, `Confirm`, `Choice`, `Terminated(exit_code)` or `None`. |
@@ -101,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let typing = config.typing_mut();
     typing.set_speed_factor(1.5)?;
     typing.set_language_speed(LanguageTag::parse("ja")?, CharsPerSecond::new(18.0)?);
-    let engine = Engine::with_config(config);
+    let engine = Engine::new(config);
 
     assert_eq!(engine.config().language().as_str(), "ja");
     // `ja-JP` has no speed of its own, so it uses the speed of `ja`.

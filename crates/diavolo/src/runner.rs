@@ -29,11 +29,11 @@ impl Runner {
     /// Checks `ctx` against the dialogue (actor count, args), then runs from the start of
     /// `main` until the first line that waits for the player.
     pub fn new(
-        engine: &Engine,
+        engine: Engine,
         dialogue: Dialogue,
         ctx: DialogueCtx,
     ) -> Result<Runner, Box<dyn std::error::Error>> {
-        Self::instantiate(Store::new(engine.clone(), Data::with_ctx(ctx)), dialogue)
+        Self::instantiate(Store::new(engine, Data::with_ctx(ctx)), dialogue)
     }
 
     fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, Box<dyn std::error::Error>> {
@@ -438,7 +438,7 @@ mod tests {
     ) -> Result<Runner, Box<dyn std::error::Error>> {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
-        Runner::new(&Engine::default(), dialogue, ctx)
+        Runner::new(Engine::default(), dialogue, ctx)
     }
 
     #[test]
@@ -521,7 +521,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
         runner.dispatch(Action::Skip);
         runner.dispatch(Action::Confirm(true));
         dbg!(runner.update_view());
@@ -533,8 +533,8 @@ nodes:
         let dialogue: Dialogue = "nodes:\n  main:\n  - message: abcdefghijklmnopqrst\n"
             .parse()
             .unwrap();
-        let engine = Engine::with_config(config);
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let engine = Engine::new(config);
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
         runner.advance_time(elapsed);
         runner.update_view();
         match runner.view() {
@@ -573,7 +573,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
     }
@@ -588,7 +588,7 @@ nodes:
             .unwrap();
 
             let mut runner =
-                Runner::new(&Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+                Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
             runner.update_view();
             assert!(matches!(runner.view(), View::Message(_)), "{target}");
         }
@@ -605,7 +605,7 @@ nodes:
                 .parse()
                 .unwrap();
 
-            let error = Runner::new(&Engine::default(), dialogue, DialogueCtx::default())
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
                 .err()
                 .unwrap();
             assert!(error.to_string().contains(message), "{target}: {error}");
@@ -624,7 +624,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
         runner.update_view();
         assert_eq!(runner.view(), &View::Terminated(0));
     }
@@ -644,7 +644,7 @@ nodes:
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(&Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
     }
@@ -655,7 +655,7 @@ nodes:
             .parse()
             .unwrap();
 
-        let error = Runner::new(&Engine::default(), dialogue, DialogueCtx::default())
+        let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .err()
             .unwrap();
         assert!(
@@ -695,7 +695,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
         let source = r#"
             assert_eq(lines[0].returned, undefined, "Returned value should be undefined");
             assert_eq(lines[1].returned, 42, "Returned value should be 42");
@@ -710,21 +710,21 @@ nodes:
         let engine = Engine::default();
 
         let dialogue1: Dialogue = "nodes:\n  main:\n  - exit: 3".parse().unwrap();
-        let mut runner = Runner::new(&engine, dialogue1, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue1, DialogueCtx::default()).unwrap();
         assert_eq!(runner.update_view(), Some(&View::Terminated(3)));
 
         let dialogue2: Dialogue = "nodes:\n  main:\n  - exit: '1 + 2'".parse().unwrap();
-        let mut runner = Runner::new(&engine, dialogue2, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue2, DialogueCtx::default()).unwrap();
         assert_eq!(runner.update_view(), Some(&View::Terminated(3)));
 
         let dialogue3: Dialogue = "nodes:\n  main:".parse().unwrap();
-        let mut runner = Runner::new(&engine, dialogue3, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue3, DialogueCtx::default()).unwrap();
         assert_eq!(runner.update_view(), Some(&View::Terminated(0)));
     }
 
     fn run_to_exit(lines: &str) -> Result<Option<View<'static>>, String> {
         let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}").parse().unwrap();
-        let mut runner = Runner::new(&Engine::default(), dialogue, DialogueCtx::default())
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .map_err(|e| e.to_string())?;
         Ok(runner.update_view().cloned())
     }
@@ -763,7 +763,7 @@ nodes:
             let dialogue: Dialogue = format!("nodes:\n  main:\n  - exit: {source}\n")
                 .parse()
                 .unwrap();
-            let result = Runner::new(&Engine::default(), dialogue, DialogueCtx::default());
+            let result = Runner::new(Engine::default(), dialogue, DialogueCtx::default());
             match expected {
                 None => assert!(result.is_ok(), "{source}"),
                 Some(expected) => {
@@ -795,7 +795,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
 
         let source = r#"
             assert_eq(lines[0].id, "line1", "Line ID should be line1");
@@ -839,7 +839,7 @@ nodes:
         .unwrap();
 
         let engine = Engine::default();
-        let mut runner = Runner::new(&engine, dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
 
         let source = r#"
             assert_eq(lines[0].id, null, "A line without id has a null id");
@@ -866,7 +866,7 @@ nodes:
                     .parse()
                     .unwrap();
 
-            let error = Runner::new(&Engine::default(), dialogue, DialogueCtx::default())
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
                 .err()
                 .unwrap();
             assert!(
