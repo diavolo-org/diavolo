@@ -142,10 +142,19 @@ fn valid_cases_are_accepted() {
             ),
         ),
         ("message empty options", in_main("- message: Hi\n  options: {}")),
+        (
+            "system message",
+            in_main("- message: Saved.\n  options:\n    kind: system"),
+        ),
+        (
+            "system confirm",
+            in_main("- confirm: Save the game?\n  options:\n    message:\n      kind: system"),
+        ),
+        ("speech message", in_main("- message: Hi\n  options:\n    kind: speech")),
         ("confirm", in_main("- confirm: OK?")),
         (
             "confirm options",
-            in_main("- confirm: OK?\n  owner: 0\n  options:\n    response:\n      yes: Y\n      no:\n        en: N\n    message:\n      speed: 0.5"),
+            in_main_2actors("- confirm: OK?\n  owner: 0\n  options:\n    response:\n      yes: Y\n      no:\n        en: N\n    message:\n      speed: 0.5"),
         ),
         ("choice list", in_main("- choice: [a, b]")),
         ("choice map", in_main("- choice:\n    foo: Foo\n    bar:\n      en: Bar")),
@@ -157,7 +166,7 @@ fn valid_cases_are_accepted() {
         ("node name with _ and digits", "nodes:\n  main: []\n  buy_potion2: []\n".into()),
         (
             "choice options",
-            in_main(
+            in_main_2actors(
                 "- choice: [a, b]\n  options:\n    message:\n      texts: Pick\n      owner: 0\n      options:\n        speed: 1.0\n    default: '1'\n    timeout: 0",
             ),
         ),
@@ -397,6 +406,10 @@ fn invalid_cases_are_rejected() {
         ("owner negative", in_main("- message: a\n  owner: -1")),
         ("owner too large", in_main("- message: a\n  owner: 256")),
         ("owner string", in_main("- message: a\n  owner: zero")),
+        (
+            "message kind unknown",
+            in_main("- message: a\n  options:\n    kind: narrator"),
+        ),
         (
             "speed string",
             in_main("- message: a\n  options:\n    speed: fast"),
@@ -727,8 +740,15 @@ fn semantic_rules_are_parser_only() {
             in_main("- choice: [a]\n  options:\n    message:\n      texts: t\n      owner: 1"),
         ),
         (
-            "message with actor count 0",
-            format!("actor:\n  count: 0\n{}", in_main("- message: a")),
+            "owner with actor count 0",
+            format!(
+                "actor:\n  count: 0\n{}",
+                in_main("- message: a\n  owner: 0")
+            ),
+        ),
+        (
+            "system message with owner",
+            in_main_2actors("- message: a\n  owner: 0\n  options:\n    kind: system"),
         ),
         (
             "choice default not a key",

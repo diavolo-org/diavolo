@@ -1,4 +1,5 @@
 use super::Dialogue;
+use super::actor_info::ActorCount;
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
 use super::line_location::LineLocation;
 use super::node_key::NodeKey;
@@ -14,10 +15,10 @@ use std::fmt;
 /// empty `call`) is rejected while parsing instead, as [`ParseDialogueError::Yaml`](crate::ParseDialogueError::Yaml).
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 pub enum ValidationErrorKind {
-    #[error("Owner {owner} exceeds maximum {max_owner}")]
-    OwnerOutOfRange { owner: Owner, max_owner: Owner },
-    #[error("actor.count is 0, so no message is allowed")]
-    MessageNotAllowed,
+    #[error("Owner {owner} is not an actor: actor.count is {count}")]
+    OwnerOutOfRange { owner: Owner, count: ActorCount },
+    #[error("A system message is spoken by no actor, but it has owner {owner}")]
+    SystemMessageWithOwner { owner: Owner },
     #[error("Choice default '{default}' is not one of the choice keys")]
     ChoiceDefaultNotFound { default: String },
     #[error("Duplicate line id '{id}' (first defined at {first})")]
@@ -206,23 +207,16 @@ impl Dialogue {
                     }
                 }
 
-                let owner = match &line.r#type {
-                    LineType::Message(message) => Some(message.owner()),
-                    LineType::Confirm(confirm) => Some(confirm.message.owner()),
-                    LineType::Choice(choice) => choice
-                        .options
-                        .as_ref()
-                        .and_then(|options| options.message.as_ref())
-                        .map(|message| message.owner()),
-                    _ => None,
-                };
-                if let Some(owner) = owner {
-                    match actor_count.max_owner() {
-                        None => report(ValidationErrorKind::MessageNotAllowed),
-                        Some(_) if actor_count.contains(owner) => {}
-                        Some(max_owner) => {
-                            report(ValidationErrorKind::OwnerOutOfRange { owner, max_owner });
-                        }
+                if let Some(message) = line.r#type.message()
+                    && let Some(owner) = message.owner()
+                {
+                    if message.is_system() {
+                        report(ValidationErrorKind::SystemMessageWithOwner { owner });
+                    } else if !actor_count.contains(owner) {
+                        report(ValidationErrorKind::OwnerOutOfRange {
+                            owner,
+                            count: actor_count,
+                        });
                     }
                 }
 

@@ -8,7 +8,7 @@
 //! [`BoaCtx`]: super::BoaCtx
 //! [`Texts`]: dialogue::Texts
 
-use dialogue::ChoiceKey;
+use dialogue::{ChoiceKey, LangMap};
 use language_tags::LanguageTag;
 
 /// [`Texts`](dialogue::Texts) once evaluated. Made by
@@ -16,26 +16,17 @@ use language_tags::LanguageTag;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EvaluatedTexts {
     Universal(String),
-    /// In the order of the [`LangTexts`](dialogue::LangTexts) evaluated: sorted by canonical
-    /// tag, and never empty.
-    Multilingual(Vec<(LanguageTag, String)>),
+    /// The languages of the [`LangTexts`](dialogue::LangTexts) evaluated.
+    Multilingual(LangMap<String>),
 }
 
 impl EvaluatedTexts {
     /// The text to show for `lang`, found as [`Texts::get`](dialogue::Texts::get) finds it:
-    /// by lookup, falling back to the first language.
+    /// by lookup, falling back to English and then to the first language by tag.
     pub(crate) fn get(&self, lang: &LanguageTag) -> &str {
         match self {
             EvaluatedTexts::Universal(text) => text,
-            EvaluatedTexts::Multilingual(texts) => {
-                let entries = texts.iter().map(|(tag, text)| (tag, text.as_str()));
-                dialogue::lookup(entries, lang).unwrap_or_else(|| {
-                    texts
-                        .first()
-                        .map(|(_, text)| text.as_str())
-                        .expect("evaluated texts have at least one language")
-                })
-            }
+            EvaluatedTexts::Multilingual(texts) => texts.get_or_fallback(lang),
         }
     }
 }

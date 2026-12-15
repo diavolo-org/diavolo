@@ -17,7 +17,9 @@ pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
 pub use eval::Eval;
 pub use exit::{Exit, ExitValue};
 pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
-pub use message::{FontProperties, Listeners, Message, MessageOptions, Owner, TypingSpeedFactor};
+pub use message::{
+    FontProperties, Listeners, Message, MessageKind, MessageOptions, Owner, TypingSpeedFactor,
+};
 pub use r#return::Return;
 
 use std::fmt;
@@ -50,6 +52,17 @@ impl LineType {
             LineType::Call(_) => LineKind::Call,
             LineType::Return(_) => LineKind::Return,
             LineType::Exit(_) => LineKind::Exit,
+        }
+    }
+
+    /// The message the line shows: a `message`'s, a `confirm`'s, or a `choice`'s
+    /// `options.message`. `None` for a choice without one and for the other kinds.
+    pub fn message(&self) -> Option<&Message> {
+        match self {
+            LineType::Message(message) => Some(message),
+            LineType::Confirm(confirm) => Some(&confirm.message),
+            LineType::Choice(choice) => choice.message(),
+            _ => None,
         }
     }
 }

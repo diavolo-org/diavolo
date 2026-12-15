@@ -9,14 +9,14 @@ pub use dialogue::args::{
     ParseArgTypeError, ParseArgVarError,
 };
 pub use dialogue::dialogue_name::DialogueName;
-pub use dialogue::hidden_char::HiddenChar;
+pub use dialogue::hidden_char::{HiddenChar, find_hidden_in_name};
 pub use dialogue::ident::{Ident, ParseIdentError};
 pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLOBALS};
 pub use dialogue::line::{
     Call, CallTarget, Choice, ChoiceKey, ChoiceOptions, ChoiceTexts, Confirm, ConfirmOptions,
     ConfirmResponse, EmptyChoiceTextsError, Eval, Exit, ExitValue, FontProperties, Goto,
-    GotoTarget, GotoValue, Listeners, Message, MessageOptions, Owner, ParseChoiceKeyError,
-    ParseGotoTargetError, Return, Timeout, TypingSpeedFactor,
+    GotoTarget, GotoValue, Listeners, Message, MessageKind, MessageOptions, Owner,
+    ParseChoiceKeyError, ParseGotoTargetError, Return, Timeout, TypingSpeedFactor,
 };
 pub use dialogue::line::{
     JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,
@@ -28,8 +28,8 @@ pub use dialogue::node::Node;
 pub use dialogue::node_key::{NodeKey, ParseNodeKeyError};
 pub use dialogue::nodes::{Nodes, NodesError};
 pub use dialogue::texts::{
-    LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText, Text, Texts, lookup,
-    lookup_ranges,
+    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText,
+    Text, Texts, fallback_language, lookup, lookup_ranges,
 };
 pub use dialogue::{
     Dialogue, DialogueParts, ParseDialogueError, SourcePosition, ValidationError,

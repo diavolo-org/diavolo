@@ -645,8 +645,21 @@ options:
         let LineType::Message(message) = parse(yaml).r#type else {
             panic!("not a message line");
         };
-        assert_eq!(message.owner(), Owner::new(1));
+        assert_eq!(message.owner(), Some(Owner::new(1)));
         assert!(message.options.is_some());
+    }
+
+    #[test]
+    fn system_message_round_trips() {
+        let yaml = "message: Saved.\noptions:\n  kind: system\n";
+        assert_round_trip(yaml);
+
+        let LineType::Message(message) = parse(yaml).r#type else {
+            panic!("not a message line");
+        };
+        assert_eq!(message.kind(), MessageKind::System);
+        assert!(message.is_system());
+        assert!(!parse("message: hi\n").r#type.message().unwrap().is_system());
     }
 
     #[test]
@@ -662,15 +675,14 @@ message:
         let LineType::Message(message) = parse(yaml).r#type else {
             panic!("not a message line");
         };
-        assert_eq!(message.owner, None);
-        assert_eq!(message.owner(), Owner::DEFAULT);
+        assert_eq!(message.owner(), None);
     }
 
     #[test]
-    fn omitted_owner_equals_owner_zero_but_keeps_its_form() {
+    fn omitted_owner_is_no_speaker_not_owner_zero() {
         let omitted = parse("message: hi\n");
         let explicit = parse("message: hi\nowner: 0\n");
-        assert_eq!(omitted, explicit);
+        assert_ne!(omitted, explicit);
         assert_eq!(write(&omitted), "message: hi\n");
         assert_eq!(write(&explicit), "message: hi\nowner: 0\n");
     }

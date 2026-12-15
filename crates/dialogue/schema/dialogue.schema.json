@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/dialogue.schema.json",
   "title": "diavolo dialogue",
-  "description": "A diavolo dialogue script. Checks for structure only: owner range, choice defaults, goto and call targets, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
+  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, goto and call targets, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
   "type": "object",
   "additionalProperties": false,
   "required": ["nodes"],
@@ -23,7 +23,7 @@
       "minProperties": 1,
       "properties": {
         "count": {
-          "description": "Number of actors. Actor IDs are 0 … count - 1. Defaults to 1.",
+          "description": "Number of actors. Actor IDs are 0 … count - 1. Defaults to 0: messages without an owner need no actor.",
           "$ref": "#/$defs/u8"
         }
       }
@@ -79,7 +79,7 @@
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
       "not": {
         "enum": [
-          "lines", "self", "prev", "next",
+          "lines", "self", "prev", "next", "actors",
           "await", "break", "case", "catch", "class", "const", "continue", "debugger",
           "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
           "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
@@ -118,7 +118,7 @@
       ]
     },
     "owner": {
-      "description": "Actor ID of the speaker (less than actor.count). Defaults to 0.",
+      "description": "Actor ID of the speaker (less than actor.count). Leave it out for a message no actor speaks: narration, or a system message (options.kind: system), which must not have one.",
       "$ref": "#/$defs/u8"
     },
 
@@ -268,6 +268,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "kind": {
+          "description": "speech (default): part of the story, an actor's line or narration. system: a message from the game itself (e.g. \"Save the game?\"), with no owner; a host may refuse dialogues that contain one.",
+          "enum": ["speech", "system"]
+        },
         "emotion": { "type": "string" },
         "speed": {
           "description": "Typing speed factor.",

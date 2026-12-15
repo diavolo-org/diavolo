@@ -9,7 +9,12 @@ impl Widget for &mut App {
         let view = self.player.view();
         let has_message = view.is_some_and(|v| v.has_message());
         let has_selectable = view.is_some_and(|v| v.has_available_selectable());
-        let name = view.and_then(|v| v.actor()).map(|a| a.name().to_string());
+        // A system message has no speaker, but is labeled so that it is told apart from narration.
+        let name = view.and_then(|v| {
+            v.actor()
+                .map(|a| a.name().to_string())
+                .or_else(|| v.is_system_message().then(|| "System".to_string()))
+        });
         let message = view.and_then(|v| v.message()).map(str::to_string);
 
         let [name_area, dialogue_area, log_area, help_area] = Layout::vertical(

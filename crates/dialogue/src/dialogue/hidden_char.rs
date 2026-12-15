@@ -71,6 +71,23 @@ pub(crate) fn is_invisible_format(c: char) -> bool {
     is_bidi_control(c) || c == '\u{FEFF}'
 }
 
+/// The first character in `name` that a one-line name, written by a host rather than in a
+/// dialogue file (such as an actor's name), may not hold: any control character (a tab or a
+/// line break too, as such a name is one line), or one that shows as nothing
+/// ([`is_invisible_format`]). Where it is, is its column on line 1.
+///
+/// The characters come from the rules for texts, so that what a host gives is held to the
+/// same rules as what a dialogue file holds.
+pub fn find_hidden_in_name(name: &str) -> Option<HiddenChar> {
+    name.chars()
+        .enumerate()
+        .find(|&(_, c)| c.is_control() || is_invisible_format(c))
+        .map(|(column_idx, c)| HiddenChar {
+            char: c,
+            at: Some((1, column_idx + 1)),
+        })
+}
+
 /// The first character in `source`, as written, that `forbidden` is true of.
 pub(crate) fn find_written(source: &str, forbidden: impl Fn(char) -> bool) -> Option<HiddenChar> {
     source.split('\n').enumerate().find_map(|(line_idx, line)| {
@@ -129,6 +146,31 @@ mod tests {
         ] {
             assert!(!is_bidi_control(c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn names_may_hold_no_control_and_nothing_invisible() {
+        for (name, char, column) in [
+            ("a\tb", '\t', 2),
+            ("a\nb", '\n', 2),
+            ("ガイ\u{202E}ド", '\u{202E}', 3),
+            ("\u{FEFF}Guide", '\u{FEFF}', 1),
+        ] {
+            let found = find_hidden_in_name(name).expect(name);
+            assert_eq!(
+                (found.char, found.at),
+                (char, Some((1, column))),
+                "{name:?}"
+            );
+        }
+        // Marks for right-to-left text and joiners show, or shape what is around them.
+        for name in ["Guide", "ガイド", "\u{05E9}\u{200F}", "a\u{200D}b", "a b"] {
+            assert_eq!(find_hidden_in_name(name), None, "{name:?}");
+        }
+        assert_eq!(
+            find_hidden_in_name("ab\u{202E}").unwrap().to_string(),
+            "U+202E (RIGHT-TO-LEFT OVERRIDE) at line 1, column 3"
+        );
     }
 
     #[test]

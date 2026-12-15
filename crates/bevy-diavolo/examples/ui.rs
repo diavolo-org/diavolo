@@ -249,7 +249,6 @@ fn draw_message(
     let shown = view.view.as_ref();
     speaker.0 = shown
         .and_then(|v| v.actor())
-        .filter(|actor| !actor.is_system())
         .map(|actor| actor.name().to_owned())
         .unwrap_or_default();
     message.0 = shown

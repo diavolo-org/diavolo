@@ -6,10 +6,12 @@ use super::data::Data;
 use dialogue::{ChoiceTexts, JsExpression, JsScript, LineIf, TemplateText, Text, Texts};
 
 use boa_engine::object::IntegrityLevel;
+use boa_engine::object::builtins::JsArray;
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
 };
+use language_tags::LanguageTag;
 
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
@@ -18,6 +20,9 @@ use std::rc::Rc;
 #[derive(Debug, Default)]
 pub(crate) struct BoaCtx {
     context: Context,
+    /// The language of the text being evaluated, while [`BoaCtx::eval_texts`] evaluates the
+    /// text of one language: `actors` gives names in it.
+    text_language: Rc<RefCell<Option<LanguageTag>>>,
 }
 
 impl Deref for BoaCtx {
@@ -64,15 +69,20 @@ impl BoaCtx {
 
     /// Evaluates every language's text. Taking only the dialogue's [`Texts`], it cannot be
     /// given texts it has already evaluated.
+    ///
+    /// The text of one language is evaluated in it: `actors[i].name` is the name in that
+    /// language. A text for every language is evaluated in the engine's.
     pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts> {
         Ok(match texts {
             Texts::Universal(text) => EvaluatedTexts::Universal(self.eval_text(text)?),
-            Texts::Multilingual(lang_texts) => EvaluatedTexts::Multilingual(
-                lang_texts
-                    .iter()
-                    .map(|(language, text)| Ok((language.clone(), self.eval_text(text)?)))
-                    .collect::<JsResult<_>>()?,
-            ),
+            Texts::Multilingual(lang_texts) => {
+                let evaluated = lang_texts.try_map(|language, text| {
+                    *self.text_language.borrow_mut() = Some(language.clone());
+                    self.eval_text(text)
+                });
+                *self.text_language.borrow_mut() = None;
+                EvaluatedTexts::Multilingual(evaluated?)
+            }
         })
     }
 
@@ -139,20 +149,72 @@ impl BoaCtx {
             .expect("Boa script should run without errors");
     }
 
-    pub(crate) fn define_properties(&mut self, data: Rc<RefCell<Data>>) -> JsResult<()> {
+    /// Defines the runtime globals. `language` is the engine's: `actors` gives names in it,
+    /// but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in that one.
+    pub(crate) fn define_properties(
+        &mut self,
+        data: Rc<RefCell<Data>>,
+        language: LanguageTag,
+    ) -> JsResult<()> {
         let lines_getter = Self::lines_getter(data.clone());
         let self_getter = Self::line_getter(data.clone(), lines_getter.clone(), 0);
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
+        let actors_getter = Self::actors_getter(data, language, self.text_language.clone());
 
         // The names come from `dialogue`, which keeps args from taking them.
-        let [lines, self_, prev, next] = dialogue::RUNTIME_GLOBALS;
+        let [lines, self_, prev, next, actors] = dialogue::RUNTIME_GLOBALS;
         Self::define_property(&mut self.context, lines, lines_getter)?;
         Self::define_property(&mut self.context, self_, self_getter)?;
         Self::define_property(&mut self.context, prev, prev_getter)?;
         Self::define_property(&mut self.context, next, next_getter)?;
+        Self::define_property(&mut self.context, actors, actors_getter)?;
 
         Ok(())
+    }
+
+    /// `actors`: the actors the host gave, by actor ID, each a frozen `{id, name, data}`.
+    /// `name` is in the language of the text being evaluated, or the engine's outside a text
+    /// of one language; `data` is the host's own data, and absent if it gave none.
+    fn actors_getter(
+        data: Rc<RefCell<Data>>,
+        language: LanguageTag,
+        text_language: Rc<RefCell<Option<LanguageTag>>>,
+    ) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let data = data.borrow();
+                    let text_language = text_language.borrow();
+                    let language = text_language.as_ref().unwrap_or(&language);
+                    let actors = JsArray::new(context)?;
+                    for actor in data.dialogue_ctx.actors().iter() {
+                        let object = JsObject::with_object_proto(context.intrinsics());
+                        object.set(js_string!("id"), actor.id().get(), true, context)?;
+                        object.set(
+                            js_string!("name"),
+                            js_string!(actor.name(language)),
+                            true,
+                            context,
+                        )?;
+                        if let Some(value) = actor.data() {
+                            let value = JsValue::from_json(value, context)?;
+                            if let Some(value) = value.as_object() {
+                                value.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                            }
+                            object.set(js_string!("data"), value, true, context)?;
+                        }
+                        object.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                        actors.push(object, context)?;
+                    }
+                    actors.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                    Ok(actors.into())
+                },
+            )
+        }
     }
 
     fn define_property(
@@ -362,7 +424,10 @@ mod tests {
     fn runtime_globals_are_defined() {
         let mut boa_ctx = BoaCtx::default();
         boa_ctx
-            .define_properties(Rc::new(RefCell::new(Data::default())))
+            .define_properties(
+                Rc::new(RefCell::new(Data::default())),
+                "en".parse().unwrap(),
+            )
             .unwrap();
         for name in dialogue::RUNTIME_GLOBALS {
             let defined = boa_ctx

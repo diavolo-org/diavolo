@@ -18,12 +18,17 @@ pub extern crate dialogue;
 /// The crate of [`Config::language`]'s type, so that a host sets it without depending on the
 /// same version of `language_tags` itself.
 pub extern crate language_tags;
+/// The crate of [`Actor::data`]'s type and of the errors in [`ActorsError`], so that a host
+/// reads them without depending on the same version of `serde_json` itself.
+pub extern crate serde_json;
 
 pub use arg_value::ArgValue;
-pub use args_state::ArgChange;
+pub use args_state::{ArgChange, ArgError, ArgsError};
 pub use clock::Timestamp;
 pub use dialogue::Dialogue;
-pub use dialogue_ctx::DialogueCtx;
+pub use dialogue_ctx::{
+    Actor, ActorError, Actors, ActorsError, DialogueCtx, DialogueCtxBuilder, ViewActor,
+};
 pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
 pub use runner::{Action, Runner};

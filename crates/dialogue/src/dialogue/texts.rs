@@ -1,8 +1,8 @@
-mod lang_texts;
+mod lang_map;
 mod lookup;
 mod text;
 
-pub use lang_texts::{LangTexts, LangTextsError};
+pub use lang_map::{LangMap, LangMapError, LangTexts, LangTextsError, fallback_language};
 pub use lookup::{lookup, lookup_ranges};
 pub use text::{LiteralText, ParseTextError, TemplateText, Text};
 
@@ -73,16 +73,14 @@ impl Texts {
     /// The text to show for `lang`. There always is one:
     ///
     /// - [`Universal`](Texts::Universal): its text, whatever `lang` is.
-    /// - [`Multilingual`](Texts::Multilingual): the text [`LangTexts::get`] finds for `lang`
-    ///   (`en-US` finds `en`, `iw` finds `he`); failing that, the text of the language first
-    ///   in tag order ([`LangTexts::first`]), so a missing translation shows another language
-    ///   rather than nothing.
+    /// - [`Multilingual`](Texts::Multilingual): the text [`LangMap::get_or_fallback`] gives: the
+    ///   one found for `lang` (`en-US` finds `en`, `iw` finds `he`); failing that, the English
+    ///   one, and without English the text of the language first in tag order, so a missing
+    ///   translation shows another language rather than nothing.
     pub fn get(&self, lang: &LanguageTag) -> &Text {
         match self {
             Texts::Universal(text) => text,
-            Texts::Multilingual(lang_texts) => {
-                lang_texts.get(lang).unwrap_or_else(|| lang_texts.first().1)
-            }
+            Texts::Multilingual(lang_texts) => lang_texts.get_or_fallback(lang),
         }
     }
 }
@@ -143,11 +141,14 @@ mod tests {
     }
 
     #[test]
-    fn multilingual_falls_back_to_the_first_language() {
-        // `en` is first in tag order, though written last.
-        let texts = texts("ja: やあ\nen: hi\n").unwrap();
-        assert_eq!(texts.get(&tag("fr")), &literal("hi"));
-        // `en-US` is not found from `en`, so it falls back too.
+    fn multilingual_falls_back_to_english_then_to_the_first_language() {
+        // English, though `de` is first in tag order.
+        let multilingual = texts("de: hallo\nja: やあ\nen: hi\n").unwrap();
+        assert_eq!(multilingual.get(&tag("fr")), &literal("hi"));
+        // No English: the first in tag order, though written last.
+        let multilingual = texts("ja: やあ\nde: hallo\n").unwrap();
+        assert_eq!(multilingual.get(&tag("fr")), &literal("hallo"));
+        // `en-US` is not found from `en` by lookup, but is English, so it is the fallback.
         let texts = Texts::from(
             LangTexts::new([(tag("ja"), literal("やあ")), (tag("en-US"), literal("hi"))]).unwrap(),
         );

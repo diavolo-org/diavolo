@@ -2,7 +2,7 @@ mod action_handler_impl;
 mod evaluated_line;
 
 use super::arg_value::ArgValue;
-use super::args_state::ArgChange;
+use super::args_state::{ArgChange, ArgsError};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::clock::Timestamp;
 use super::data::Data;
@@ -107,8 +107,8 @@ impl Runner {
     ///
     /// Lines are evaluated when they are visited, so the current line (e.g. a message
     /// interpolating an arg) keeps its text; the new values apply from the next evaluation.
-    pub fn set_args(&mut self, values: &str) -> Result<(), String> {
-        let values: serde_json::Value = serde_json::from_str(values).map_err(|e| e.to_string())?;
+    pub fn set_args(&mut self, values: &str) -> Result<(), ArgsError> {
+        let values: serde_json::Value = serde_json::from_str(values)?;
         self.store.data.borrow_mut().args.set_from_host(&values)
     }
 
@@ -166,22 +166,28 @@ impl Runner {
     fn init(mut self) -> Result<Self, Box<dyn std::error::Error>> {
         let mut data = self.store.data.borrow_mut();
 
-        if self.dialogue.actor_count().get() != data.dialogue_ctx.actors_count() {
+        let actor_count = data.dialogue_ctx.actors().count();
+        if self.dialogue.actor_count() != actor_count {
             return Err(format!(
                 "Dialogue expects {} actors, but DialogueCtx has {} actors",
                 self.dialogue.actor_count(),
-                data.dialogue_ctx.actors_count()
+                actor_count
             )
             .into());
         }
 
-        self.boa_ctx.define_properties(self.store.data.clone())?;
+        if !data.dialogue_ctx.allows_system_messages() && self.dialogue.has_system_messages() {
+            return Err("Dialogue has system messages, but DialogueCtx does not allow them".into());
+        }
 
-        if let Some(args) = data.dialogue_ctx.parsed_args(&self.dialogue.args())? {
-            // Only defines properties; no JS is evaluated while `data` is locked here.
-            args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
-            data.args = args;
-        };
+        let language = self.store.engine.config().language().clone();
+        self.boa_ctx
+            .define_properties(self.store.data.clone(), language)?;
+
+        let args = data.dialogue_ctx.args_state(self.dialogue.args())?;
+        // Only defines properties; no JS is evaluated while `data` is locked here.
+        args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
+        data.args = args;
 
         data.call(&self.dialogue.nodes());
         drop(data);
@@ -430,7 +436,8 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Dialogue, DialogueCtx, Engine};
+    use crate::{ArgError, Dialogue, DialogueCtx, Engine};
+    use dialogue::MessageKind;
 
     fn runner_with_args(
         raw_dialogue: &str,
@@ -494,6 +501,30 @@ nodes:
     }
 
     #[test]
+    fn test_no_args_given_is_the_same_as_an_empty_object() {
+        let raw_dialogue = "args:\n  hp: integer\nnodes:\n  main: []\n";
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+            .err()
+            .expect("a declared arg must be given");
+        let error = error
+            .downcast::<ArgsError>()
+            .expect("an args error is an ArgsError");
+        assert!(
+            matches!(*error, ArgsError::Invalid(ref errors) if errors == &[ArgError::Missing("hp".into())]),
+            "{error:?}"
+        );
+
+        // A dialogue without args runs with or without `{}`.
+        for args in [None, Some("{}")] {
+            let dialogue: Dialogue = "nodes:\n  main: []\n".parse().unwrap();
+            let ctx = DialogueCtx::builder().args(args).unwrap().build();
+            let runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+            assert_eq!(runner.args_json(), "{}");
+        }
+    }
+
+    #[test]
     fn test_arg_mutation_type_error() {
         let result = runner_with_args(
             "args:\n  count: mut integer\nnodes:\n  main:\n  - eval: count = 'x'\n",
@@ -526,6 +557,185 @@ nodes:
         runner.dispatch(Action::Confirm(true));
         dbg!(runner.update_view());
         assert!(matches!(runner.view(), View::Terminated(_)));
+    }
+
+    /// The speaker's name and kind of each message of `raw_dialogue`, run with `actors`.
+    fn speakers(raw_dialogue: &str, actors: &str) -> Vec<(Option<String>, MessageKind)> {
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        let ctx = DialogueCtx::builder().actors(Some(actors)).unwrap().build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        let mut speakers = Vec::new();
+        for _ in 0..100 {
+            runner.update_view();
+            let view = runner.view();
+            if !view.has_message() {
+                return speakers;
+            }
+            let name = view.actor().map(|actor| actor.name().to_owned());
+            speakers.push((name, view.message_kind().unwrap()));
+            runner.dispatch(Action::Skip);
+            if !runner.dispatch(Action::Confirm(true)) {
+                runner.dispatch(Action::Advance);
+            }
+        }
+        panic!("the dialogue did not end: {speakers:?}");
+    }
+
+    #[test]
+    fn messages_are_spoken_by_an_actor_or_by_none() {
+        let speakers = speakers(
+            r#"
+actor:
+  count: 2
+nodes:
+  main:
+  - message: It was a quiet night.
+  - message: Hello.
+    owner: 1
+  - confirm: Save the game?
+    options:
+      message:
+        kind: system
+"#,
+            r#"[{"name": "Alice"}, {"name": "Guide"}]"#,
+        );
+        assert_eq!(
+            speakers,
+            [
+                (None, MessageKind::Speech),
+                (Some("Guide".into()), MessageKind::Speech),
+                (None, MessageKind::System),
+            ]
+        );
+    }
+
+    #[test]
+    fn speaker_is_shown_with_its_id_and_its_name_in_the_language() {
+        let actors = r#"[{"name": "Guide"}, {"name": {"en": "Guide", "ja": "ガイド"}}]"#;
+        let raw_dialogue = "actor:\n  count: 2\nnodes:\n  main:\n  - message: hi\n    owner: 1\n";
+        for (language, name) in [("ja-JP", "ガイド"), ("en", "Guide"), ("fr", "Guide")] {
+            let engine = Engine::new(crate::Config::new(language.parse().unwrap()));
+            let ctx = DialogueCtx::builder().actors(Some(actors)).unwrap().build();
+            let mut runner =
+                Runner::new(engine.clone(), raw_dialogue.parse().unwrap(), ctx).unwrap();
+            runner.update_view();
+            let actor = runner.view().actor().expect("actor 1 speaks");
+            // Actor 0 has the same English name: the ID tells them apart.
+            assert_eq!(actor.id(), dialogue::Owner::new(1), "{language}");
+            assert_eq!(actor.name(), name, "{language}");
+        }
+    }
+
+    /// The texts of the messages of `raw_dialogue`, run in `language` with a guide whose name
+    /// is per language and who has the host's data.
+    fn texts_with_actors(raw_dialogue: &str, language: &str) -> Vec<String> {
+        let actors = r#"[
+            {"name": "Alex"},
+            {"name": {"en": "Guide", "ja": "ガイド"}, "data": {"portrait": "guide.png"}}
+        ]"#;
+        let engine = Engine::new(crate::Config::new(language.parse().unwrap()));
+        let ctx = DialogueCtx::builder().actors(Some(actors)).unwrap().build();
+        let mut runner = Runner::new(engine.clone(), raw_dialogue.parse().unwrap(), ctx).unwrap();
+        let mut texts = Vec::new();
+        for _ in 0..100 {
+            runner.update_view();
+            if runner.view().message().is_none() {
+                return texts;
+            }
+            runner.dispatch(Action::Skip);
+            runner.update_view();
+            texts.push(runner.view().message().unwrap().to_owned());
+            runner.dispatch(Action::Advance);
+        }
+        panic!("the dialogue did not end: {texts:?}");
+    }
+
+    #[test]
+    fn actors_are_read_from_javascript() {
+        let raw_dialogue = r#"
+actor:
+  count: 2
+nodes:
+  main:
+  - message:
+      en: Hi, ${actors[1].name}.
+      ja: ${actors[1].name}さん、こんにちは。
+  - message: ${actors[1].name} ${actors[1].data.portrait} ${actors.length} ${actors[0].id} ${actors[0].data === undefined}
+  - if: actors[1].id === 1
+    eval: actors[1].name = "changed"; actors[1].data.portrait = "changed"
+  - message: ${actors[1].name} ${actors[1].data.portrait}
+"#;
+        // A text of one language gives names in it; a text for every language, in the engine's.
+        assert_eq!(
+            texts_with_actors(raw_dialogue, "ja"),
+            [
+                "ガイドさん、こんにちは。",
+                "ガイド guide.png 2 0 true",
+                "ガイド guide.png"
+            ]
+        );
+        assert_eq!(
+            texts_with_actors(raw_dialogue, "en-US"),
+            ["Hi, Guide.", "Guide guide.png 2 0 true", "Guide guide.png"]
+        );
+    }
+
+    #[test]
+    fn system_message_is_shown_as_one() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - message: Saved.\n    options:\n      kind: system\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(runner.view().is_system_message());
+        assert_eq!(runner.view().actor(), None);
+    }
+
+    #[test]
+    fn system_messages_can_be_refused() {
+        let with_system = "nodes:\n  main:\n  - message: hi\n  - choice: [a]\n    options:\n      message:\n        texts: Delete your save data?\n        options:\n          kind: system\n";
+        let refusing = || {
+            DialogueCtx::builder()
+                .allow_system_messages(Some(false))
+                .build()
+        };
+
+        let Err(error) = Runner::new(Engine::default(), with_system.parse().unwrap(), refusing())
+        else {
+            panic!("a dialogue with system messages was not refused");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Dialogue has system messages, but DialogueCtx does not allow them"
+        );
+
+        // Allowed by default, and a dialogue without any runs while refusing them.
+        assert!(
+            Runner::new(
+                Engine::default(),
+                with_system.parse().unwrap(),
+                DialogueCtx::default()
+            )
+            .is_ok()
+        );
+        let without = "nodes:\n  main:\n  - message: hi\n".parse().unwrap();
+        assert!(Runner::new(Engine::default(), without, refusing()).is_ok());
+    }
+
+    #[test]
+    fn actor_count_must_match_the_actors_given() {
+        let dialogue: Dialogue =
+            "actor:\n  count: 1\nnodes:\n  main:\n  - message: hi\n    owner: 0\n"
+                .parse()
+                .unwrap();
+        let Err(error) = Runner::new(Engine::default(), dialogue, DialogueCtx::default()) else {
+            panic!("an actor count that does not match was not refused");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Dialogue expects 1 actors, but DialogueCtx has 0 actors"
+        );
     }
 
     /// The visible characters of the message after `elapsed`, typed with `config`.

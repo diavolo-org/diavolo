@@ -186,10 +186,16 @@ impl Dialogue {
         self.actor.count()
     }
 
-    /// Whether any line may show a message, i.e. `actor.count` is not 0. This covers every line
-    /// with an owner: `message`, `confirm`, and `choice` with `options.message`.
-    pub fn is_message_allowed(&self) -> bool {
-        self.actor.count().allows_messages()
+    /// Whether any line shows a system message (`options.kind: system`): a `message`, a
+    /// `confirm`, or a `choice`'s `options.message`. A host that runs dialogues it did not write
+    /// itself (e.g. written by an AI agent) refuses these, so that only the game shows system
+    /// messages.
+    pub fn has_system_messages(&self) -> bool {
+        self.nodes.iter().any(|(_, node)| {
+            node.iter()
+                .filter_map(|line| line.r#type.message())
+                .any(|message| message.is_system())
+        })
     }
 }
 
@@ -334,7 +340,7 @@ nodes:
         ));
         assert_eq!(
             error.to_string(),
-            "Owner 1 exceeds maximum 0 at main[0] (line 3, column 5)"
+            "Owner 1 is not an actor: actor.count is 0 at main[0] (line 3, column 5)"
         );
     }
 
@@ -356,27 +362,41 @@ nodes:
             error.kind(),
             &ValidationErrorKind::OwnerOutOfRange {
                 owner: Owner::new(2),
-                max_owner: Owner::new(1),
+                count: ActorCount::new(2),
             }
         );
         assert_eq!(
             error.to_string(),
-            "Owner 2 exceeds maximum 1 at main[1] (line 7, column 5)"
+            "Owner 2 is not an actor: actor.count is 2 at main[1] (line 7, column 5)"
         );
     }
 
     #[test]
-    fn parse_confirm_actor_zero() {
+    fn messages_without_owner_need_no_actor() {
         let raw_dialogue = r#"
-actor:
-  count: 0
 nodes:
   main:
-  - confirm: OK?
+  - message: It was a quiet night.
+  - confirm: Save the game?
+    options:
+      message:
+        kind: system
+  - choice: [a, b]
+    options:
+      message:
+        texts: Which one?
 "#
         .trim_start();
-        let error = only_validation_error(raw_dialogue.parse());
-        assert_eq!(error.kind(), &ValidationErrorKind::MessageNotAllowed);
+        let dialogue = raw_dialogue.parse::<Dialogue>().unwrap();
+        assert_eq!(dialogue.actor_count(), ActorCount::new(0));
+        let owners: Vec<_> = dialogue
+            .nodes()
+            .main()
+            .iter()
+            .map(|line| line.r#type.message().unwrap().owner())
+            .collect();
+        assert_eq!(owners, [None, None, None]);
+        assert!(dialogue.has_system_messages());
     }
 
     #[test]
@@ -387,15 +407,59 @@ actor:
 nodes:
   main:
   - message:
-      en: This message should not be allowed because actor.count is 0.
+      en: Actor 0 does not exist because actor.count is 0.
     owner: 0
 "#
         .trim_start();
         let error = only_validation_error(raw_dialogue.parse());
-        assert_eq!(error.kind(), &ValidationErrorKind::MessageNotAllowed);
         assert_eq!(
             error.to_string(),
-            "actor.count is 0, so no message is allowed at main[0] (line 5, column 5)"
+            "Owner 0 is not an actor: actor.count is 0 at main[0] (line 5, column 5)"
+        );
+    }
+
+    #[test]
+    fn system_message_must_not_have_owner() {
+        for raw_dialogue in [
+            "actor:\n  count: 1\nnodes:\n  main:\n  - message: Saved.\n    owner: 0\n    options:\n      kind: system\n",
+            "actor:\n  count: 1\nnodes:\n  main:\n  - choice: [a]\n    options:\n      message:\n        texts: Pick\n        owner: 0\n        options:\n          kind: system\n",
+        ] {
+            let error = only_validation_error(raw_dialogue.parse());
+            assert_eq!(
+                error.kind(),
+                &ValidationErrorKind::SystemMessageWithOwner {
+                    owner: Owner::new(0)
+                },
+                "{raw_dialogue}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_messages_are_found_in_any_node() {
+        let plain: Dialogue = "nodes:\n  main:\n  - message: hi\n".parse().unwrap();
+        assert!(!plain.has_system_messages());
+
+        let speech: Dialogue =
+            "nodes:\n  main:\n  - message: hi\n    options:\n      kind: speech\n"
+                .parse()
+                .unwrap();
+        assert!(!speech.has_system_messages());
+
+        let system: Dialogue =
+            "nodes:\n  main: []\n  other:\n  - message: Saved.\n    options:\n      kind: system\n"
+                .parse()
+                .unwrap();
+        assert!(system.has_system_messages());
+    }
+
+    #[test]
+    fn unknown_message_kind_is_rejected() {
+        let result = "nodes:\n  main:\n  - message: hi\n    options:\n      kind: narrator\n"
+            .parse::<Dialogue>();
+        assert!(
+            matches!(result, Err(ParseDialogueError::Yaml(_))),
+            "{result:?}"
         );
     }
 
@@ -583,7 +647,7 @@ nodes:
             errors.to_string(),
             "goto target 'nowhere' is not a line of node 'main' at main[0] (line 3, column 5)\n\
              call target 'nobody' is not a node at main[1] (line 4, column 5)\n\
-             Owner 3 exceeds maximum 0 at other[0] (line 6, column 5)"
+             Owner 3 is not an actor: actor.count is 0 at other[0] (line 6, column 5)"
         );
     }
 
@@ -607,9 +671,10 @@ nodes:
 
     #[test]
     fn from_parts_checks_a_dialogue_changed_by_hand() {
-        let dialogue: Dialogue = "actor:\n  count: 1\nnodes:\n  main:\n  - message: hi\n"
-            .parse()
-            .unwrap();
+        let dialogue: Dialogue =
+            "actor:\n  count: 1\nnodes:\n  main:\n  - message: hi\n    owner: 0\n"
+                .parse()
+                .unwrap();
         let mut parts = dialogue.clone().into_parts();
         assert_eq!(Dialogue::from_parts(parts.clone()), Ok(dialogue));
 
@@ -617,12 +682,15 @@ nodes:
         let errors = Dialogue::from_parts(parts).unwrap_err();
         assert_eq!(
             errors.first().kind(),
-            &ValidationErrorKind::MessageNotAllowed
+            &ValidationErrorKind::OwnerOutOfRange {
+                owner: Owner::new(0),
+                count: ActorCount::new(0),
+            }
         );
         assert_eq!(errors.first().position(), None);
         assert_eq!(
             errors.to_string(),
-            "actor.count is 0, so no message is allowed at main[0]"
+            "Owner 0 is not an actor: actor.count is 0 at main[0]"
         );
     }
 
@@ -691,7 +759,7 @@ nodes:
             Some("test dialogue script")
         );
         assert_eq!(dialogue.actor_count(), ActorCount::new(2));
-        assert!(dialogue.is_message_allowed());
+        assert!(!dialogue.has_system_messages());
         let args: Vec<&str> = dialogue.args().keys().map(|name| name.as_str()).collect();
         assert_eq!(args, ["key1", "key2", "key3"]);
         let nodes: Vec<&str> = dialogue.nodes().keys().map(|key| key.as_str()).collect();

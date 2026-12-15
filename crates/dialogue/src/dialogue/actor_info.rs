@@ -9,7 +9,7 @@ use std::fmt;
 /// Every key is optional, but `actor` itself must not be empty (`actor: {}`): to use only the
 /// defaults, leave `actor` out. Whether `count` was written is kept, so that a dialogue that
 /// leaves it out serializes back without it. Equality ignores that: an omitted `count` equals
-/// `count: 1`.
+/// `count: 0`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 // `remote = "Self"` makes the derives inherent functions (`ActorInfo::deserialize`), wrapped by
 // the trait impls below so that deserializing rejects an empty section; as with `Dialogue`.
@@ -91,7 +91,7 @@ impl Eq for ActorInfo {}
 /// How many actors speak in a dialogue (`actor.count`).
 ///
 /// Owners are numbered from 0, so a count of 2 allows owners 0 and 1, and a count of 0 allows
-/// no message at all. Whether an owner names an actor is asked here ([`contains`]), so that no
+/// only messages without an owner (narration and system messages). Whether an owner names an actor is asked here ([`contains`]), so that no
 /// caller has to do the arithmetic on raw numbers.
 ///
 /// [`contains`]: ActorCount::contains
@@ -100,8 +100,9 @@ impl Eq for ActorInfo {}
 pub struct ActorCount(u8);
 
 impl ActorCount {
-    /// The count used when `actor.count` is not written.
-    pub const DEFAULT: Self = Self(1);
+    /// The count used when `actor.count` is not written: no actor, so that a dialogue of
+    /// narration alone needs no `actor` section.
+    pub const DEFAULT: Self = Self(0);
 
     pub const fn new(count: u8) -> Self {
         Self(count)
@@ -109,11 +110,6 @@ impl ActorCount {
 
     pub const fn get(self) -> u8 {
         self.0
-    }
-
-    /// Whether any message may be written, i.e. there is at least one actor.
-    pub const fn allows_messages(self) -> bool {
-        self.0 > 0
     }
 
     /// Whether `owner` names one of the actors.
@@ -156,17 +152,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_one_unspecified_actor() {
+    fn default_is_no_unspecified_actor() {
         let actor = ActorInfo::default();
-        assert_eq!(actor.count(), ActorCount::new(1));
+        assert_eq!(actor.count(), ActorCount::new(0));
         assert!(actor.is_unspecified());
-        assert!(!ActorInfo::new(1).is_unspecified());
+        assert!(!ActorInfo::new(0).is_unspecified());
     }
 
     #[test]
     fn zero_actors() {
         let count = ActorCount::new(0);
-        assert!(!count.allows_messages());
         assert_eq!(count.max_owner(), None);
         assert!(!count.contains(Owner::new(0)));
         assert!(!count.contains(Owner::new(u8::MAX)));
@@ -175,7 +170,6 @@ mod tests {
     #[test]
     fn one_actor() {
         let count = ActorCount::new(1);
-        assert!(count.allows_messages());
         assert_eq!(count.max_owner(), Some(Owner::new(0)));
         assert!(count.contains(Owner::new(0)));
         assert!(!count.contains(Owner::new(1)));
@@ -191,8 +185,8 @@ mod tests {
 
     #[test]
     fn equality_ignores_whether_num_was_written() {
-        assert_eq!(ActorInfo::default(), ActorInfo::new(1));
-        assert_ne!(ActorInfo::default(), ActorInfo::new(2));
+        assert_eq!(ActorInfo::default(), ActorInfo::new(0));
+        assert_ne!(ActorInfo::default(), ActorInfo::new(1));
         assert_eq!(ActorInfo::from(3), ActorInfo::new(ActorCount::new(3)));
     }
 

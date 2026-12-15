@@ -1,13 +1,15 @@
 use crate::boa_ctx::EvaluatedTexts;
-use crate::dialogue_ctx::{Actor, ViewActor};
+use crate::dialogue_ctx::ViewActor;
 
 use crate::clock::Timestamp;
+use dialogue::MessageKind;
 use std::borrow::Cow;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct MessageView<'a> {
-    actor: Cow<'a, Actor>,
-    view_actor: ViewActor<'a>,
+    /// The speaker, `None` when no actor speaks the message (narration or a system message).
+    actor: Option<ViewActor>,
+    kind: MessageKind,
     text: Cow<'a, str>,
     texts: Cow<'a, EvaluatedTexts>,
     lifecycle: MessageLifecycle,
@@ -15,15 +17,15 @@ pub struct MessageView<'a> {
 
 impl<'a> MessageView<'a> {
     pub(crate) fn new(
-        actor: &'a Actor,
-        view_actor: ViewActor<'a>,
+        actor: Option<ViewActor>,
+        kind: MessageKind,
         text: &'a str,
         texts: &'a EvaluatedTexts,
         lifecycle: MessageLifecycle,
     ) -> Self {
         Self {
-            actor: Cow::Borrowed(actor),
-            view_actor,
+            actor,
+            kind,
             text: Cow::Borrowed(text),
             texts: Cow::Borrowed(texts),
             lifecycle,
@@ -32,20 +34,23 @@ impl<'a> MessageView<'a> {
 
     pub fn into_owned(self) -> MessageView<'static> {
         MessageView {
-            actor: Cow::Owned(self.actor.into_owned()),
-            view_actor: self.view_actor.into_owned(),
+            actor: self.actor,
+            kind: self.kind,
             text: Cow::Owned(self.text.into_owned()),
             texts: Cow::Owned(self.texts.into_owned()),
             lifecycle: self.lifecycle,
         }
     }
 
-    pub fn actor(&self) -> &Actor {
-        &self.actor
+    /// The speaker: its actor ID and its name in the engine's language. `None` when no actor
+    /// speaks the message (narration or a system message).
+    pub fn actor(&self) -> Option<&ViewActor> {
+        self.actor.as_ref()
     }
 
-    pub fn view_actor(&self) -> &ViewActor<'_> {
-        &self.view_actor
+    /// What kind of message it is (`options.kind`).
+    pub fn kind(&self) -> MessageKind {
+        self.kind
     }
 
     pub fn visible_str(&self) -> &str {

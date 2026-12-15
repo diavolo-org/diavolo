@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// `options` is `None` when it was not written, and `Some` with no `response` when it was
 /// written without one (`options: {}`, or only `options.message`), so that it serializes back
-/// the same way. Equality ignores that, as [`Message`]'s does for `owner`: compare by what
+/// the same way. Equality ignores that: compare by what
 /// [`Confirm::response`] gives.
 #[derive(Debug, Clone)]
 pub struct Confirm {
@@ -172,10 +172,10 @@ options:
     }
 
     #[test]
-    fn equality_ignores_how_absent_parts_are_written() {
+    fn equality_ignores_how_absent_options_are_written() {
         let plain = confirm("confirm: OK?\n");
         assert_eq!(plain, confirm("confirm: OK?\noptions: {}\n"));
-        assert_eq!(plain, confirm("confirm: OK?\nowner: 0\n"));
+        assert_ne!(plain, confirm("confirm: OK?\nowner: 0\n"));
         assert_ne!(
             plain,
             confirm("confirm: OK?\noptions:\n  response:\n    yes: Y\n    no: N\n")

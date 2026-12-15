@@ -12,7 +12,9 @@ use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
 use super::line_state::{ChoiceState, ConfirmState, MessageState};
 
-use dialogue::{Choice, ChoiceKey, Confirm, LineType, Message, Nodes, TypingSpeedFactor};
+use dialogue::{
+    Choice, ChoiceKey, Confirm, LineType, Message, MessageKind, Nodes, TypingSpeedFactor,
+};
 
 use std::borrow::Cow;
 
@@ -87,12 +89,13 @@ impl View<'_> {
         let config = engine.config();
         let state_machine = &data.state_machine;
 
-        let actor = data
-            .dialogue_ctx
-            .actor(message.owner())
-            .expect("actor for the message owner should exist");
-
-        let view_actor = actor.view_actor(config.language());
+        let actor = message.owner().map(|owner| {
+            data.dialogue_ctx
+                .actors()
+                .get(owner)
+                .expect("actor for the message owner should exist")
+                .view_actor(config.language())
+        });
 
         let message_state =
             message_state.unwrap_or_else(|| data.visiting_state_or_panic::<MessageState>());
@@ -117,7 +120,7 @@ impl View<'_> {
 
         let lifecycle = Self::lifecycle(text, visible_chars_count, message_state);
 
-        MessageView::new(actor, view_actor, text, &message_state.texts, lifecycle)
+        MessageView::new(actor, message.kind(), text, &message_state.texts, lifecycle)
     }
 
     fn confirm_view<'a>(
@@ -239,16 +242,31 @@ pub enum Selectable<'a> {
 }
 
 impl View<'static> {
-    pub fn actor(&self) -> Option<&ViewActor<'_>> {
+    /// The message shown, if any: a message's, a confirm's, or a choice's `options.message`.
+    fn shown_message(&self) -> Option<&MessageView<'_>> {
         match &self {
-            View::Message(message_view) => Some(message_view.view_actor()),
-            View::Confirm(confirm_view) => Some(confirm_view.message_view.view_actor()),
-            View::Choice(choice_view) => choice_view
-                .message_view()
-                .as_ref()
-                .and_then(|message_view| Some(message_view.view_actor())),
+            View::Message(message_view) => Some(message_view),
+            View::Confirm(confirm_view) => Some(&confirm_view.message_view),
+            View::Choice(choice_view) => choice_view.message_view().as_ref(),
             _ => None,
         }
+    }
+
+    /// The speaker of the message shown. `None` when no message is shown, and when no actor
+    /// speaks it: narration, or a system message (see [`View::message_kind`]).
+    pub fn actor(&self) -> Option<&ViewActor> {
+        self.shown_message().and_then(MessageView::actor)
+    }
+
+    /// What kind of message is shown (`options.kind`), `None` when no message is shown.
+    pub fn message_kind(&self) -> Option<MessageKind> {
+        self.shown_message().map(MessageView::kind)
+    }
+
+    /// Whether the message shown is a system message (`options.kind: system`): one from the
+    /// game itself rather than from the story, which the host may show apart.
+    pub fn is_system_message(&self) -> bool {
+        self.message_kind() == Some(MessageKind::System)
     }
 
     pub fn message(&self) -> Option<&str> {
