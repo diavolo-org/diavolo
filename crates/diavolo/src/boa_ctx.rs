@@ -12,7 +12,8 @@ use boa_engine::{
 };
 
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, Mutex};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[derive(Debug, Default)]
 pub(crate) struct BoaCtx {
@@ -138,7 +139,7 @@ impl BoaCtx {
             .expect("Boa script should run without errors");
     }
 
-    pub(crate) fn define_properties(&mut self, data: Arc<Mutex<Data>>) -> JsResult<()> {
+    pub(crate) fn define_properties(&mut self, data: Rc<RefCell<Data>>) -> JsResult<()> {
         let lines_getter = Self::lines_getter(data.clone());
         let self_getter = Self::line_getter(data.clone(), lines_getter.clone(), 0);
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
@@ -171,7 +172,7 @@ impl BoaCtx {
     }
 
     fn line_getter(
-        data: Arc<Mutex<Data>>,
+        data: Rc<RefCell<Data>>,
         lines_getter: NativeFunction,
         offset: isize,
     ) -> NativeFunction {
@@ -190,7 +191,7 @@ impl BoaCtx {
                     tracing::debug!("Accessing {property_name} property from BoaCtx");
                     let lines = lines_getter.call(&JsValue::undefined(), &[], context)?;
                     // Before the first line, `next` is line 0 and `self`/`prev` do not exist.
-                    let line_position = data.lock().unwrap().state_machine.current_line_position();
+                    let line_position = data.borrow().state_machine.current_line_position();
                     let idx = match line_position.index() {
                         Some(index) => index as isize,
                         None => -1,
@@ -205,7 +206,7 @@ impl BoaCtx {
         }
     }
 
-    fn lines_getter(data: Arc<Mutex<Data>>) -> NativeFunction {
+    fn lines_getter(data: Rc<RefCell<Data>>) -> NativeFunction {
         unsafe {
             NativeFunction::from_closure(
                 move |_this: &JsValue,
@@ -213,7 +214,7 @@ impl BoaCtx {
                       context: &mut Context|
                       -> JsResult<JsValue> {
                     tracing::debug!("Accessing 'lines' property from BoaCtx");
-                    let data = data.lock().unwrap();
+                    let data = data.borrow();
                     let line_visits = data.line_visits_or_panic();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
 
@@ -361,7 +362,7 @@ mod tests {
     fn runtime_globals_are_defined() {
         let mut boa_ctx = BoaCtx::default();
         boa_ctx
-            .define_properties(Arc::new(Mutex::new(Data::default())))
+            .define_properties(Rc::new(RefCell::new(Data::default())))
             .unwrap();
         for name in dialogue::RUNTIME_GLOBALS {
             let defined = boa_ctx

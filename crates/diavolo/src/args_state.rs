@@ -15,7 +15,8 @@ use boa_engine::property::PropertyDescriptor;
 use boa_engine::{Context, JsNativeError, JsResult, JsValue, NativeFunction, js_string};
 use indexmap::IndexMap;
 
-use std::sync::{Arc, Mutex};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// A change of a single `mut` arg, coalesced since the last [`ArgsState::take_changes`].
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +160,7 @@ impl ArgsState {
     pub(crate) fn register_in_boa_context(
         &self,
         context: &mut Context,
-        data: &Arc<Mutex<Data>>,
+        data: &Rc<RefCell<Data>>,
     ) -> JsResult<()> {
         for (key, slot) in &self.slots {
             Self::register_accessor(context, data.clone(), key, slot.var.is_mutable())?;
@@ -169,17 +170,17 @@ impl ArgsState {
 
     fn register_accessor(
         context: &mut Context,
-        data: Arc<Mutex<Data>>,
+        data: Rc<RefCell<Data>>,
         key: &str,
         mutable: bool,
     ) -> JsResult<()> {
         let data_for_getter = data.clone();
         let key_for_getter = key.to_owned();
-        // SAFETY: the closure captures only `Arc<Mutex<Data>>` and `String`. Arg values are
+        // SAFETY: the closure captures only `Rc<RefCell<Data>>` and `String`. Arg values are
         // stored as `ArgValue`, so no GC-managed value is captured.
         let getter = unsafe {
             NativeFunction::from_closure(move |_this, _args, _context| {
-                let data = data_for_getter.lock().unwrap();
+                let data = data_for_getter.borrow();
                 Ok(data
                     .args
                     .get(&key_for_getter)
@@ -200,7 +201,7 @@ impl ArgsState {
             let setter = unsafe {
                 NativeFunction::from_closure(move |_this, args, _context| {
                     let value = args.first().cloned().unwrap_or_default();
-                    let mut data = data.lock().unwrap();
+                    let mut data = data.borrow_mut();
                     data.args.set_from_js(&key_for_setter, &value)?;
                     tracing::debug!("Arg '{key_for_setter}' set to {value:?}");
                     Ok(JsValue::undefined())

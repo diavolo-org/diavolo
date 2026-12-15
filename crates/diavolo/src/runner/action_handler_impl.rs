@@ -8,7 +8,7 @@ impl Runner {
     pub(super) fn handle_advance(self: &mut Self) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Advance requested");
 
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
         // The choice that a timeout picked, which has to be recorded as the selection.
         let mut timed_out_choice = None;
         match View::new(&self.store.engine, &data, &self.dialogue.nodes()) {
@@ -59,7 +59,7 @@ impl Runner {
         self: &mut Self,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Toggle fast forward requested");
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
         let state_machine = &mut data.state_machine;
 
@@ -76,7 +76,7 @@ impl Runner {
 
     pub(super) fn handle_skip(self: &mut Self) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Skip requested");
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
         let view = View::new(&self.store.engine, &mut data, &self.dialogue.nodes());
 
@@ -103,7 +103,7 @@ impl Runner {
         approved: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Confirm response: {:?}", approved);
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
         let view = View::new(&self.store.engine, &mut data, &self.dialogue.nodes());
 
         match view {
@@ -128,7 +128,7 @@ impl Runner {
         choice_key: &ChoiceKey,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Choice selected: {:?}", choice_key);
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
         let view = View::new(&self.store.engine, &mut data, &self.dialogue.nodes());
 
         match view {

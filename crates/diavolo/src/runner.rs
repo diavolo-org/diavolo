@@ -41,7 +41,7 @@ impl Runner {
         matches!(
             View::new(
                 &self.store.engine,
-                &mut self.store.data.lock().unwrap(),
+                &mut self.store.data.borrow_mut(),
                 &self.dialogue.nodes(),
             ),
             View::Terminated(_)
@@ -53,7 +53,7 @@ impl Runner {
     ///
     /// Unlike [`Runner::view`], this does not depend on [`Runner::update_view`] being called.
     pub fn exit_code(&self) -> Option<u8> {
-        let data = self.store.data.lock().unwrap();
+        let data = self.store.data.borrow();
         data.state_machine
             .call_stack
             .is_empty()
@@ -66,7 +66,7 @@ impl Runner {
 
     /// Current values of the args, in declaration order.
     pub fn args(&self) -> Vec<(String, ArgValue)> {
-        let data = self.store.data.lock().unwrap();
+        let data = self.store.data.borrow();
         data.args
             .iter()
             .map(|(key, value)| (key.to_owned(), value.clone()))
@@ -76,7 +76,7 @@ impl Runner {
     /// Current values of the args as a JSON object string, the form in which args are given
     /// to start a dialogue (e.g. to start it again with them).
     pub fn args_json(&self) -> String {
-        self.store.data.lock().unwrap().args.to_json().to_string()
+        self.store.data.borrow().args.to_json().to_string()
     }
 
     /// Returns the changes made to `mut` args by the dialogue since the last call.
@@ -84,7 +84,7 @@ impl Runner {
     /// Args are only mutated while JS runs inside `instantiate`, `dispatch` and
     /// `update_view`, so calling this after each of those is enough to see every change.
     pub fn take_arg_changes(&mut self) -> Vec<ArgChange> {
-        self.store.data.lock().unwrap().args.take_changes()
+        self.store.data.borrow_mut().args.take_changes()
     }
 
     /// Sets args to values changed outside the dialogue, given as a JSON object string of some
@@ -97,7 +97,7 @@ impl Runner {
     /// interpolating an arg) keeps its text; the new values apply from the next evaluation.
     pub fn set_args(&mut self, values: &str) -> Result<(), String> {
         let values: serde_json::Value = serde_json::from_str(values).map_err(|e| e.to_string())?;
-        self.store.data.lock().unwrap().args.set_from_host(&values)
+        self.store.data.borrow_mut().args.set_from_host(&values)
     }
 
     /// Advances the dialogue's time by `delta`, e.g. the time since the last frame.
@@ -105,16 +105,16 @@ impl Runner {
     /// The dialogue never reads the wall clock: typing, fast-forward and choice timeouts
     /// only progress by this. Call [`Runner::update_view`] afterwards to see the effect.
     pub fn advance_time(&mut self, delta: std::time::Duration) {
-        self.store.data.lock().unwrap().clock.advance(delta);
+        self.store.data.borrow_mut().clock.advance(delta);
     }
 
     /// The dialogue's current time: the sum of every [`Runner::advance_time`].
     pub fn now(&self) -> Timestamp {
-        self.store.data.lock().unwrap().clock.now()
+        self.store.data.borrow().clock.now()
     }
 
     pub fn update_view(&mut self) -> Option<&View<'static>> {
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
 
         let updated = self
             .view
@@ -152,7 +152,7 @@ impl Runner {
 
 impl Runner {
     fn init(mut self) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut data = self.store.data.lock().unwrap();
+        let mut data = self.store.data.borrow_mut();
 
         if self.dialogue.actor_count().get() != data.dialogue_ctx.actors_count() {
             return Err(format!(
@@ -182,7 +182,7 @@ impl Runner {
         let mut skipped: Option<()> = None;
 
         loop {
-            let mut data = self.store.data.lock().unwrap();
+            let mut data = self.store.data.borrow_mut();
             let state_machine = &data.state_machine;
             if state_machine.call_stack.is_empty() {
                 tracing::debug!("Call stack is empty, dialogue execution finished");
@@ -223,7 +223,7 @@ impl Runner {
             }
 
             let line_if_result = {
-                (self.store.data.lock().unwrap())
+                self.store.data.borrow()
                     .state_machine
                     .current_line_if(&self.dialogue.nodes())
             }
@@ -236,7 +236,7 @@ impl Runner {
                 break Ok(ControlFlow::Continue(ContinueReason::Skip));
             }
 
-            let data = self.store.data.lock().unwrap();
+            let data = self.store.data.borrow();
             let state_machine = &data.state_machine;
             let line_type = state_machine
                 .current_line_type(&self.dialogue.nodes())
@@ -282,7 +282,7 @@ impl Runner {
                                 ctx.eval_template(template)?.parse()?
                             }
                         };
-                        let data = self.store.data.lock().unwrap();
+                        let data = self.store.data.borrow();
                         let node_key = data.state_machine.current_node_key();
                         let node = self
                             .dialogue
@@ -325,13 +325,13 @@ impl Runner {
                             }
                             ExitValue::ExitCode(code) => *code,
                         };
-                        self.store.data.lock().unwrap().exit(code);
+                        self.store.data.borrow_mut().exit(code);
                         break Ok(ControlFlow::Continue(ContinueReason::ControlLine));
                     }
                 }
             };
 
-            let mut data = self.store.data.lock().unwrap();
+            let mut data = self.store.data.borrow_mut();
             data.visit_line(evaluated_line);
 
             match &line_type {
