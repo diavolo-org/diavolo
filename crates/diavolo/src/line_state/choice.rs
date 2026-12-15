@@ -1,27 +1,15 @@
-use super::LineState;
+use super::impl_line_state;
 use super::message::MessageState;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
 use dialogue::ChoiceKey;
 
 use crate::clock::Timestamp;
 
-impl LineState for ChoiceState {
-    fn visited_at(&self) -> Timestamp {
-        self.visited_at
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
+impl_line_state!(ChoiceState, Choice);
 
 #[derive(Debug)]
 pub(crate) struct ChoiceState {
-    pub visited_at: Timestamp,
+    visited_at: Timestamp,
     pub texts: EvaluatedChoiceTexts,
     pub selected: Option<Selected>,
     pub message_state: Option<MessageState>,
@@ -43,22 +31,19 @@ impl ChoiceState {
         messages: EvaluatedTexts,
         now: Timestamp,
     ) -> Self {
-        let visited_at = now;
         Self {
-            visited_at,
+            visited_at: now,
             texts,
             selected: None,
-            message_state: Some(MessageState::new(visited_at, fast_forward, messages)),
+            message_state: Some(MessageState::new(fast_forward, messages, now)),
         }
     }
 
-    pub(crate) fn _is_selected(&self) -> bool {
-        self.selected.is_some()
-    }
-
+    /// Records `choice_key` as selected, unless a choice already was.
     pub(crate) fn select(&mut self, choice_key: &ChoiceKey, now: Timestamp) {
         if self.selected.is_some() {
             tracing::warn!("Choice already selected");
+            return;
         }
         self.selected = Some(Selected {
             selected_at: now,
@@ -69,11 +54,11 @@ impl ChoiceState {
     pub(crate) fn try_commit_fast_forward(
         &mut self,
         duration: std::time::Duration,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), ChoiceMessageError> {
         self.message_state
             .as_mut()
             .map(|message_state| message_state.commit_fast_forward(duration))
-            .ok_or("No message visiting state to commit fast forward".into())
+            .ok_or(ChoiceMessageError::NoMessage)
     }
 
     pub(crate) fn complete_message_or_panic(&mut self, now: Timestamp) {
@@ -83,20 +68,16 @@ impl ChoiceState {
             .complete(now);
     }
 
-    pub(crate) fn try_skip_message(
-        &mut self,
-        now: Timestamp,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        match &mut self.message_state {
-            None => Err("No message visiting state to skip".into()),
-            Some(message_state) => {
-                if message_state.is_completed() {
-                    return Err("Message already completed, cannot skip".into());
-                }
-                message_state.skip(now);
-                Ok(())
-            }
+    pub(crate) fn try_skip_message(&mut self, now: Timestamp) -> Result<(), ChoiceMessageError> {
+        let message_state = self
+            .message_state
+            .as_mut()
+            .ok_or(ChoiceMessageError::NoMessage)?;
+        if message_state.is_completed() {
+            return Err(ChoiceMessageError::AlreadyCompleted);
         }
+        message_state.skip(now);
+        Ok(())
     }
 }
 
@@ -106,10 +87,80 @@ pub(crate) struct Selected {
     pub choice_key: ChoiceKey,
 }
 
-impl std::ops::Deref for Selected {
-    type Target = ChoiceKey;
+/// Why an action on a choice's message failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChoiceMessageError {
+    /// The choice has no message.
+    NoMessage,
+    /// The message has already completed, so it cannot be skipped.
+    AlreadyCompleted,
+}
 
-    fn deref(&self) -> &Self::Target {
-        &self.choice_key
+impl std::fmt::Display for ChoiceMessageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoMessage => f.write_str("The choice has no message"),
+            Self::AlreadyCompleted => f.write_str("Message already completed, cannot skip"),
+        }
+    }
+}
+
+impl std::error::Error for ChoiceMessageError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::line_state::LineState;
+    use std::time::Duration;
+
+    fn timestamp_at(secs: u64) -> Timestamp {
+        let mut clock = Clock::default();
+        clock.advance(Duration::from_secs(secs));
+        clock.now()
+    }
+
+    fn texts() -> EvaluatedChoiceTexts {
+        EvaluatedChoiceTexts::new(Vec::new())
+    }
+
+    fn key(name: &str) -> ChoiceKey {
+        name.parse().unwrap()
+    }
+
+    #[test]
+    fn select_keeps_the_first_choice() {
+        let mut state = ChoiceState::new(texts(), timestamp_at(1));
+        assert_eq!(state.visited_at(), timestamp_at(1));
+        state.select(&key("a"), timestamp_at(2));
+        state.select(&key("b"), timestamp_at(3));
+
+        let selected = state.selected.as_ref().unwrap();
+        assert_eq!(selected.choice_key, key("a"));
+        assert_eq!(selected.selected_at, timestamp_at(2));
+    }
+
+    #[test]
+    fn message_actions_fail_without_a_message() {
+        let mut state = ChoiceState::new(texts(), timestamp_at(1));
+        assert_eq!(
+            state.try_skip_message(timestamp_at(2)),
+            Err(ChoiceMessageError::NoMessage)
+        );
+        assert_eq!(
+            state.try_commit_fast_forward(Duration::from_secs(1)),
+            Err(ChoiceMessageError::NoMessage)
+        );
+    }
+
+    #[test]
+    fn skip_fails_once_the_message_completed() {
+        let message = EvaluatedTexts::Universal(String::new());
+        let mut state = ChoiceState::new_with_message(texts(), false, message, timestamp_at(1));
+        assert_eq!(state.try_skip_message(timestamp_at(2)), Ok(()));
+        assert_eq!(
+            state.try_skip_message(timestamp_at(3)),
+            Err(ChoiceMessageError::AlreadyCompleted)
+        );
     }
 }

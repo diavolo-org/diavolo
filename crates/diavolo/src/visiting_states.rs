@@ -1,11 +1,11 @@
 use super::clock::Timestamp;
+use super::line_state::call::Returned;
 use super::line_state::choice::Selected;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::state_machine::cursor::Cursor;
-use dialogue::{LineId, LineType, NodeKey};
+use dialogue::{GotoTarget, LineId, LineType, NodeKey};
 
-use boa_engine::JsValue;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
@@ -49,9 +49,9 @@ impl VisitingStates {
         match visiting_counting {
             VisitingCounting::Message(states) => {
                 states.push(MessageState::new(
-                    now,
                     initial_fast_forward,
                     evaluated_line.into_message_or_panic(),
+                    now,
                 ));
             }
             VisitingCounting::Confirm(states) => {
@@ -99,34 +99,27 @@ impl VisitingStates {
         self.get(node_key).map(Deref::deref)
     }
 
+    /// The last visit to the line at `cursor`, if it is a `T` line that has been visited.
     pub(crate) fn visiting_state<T: LineState>(&self, cursor: &Cursor) -> Option<&T> {
-        self.visiting_counting(cursor)
-            .and_then(|vc| match vc {
-                VisitingCounting::Message(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Confirm(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Choice(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Eval(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Goto(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Call(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Return(s) => s.last().map(|s| s.as_any()),
-                VisitingCounting::Exit => None,
-            })
-            .and_then(|v| v.downcast_ref::<T>())
+        self.line_states::<T>(cursor).and_then(|s| s.last())
     }
 
+    /// The last visit to the line at `cursor`, if it is a `T` line that has been visited.
     pub(crate) fn visiting_state_mut<T: LineState>(&mut self, cursor: &Cursor) -> Option<&mut T> {
-        self.visiting_counting_mut(cursor)
-            .and_then(|vc| match vc {
-                VisitingCounting::Message(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Confirm(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Choice(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Eval(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Goto(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Call(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Return(s) => s.last_mut().map(|s| s.as_any_mut()),
-                VisitingCounting::Exit => None,
-            })
-            .and_then(|v| v.downcast_mut::<T>())
+        self.line_states_mut::<T>(cursor).and_then(|s| s.last_mut())
+    }
+
+    /// Every visit to the line at `cursor`, if it is a `T` line.
+    pub(crate) fn line_states<T: LineState>(&self, cursor: &Cursor) -> Option<&LineStates<T>> {
+        self.visiting_counting(cursor).and_then(T::states)
+    }
+
+    /// Every visit to the line at `cursor`, if it is a `T` line.
+    pub(crate) fn line_states_mut<T: LineState>(
+        &mut self,
+        cursor: &Cursor,
+    ) -> Option<&mut LineStates<T>> {
+        self.visiting_counting_mut(cursor).and_then(T::states_mut)
     }
 
     fn visiting_counting(&self, cursor: &Cursor) -> Option<&VisitingCounting> {
@@ -289,8 +282,20 @@ impl ChoiceStates {
     }
 }
 
+impl GotoStates {
+    /// The target the last visit jumped to.
+    pub(crate) fn target(&self) -> Option<&GotoTarget> {
+        self.last().map(|s| &s.target)
+    }
+}
+
 impl CallStates {
-    pub(crate) fn returned_value(&self) -> Option<&JsValue> {
-        self.last().and_then(|s| s.returned_value.as_ref())
+    /// The node the last visit called.
+    pub(crate) fn target(&self) -> Option<&NodeKey> {
+        self.last().map(|s| s.target())
+    }
+
+    pub(crate) fn returned(&self) -> Option<&Returned> {
+        self.last().and_then(|s| s.returned())
     }
 }

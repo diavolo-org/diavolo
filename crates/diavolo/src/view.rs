@@ -10,7 +10,7 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::line_state::{ChoiceState, ConfirmState, MessageState};
+use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState};
 
 use dialogue::{
     Choice, ChoiceKey, Confirm, LineType, Message, MessageKind, Nodes, TypingSpeedFactor,
@@ -166,8 +166,8 @@ impl View<'_> {
             let started_at = cs
                 .message_state
                 .as_ref()
-                .and_then(|message_state| message_state.completed_at)
-                .unwrap_or(cs.visited_at);
+                .and_then(|message_state| message_state.completed_at())
+                .unwrap_or(cs.visited_at());
             timeout
                 .as_duration()
                 .saturating_sub(data.clock.now().since(started_at))
@@ -190,11 +190,10 @@ impl View<'_> {
     ) -> MessageLifecycle {
         match text.char_indices().nth(visible_chars_count) {
             Some(_) => MessageLifecycle::Typing(visible_chars_count),
-            None if !message_state.is_completed() => MessageLifecycle::Finished,
-            None if message_state.is_skipped() => {
-                MessageLifecycle::Completed(message_state.skipped_at.unwrap())
-            }
-            None => MessageLifecycle::Completed(message_state.completed_at.unwrap()),
+            None => match message_state.completed_at() {
+                None => MessageLifecycle::Finished,
+                Some(completed_at) => MessageLifecycle::Completed(completed_at),
+            },
         }
     }
 
@@ -209,7 +208,7 @@ impl View<'_> {
     ) -> usize {
         use std::ops::{Add, AddAssign};
 
-        if message_state.is_skipped() || message_state.is_completed() {
+        if message_state.is_completed() {
             return usize::MAX;
         }
 
@@ -220,7 +219,7 @@ impl View<'_> {
         }
 
         let effective_elapsed = now
-            .since(message_state.visited_at)
+            .since(message_state.visited_at())
             // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
             // `fast_forward_factor - 1` more times here.
             .add(total_fast_forward.mul_f32(typing.fast_forward_factor() - 1.0))

@@ -93,7 +93,8 @@ impl Runner {
             }
             View::Choice(_) => data
                 .visiting_state_mut_or_panic::<ChoiceState>()
-                .try_skip_message(now),
+                .try_skip_message(now)
+                .map_err(Into::into),
             _ => Err("Current view state is neither message nor choice, cannot skip".into()),
         }
     }

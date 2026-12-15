@@ -33,17 +33,22 @@ impl Data {
         self.state_machine.goto(line_index);
     }
 
+    /// Starts `main`, or the node the current `call` line's last visit evaluated to.
     pub(crate) fn call(&mut self, nodes: &Nodes) {
-        let node_key = self
-            .state_machine
-            .call_stack
-            .is_empty()
-            .then_some(NodeKey::main())
-            .unwrap_or_else(|| self.visiting_state_or_panic::<CallState>().node_key.clone());
+        let (node_key, caller_visit) = if self.state_machine.call_stack.is_empty() {
+            (NodeKey::main(), None)
+        } else {
+            let visits = self
+                .visiting_states
+                .line_states::<CallState>(self.state_machine.cursor())
+                .expect("The current line should be a call line");
+            let caller = visits.last().expect("The call line should have been visited");
+            (caller.target().clone(), Some(visits.len() - 1))
+        };
         let node = nodes
             .get(&node_key)
             .expect(format!("Node {:?} does not exist", node_key).as_str());
-        self.state_machine.call(node_key.clone());
+        self.state_machine.call(node_key.clone(), caller_visit);
         self.visiting_states.ensure_node(node_key, node);
     }
 
@@ -53,10 +58,19 @@ impl Data {
             .map(|r| &r.value)
             .cloned()
             .unwrap_or_default();
-        self.state_machine.call_stack.pop();
-        if !self.state_machine.call_stack.is_empty() {
+        let frame = self
+            .state_machine
+            .call_stack
+            .pop()
+            .expect("A node should be running to return from");
+        // Not the call line's last visit: a node calling itself visits it again before the
+        // outer call returns.
+        if let Some(caller_visit) = frame.caller_visit {
             let now = self.clock.now();
-            self.visiting_state_mut_or_panic::<CallState>()
+            self.visiting_states
+                .line_states_mut::<CallState>(self.state_machine.cursor())
+                .and_then(|visits| visits.get_mut(caller_visit))
+                .expect("The caller's call visit should exist")
                 .ret(value, now);
         }
     }
@@ -91,6 +105,7 @@ impl Data {
             }
             View::Confirm(_) => {
                 self.visiting_state_mut_or_panic::<ConfirmState>()
+                    .message_state
                     .complete(now);
             }
             View::Choice(_) => {

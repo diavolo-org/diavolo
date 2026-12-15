@@ -319,6 +319,8 @@ Calls a node by name. When the called node returns (by `return` or by reaching i
 - call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
 ```
 
+The node called is available as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
+
 ### `return`
 
 Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
@@ -374,7 +376,10 @@ Each line object has:
 | `selected` | `choice` | Selected choice key, a string (`"0"` for the first item of a list choice). |
 | `selected_at` | `choice` | `Date` of the selection. |
 | `approved` / `rejected` | `confirm` | The answer. |
+| `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
+| `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
 | `returned` | `call` | Value returned by the called node. |
+| `returned_at` | `call` | `Date` of the return. |
 
 Properties that have no value yet (e.g. `selected` before a selection) are `undefined`.
 

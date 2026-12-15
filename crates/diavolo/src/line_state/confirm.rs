@@ -1,43 +1,17 @@
-use super::LineState;
+use super::impl_line_state;
 use super::message::MessageState;
 use crate::boa_ctx::{EvaluatedResponse, EvaluatedTexts};
 
 use crate::clock::Timestamp;
 
-impl LineState for ConfirmState {
-    fn visited_at(&self) -> Timestamp {
-        self.visited_at
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
+// A confirm is visited when its message is, so the message keeps the visit time.
+impl_line_state!(ConfirmState, Confirm, visited_at = |s| s.message_state.visited_at());
 
 #[derive(Debug)]
 pub(crate) struct ConfirmState {
-    pub visited_at: Timestamp,
     pub response_texts: Option<EvaluatedResponse>,
     pub confirmed: Option<bool>,
     pub message_state: MessageState,
-}
-
-impl std::ops::Deref for ConfirmState {
-    type Target = MessageState;
-
-    fn deref(&self) -> &Self::Target {
-        &self.message_state
-    }
-}
-
-impl std::ops::DerefMut for ConfirmState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.message_state
-    }
 }
 
 impl ConfirmState {
@@ -47,12 +21,10 @@ impl ConfirmState {
         response_texts: Option<EvaluatedResponse>,
         now: Timestamp,
     ) -> Self {
-        let visited_at = now;
         Self {
-            visited_at,
             response_texts,
             confirmed: None,
-            message_state: MessageState::new(visited_at, initial_fast_forward, texts),
+            message_state: MessageState::new(initial_fast_forward, texts, now),
         }
     }
 }

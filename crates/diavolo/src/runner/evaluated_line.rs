@@ -7,6 +7,7 @@ pub(crate) enum EvaluatedLine {
     Choice(EvaluatedChoiceTexts, Option<EvaluatedTexts>),
     Confirm(EvaluatedTexts, Option<EvaluatedResponse>),
     Eval(JsValue),
+    /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
     Call(NodeKey),
     Return(JsValue),
@@ -50,7 +51,7 @@ impl EvaluatedLine {
 
     pub(crate) fn into_call_or_panic(self) -> NodeKey {
         match self {
-            EvaluatedLine::Call(node_key) => node_key,
+            EvaluatedLine::Call(target) => target,
             _ => panic!("Called into_call on non-Call EvaluatedLine"),
         }
     }

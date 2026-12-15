@@ -44,7 +44,7 @@ pub(crate) struct EvaluatedResponse {
 pub(crate) struct EvaluatedChoiceTexts(Vec<(ChoiceKey, EvaluatedTexts)>);
 
 impl EvaluatedChoiceTexts {
-    pub(super) fn new(texts: Vec<(ChoiceKey, EvaluatedTexts)>) -> Self {
+    pub(crate) fn new(texts: Vec<(ChoiceKey, EvaluatedTexts)>) -> Self {
         Self(texts)
     }
 

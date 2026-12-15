@@ -1,4 +1,4 @@
-use super::LineState;
+use super::impl_line_state;
 use crate::clock::Timestamp;
 use dialogue::GotoTarget;
 
@@ -6,7 +6,6 @@ use dialogue::GotoTarget;
 pub(crate) struct GotoState {
     visited_at: Timestamp,
     /// The target after evaluation (a template's result, or the fixed target).
-    #[allow(dead_code)]
     pub target: GotoTarget,
     /// The index `target` resolved to in the current node.
     pub line_index: usize,
@@ -22,16 +21,4 @@ impl GotoState {
     }
 }
 
-impl LineState for GotoState {
-    fn visited_at(&self) -> Timestamp {
-        self.visited_at
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
+impl_line_state!(GotoState, Goto);

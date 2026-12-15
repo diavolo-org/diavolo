@@ -1,44 +1,54 @@
 use super::cursor::{Cursor, LinePosition};
 use dialogue::NodeKey;
 
-use std::ops::{Deref, DerefMut};
+/// One called node on the [`CallStack`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub cursor: Cursor,
+    /// Which visit of the caller's `call` line made this call, as an index into that line's
+    /// visits; `None` for `main`, which nothing called. The caller line may be visited again
+    /// before this frame returns (when a node calls itself), so its last visit is not enough.
+    pub caller_visit: Option<usize>,
+}
 
 #[derive(Debug, Default)]
-pub(crate) struct CallStack(Vec<Cursor>);
-
-impl Deref for CallStack {
-    type Target = Vec<Cursor>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for CallStack {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
+pub(crate) struct CallStack(Vec<Frame>);
 
 impl CallStack {
-    pub(crate) fn call(&mut self, node_key: NodeKey) {
+    pub(crate) fn call(&mut self, node_key: NodeKey, caller_visit: Option<usize>) {
         const MAX_DEPTH: usize = 1024;
-        if self.len() >= MAX_DEPTH {
+        if self.0.len() >= MAX_DEPTH {
             panic!("Maximum call stack depth ({}) exceeded.", MAX_DEPTH);
         }
-        self.push(Cursor::start(node_key));
+        self.0.push(Frame {
+            cursor: Cursor::start(node_key),
+            caller_visit,
+        });
+    }
+
+    /// Removes the current frame, returning it.
+    pub(crate) fn pop(&mut self) -> Option<Frame> {
+        self.0.pop()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(crate) fn advance(&mut self) {
-        self.last_mut().advance();
+        self.last_mut().cursor.advance();
     }
 
     pub(crate) fn goto(&mut self, index: usize) {
-        self.last_mut().goto(index);
+        self.last_mut().cursor.goto(index);
     }
 
     pub(crate) fn cursor(&self) -> &Cursor {
-        self.last()
+        &self.last().cursor
     }
 
     pub(crate) fn current_node_key(&self) -> &NodeKey {
@@ -49,11 +59,11 @@ impl CallStack {
         self.cursor().line_position
     }
 
-    fn last(&self) -> &Cursor {
+    fn last(&self) -> &Frame {
         self.0.last().expect(EMPTY_ERROR)
     }
 
-    fn last_mut(&mut self) -> &mut Cursor {
+    fn last_mut(&mut self) -> &mut Frame {
         self.0.last_mut().expect(EMPTY_ERROR)
     }
 }

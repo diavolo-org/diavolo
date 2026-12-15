@@ -3,7 +3,9 @@ mod evaluated;
 pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 
 use super::data::Data;
-use dialogue::{ChoiceTexts, JsExpression, JsScript, LineIf, TemplateText, Text, Texts};
+use dialogue::{
+    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, TemplateText, Text, Texts,
+};
 
 use boa_engine::object::IntegrityLevel;
 use boa_engine::object::builtins::JsArray;
@@ -330,11 +332,37 @@ impl BoaCtx {
                                 }
                             }
                             VisitingCounting::Eval(_state) => {}
-                            VisitingCounting::Goto(_state) => {}
+                            VisitingCounting::Goto(state) => {
+                                // As written in a dialogue file: a number for an index, a
+                                // string for an id, so `lines[target]` is the line jumped to.
+                                if let Some(target) = state.target() {
+                                    let key = js_string!("target");
+                                    let value = match target {
+                                        GotoTarget::Index(index) => JsValue::from(*index),
+                                        GotoTarget::Id(id) => {
+                                            JsValue::from(js_string!(id.to_string()))
+                                        }
+                                    };
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
                             VisitingCounting::Call(state) => {
-                                if let Some(returned_value) = state.returned_value() {
+                                if let Some(target) = state.target() {
+                                    let key = js_string!("target");
+                                    let value = js_string!(target.to_string());
+                                    line_obj.set(key, value, true, context)?;
+                                }
+
+                                if let Some(returned) = state.returned() {
                                     let key = js_string!("returned");
-                                    let value = returned_value.clone();
+                                    let value = returned.value.clone();
+                                    line_obj.set(key, value, true, context)?;
+
+                                    let key = js_string!("returned_at");
+                                    let value = Self::create_date(
+                                        data.clock.to_system_time(returned.returned_at),
+                                        context,
+                                    )?;
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }

@@ -395,7 +395,7 @@ impl Runner {
                 .ok_or("No message visiting state found"),
             LineType::Confirm(_) => data
                 .visiting_state_mut::<ConfirmState>()
-                .map(|cs| cs.commit_fast_forward(elapsed))
+                .map(|cs| cs.message_state.commit_fast_forward(elapsed))
                 .ok_or("No confirm visiting state found"),
             LineType::Choice(_) => data
                 .visiting_state_mut::<ChoiceState>()
@@ -436,6 +436,8 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::visiting_states::VisitingCounting;
+    use boa_engine::JsValue;
     use crate::{ArgError, Dialogue, DialogueCtx, Engine};
     use dialogue::MessageKind;
 
@@ -805,6 +807,35 @@ nodes:
     }
 
     #[test]
+    fn goto_target_is_visible_to_js() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - goto: here
+  - exit: 1
+  - id: here
+    goto: '${2 + 2}'
+  - exit: 2
+  - if: lines[0].target === "here" && lines[2].target === 4
+    message: ok
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+
+        let source = r#"
+            assert_eq(lines[0].target, "here", "An id target should be a string");
+            assert_eq(lines[2].target, 4, "An index target should be a number");
+            assert_eq(lines[lines[0].target].id, "here", "lines[target] should be the line");
+            assert_eq(lines[1].target, undefined, "A non-goto line has no target");
+        "#;
+        runner.boa_ctx.eval_for_assert(source);
+    }
+
+    #[test]
     fn goto_template_to_unknown_line_is_an_error() {
         for (target, message) in [
             ("'${\"nowhere\"}'", "is not a line of node 'main'"),
@@ -909,10 +940,80 @@ nodes:
         let source = r#"
             assert_eq(lines[0].returned, undefined, "Returned value should be undefined");
             assert_eq(lines[1].returned, 42, "Returned value should be 42");
+            assert(lines[0].returned_at instanceof Date, "returned_at should be a Date");
+            assert(lines[1].returned_at instanceof Date, "returned_at should be a Date");
+            assert_eq(lines[2].returned_at, undefined, "A message has no returned_at");
+            assert_eq(lines[0].target, "foo", "A call target should be the node name");
+            assert_eq(lines[1].target, "bar", "A call target should be the node name");
+            assert_eq(lines[2].target, undefined, "A message has no target");
         "#;
         runner.boa_ctx.eval_for_assert(source);
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
+    fn call_template_target_is_visible_to_js() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: c
+    call: '${"b" + "ar"}'
+  - if: lines.c.target === "bar"
+    message: ok
+  bar:
+  - return: 1
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        runner
+            .boa_ctx
+            .eval_for_assert(r#"assert_eq(lines.c.target, "bar", "The evaluated node name");"#);
+    }
+
+    #[test]
+    fn recursive_calls_return_to_their_own_visit() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.depth = 0'
+  - call: foo
+  - message: done
+  foo:
+  - eval: 'depth += 1'
+  - if: depth < 3
+    call: foo
+  - return: (depth -= 1, (depth + 1) * 10)
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+
+        let data = runner.store.data.borrow();
+        let returned = |node_key: &NodeKey, line: usize| -> Vec<Option<JsValue>> {
+            let visits = data.visiting_states.line_visits(node_key).unwrap();
+            let VisitingCounting::Call(states) = &visits[line].1 else {
+                panic!("line {line} of {node_key} should be a call");
+            };
+            states
+                .iter()
+                .map(|s| s.returned().map(|r| r.value.clone()))
+                .collect()
+        };
+        // foo runs at depths 1 to 3 and returns depth * 10. The first `call: foo` visit (at
+        // depth 1) called depth 2, and the second (at depth 2) called depth 3.
+        assert_eq!(
+            returned(&"foo".parse().unwrap(), 1),
+            vec![Some(JsValue::from(20)), Some(JsValue::from(30))]
+        );
+        assert_eq!(returned(&NodeKey::main(), 1), vec![Some(JsValue::from(10))]);
     }
 
     #[test]
