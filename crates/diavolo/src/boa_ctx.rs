@@ -158,8 +158,10 @@ impl BoaCtx {
         data: Rc<RefCell<Data>>,
         language: LanguageTag,
     ) -> JsResult<()> {
-        let lines_getter = Self::lines_getter(data.clone());
-        let self_getter = Self::line_getter(data.clone(), lines_getter.clone(), 0);
+        let lines_getter = Self::lines_getter(data.clone(), false);
+        // Only `self` has `entered_count`, so it reads lines built with it.
+        let self_lines_getter = Self::lines_getter(data.clone(), true);
+        let self_getter = Self::line_getter(data.clone(), self_lines_getter, 0);
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
         let actors_getter = Self::actors_getter(data, language, self.text_language.clone());
@@ -270,7 +272,25 @@ impl BoaCtx {
         }
     }
 
-    fn lines_getter(data: Rc<RefCell<Data>>) -> NativeFunction {
+    /// With `with_entered_count`, the current line gets `entered_count` and
+    /// `entered_count_in_call`, for `self`.
+    /// A getter for `self.<name>` that throws: read in the line's `if`, the count would
+    /// include a visit that may not happen.
+    fn not_in_if_getter(name: &'static str) -> NativeFunction {
+        let visited_name = name.replace("entered", "visited");
+        unsafe {
+            NativeFunction::from_closure(move |_, _, _| {
+                Err(JsNativeError::typ()
+                    .with_message(format!(
+                        "self.{name} is not available in if, \
+                         since the line has not been entered yet: use self.{visited_name}"
+                    ))
+                    .into())
+            })
+        }
+    }
+
+    fn lines_getter(data: Rc<RefCell<Data>>, with_entered_count: bool) -> NativeFunction {
         unsafe {
             NativeFunction::from_closure(
                 move |_this: &JsValue,
@@ -280,6 +300,10 @@ impl BoaCtx {
                     tracing::debug!("Accessing 'lines' property from BoaCtx");
                     let data = data.borrow();
                     let line_visits = data.line_visits_or_panic();
+                    // Visits by nested calls of this node (when it calls itself) are left out:
+                    // each line shows what this call, or an earlier one, did there.
+                    let frame = data.state_machine.current_frame_id();
+                    let current_index = data.state_machine.current_line_position().index();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
 
                     for (index, (line_id, visiting_counting)) in line_visits.iter().enumerate() {
@@ -300,16 +324,53 @@ impl BoaCtx {
                         let value = visiting_counting.visited_count();
                         line_obj.set(key, value, true, context)?;
 
-                        let key = js_string!("visited_count_next");
-                        let value = visiting_counting.visited_count() + 1;
-                        line_obj.set(key, value, true, context)?;
+                        // The same, counting only this call's own visits.
+                        let visited_count_in_call = visiting_counting.visited_count_in(frame);
+
+                        let key = js_string!("visited_in_call");
+                        line_obj.set(key, visited_count_in_call > 0, true, context)?;
+
+                        let key = js_string!("visited_count_in_call");
+                        line_obj.set(key, visited_count_in_call, true, context)?;
+
+                        if with_entered_count && current_index == Some(index) {
+                            let entered_counts = [
+                                ("entered_count", visiting_counting.visited_count()),
+                                ("entered_count_in_call", visited_count_in_call),
+                            ];
+                            for (name, visited_count) in entered_counts {
+                                let key = js_string!(name);
+                                if data.evaluating_if {
+                                    // The `if` decides whether the line is entered at all, so
+                                    // nothing has been entered yet: reading the count is an
+                                    // error.
+                                    line_obj.define_property_or_throw(
+                                        key,
+                                        PropertyDescriptor::builder()
+                                            .get(
+                                                Self::not_in_if_getter(name)
+                                                    .to_js_function(context.realm()),
+                                            )
+                                            .enumerable(true)
+                                            .configurable(false)
+                                            .build(),
+                                        context,
+                                    )?;
+                                } else {
+                                    // JS runs only while a line is evaluated, before its visit
+                                    // is recorded, so the line being entered counts that visit
+                                    // itself.
+                                    line_obj.set(key, visited_count + 1, true, context)?;
+                                }
+                            }
+                        }
 
                         use super::visiting_states::VisitingCounting;
 
                         match visiting_counting {
                             VisitingCounting::Message(_state) => {}
                             VisitingCounting::Confirm(state) => {
-                                if let Some(approved) = state.confirmed() {
+                                if let Some(approved) = state.confirmed(frame) {
                                     let key = js_string!("approved");
                                     line_obj.set(key, approved, true, context)?;
                                     let key = js_string!("rejected");
@@ -317,7 +378,7 @@ impl BoaCtx {
                                 }
                             }
                             VisitingCounting::Choice(state) => {
-                                if let Some(selected) = state.selected() {
+                                if let Some(selected) = state.selected(frame) {
                                     let key = js_string!("selected");
                                     let value = js_string!(selected.choice_key.as_str());
                                     line_obj.set(key, value, true, context)?;
@@ -335,7 +396,7 @@ impl BoaCtx {
                             VisitingCounting::Goto(state) => {
                                 // As written in a dialogue file: a number for an index, a
                                 // string for an id, so `lines[target]` is the line jumped to.
-                                if let Some(target) = state.target() {
+                                if let Some(target) = state.target(frame) {
                                     let key = js_string!("target");
                                     let value = match target {
                                         GotoTarget::Index(index) => JsValue::from(*index),
@@ -347,13 +408,13 @@ impl BoaCtx {
                                 }
                             }
                             VisitingCounting::Call(state) => {
-                                if let Some(target) = state.target() {
+                                if let Some(target) = state.target(frame) {
                                     let key = js_string!("target");
                                     let value = js_string!(target.to_string());
                                     line_obj.set(key, value, true, context)?;
                                 }
 
-                                if let Some(returned) = state.returned() {
+                                if let Some(returned) = state.returned(frame) {
                                     let key = js_string!("returned");
                                     let value = returned.value.clone();
                                     line_obj.set(key, value, true, context)?;

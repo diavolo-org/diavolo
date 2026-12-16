@@ -26,5 +26,5 @@ nodes:
   - message: せいかい！
   incorrect:
   - message: ざんねん！
-  - message: ${self.visited_count_next}かいまちがえた
+  - message: ${self.entered_count}かいまちがえた
   - message: もう一度挑戦してね！

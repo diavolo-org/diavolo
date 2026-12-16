@@ -17,6 +17,8 @@ pub(crate) struct Data {
     pub(crate) exit_code: Option<u8>,
     pub(crate) args: ArgsState,
     pub(crate) clock: Clock,
+    /// Whether a line's `if` is being evaluated: the line has not been entered yet.
+    pub(crate) evaluating_if: bool,
 }
 
 impl Data {
@@ -33,22 +35,17 @@ impl Data {
         self.state_machine.goto(line_index);
     }
 
-    /// Starts `main`, or the node the current `call` line's last visit evaluated to.
+    /// Starts `main`, or the node the current `call` line's visit evaluated to.
     pub(crate) fn call(&mut self, nodes: &Nodes) {
-        let (node_key, caller_visit) = if self.state_machine.call_stack.is_empty() {
-            (NodeKey::main(), None)
+        let node_key = if self.state_machine.call_stack.is_empty() {
+            NodeKey::main()
         } else {
-            let visits = self
-                .visiting_states
-                .line_states::<CallState>(self.state_machine.cursor())
-                .expect("The current line should be a call line");
-            let caller = visits.last().expect("The call line should have been visited");
-            (caller.target().clone(), Some(visits.len() - 1))
+            self.visiting_state_or_panic::<CallState>().target().clone()
         };
         let node = nodes
             .get(&node_key)
             .expect(format!("Node {:?} does not exist", node_key).as_str());
-        self.state_machine.call(node_key.clone(), caller_visit);
+        self.state_machine.call(node_key.clone());
         self.visiting_states.ensure_node(node_key, node);
     }
 
@@ -58,19 +55,15 @@ impl Data {
             .map(|r| &r.value)
             .cloned()
             .unwrap_or_default();
-        let frame = self
-            .state_machine
+        self.state_machine
             .call_stack
             .pop()
             .expect("A node should be running to return from");
-        // Not the call line's last visit: a node calling itself visits it again before the
-        // outer call returns.
-        if let Some(caller_visit) = frame.caller_visit {
+        // The caller's own visit, not the call line's last one: a node calling itself visits
+        // it again before this call returns, but those visits have larger frame ids.
+        if !self.state_machine.call_stack.is_empty() {
             let now = self.clock.now();
-            self.visiting_states
-                .line_states_mut::<CallState>(self.state_machine.cursor())
-                .and_then(|visits| visits.get_mut(caller_visit))
-                .expect("The caller's call visit should exist")
+            self.visiting_state_mut_or_panic::<CallState>()
                 .ret(value, now);
         }
     }
@@ -83,6 +76,7 @@ impl Data {
     pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) {
         self.visiting_states.visit_line(
             self.state_machine.cursor(),
+            self.state_machine.current_frame_id(),
             self.state_machine.is_fast_forward(),
             evaluated_line,
             self.clock.now(),
@@ -116,18 +110,24 @@ impl Data {
         }
     }
 
+    /// The current line's visit by the current frame (or, if it has made none, the latest
+    /// one before it was called).
     pub(crate) fn visiting_state<T: LineState>(&self) -> Option<&T> {
-        self.visiting_states
-            .visiting_state::<T>(self.state_machine.cursor())
+        self.visiting_states.visiting_state::<T>(
+            self.state_machine.cursor(),
+            self.state_machine.current_frame_id(),
+        )
     }
 
     pub(crate) fn visiting_state_or_panic<T: LineState>(&self) -> &T {
         self.visiting_state::<T>().unwrap()
     }
 
+    /// See [`visiting_state`](Self::visiting_state).
     pub(crate) fn visiting_state_mut<T: LineState>(&mut self) -> Option<&mut T> {
+        let frame = self.state_machine.current_frame_id();
         self.visiting_states
-            .visiting_state_mut::<T>(self.state_machine.cursor())
+            .visiting_state_mut::<T>(self.state_machine.cursor(), frame)
     }
 
     pub(crate) fn visiting_state_mut_or_panic<T: LineState>(&mut self) -> &mut T {

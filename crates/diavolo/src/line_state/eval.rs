@@ -23,6 +23,7 @@ mod tests {
     use super::*;
     use crate::clock::Clock;
     use crate::line_state::{LineState, ReturnState};
+    use crate::state_machine::call_stack::FrameId;
     use crate::visiting_states::{LineStates, VisitingCounting};
     use boa_engine::JsValue;
     use std::time::Duration;
@@ -44,7 +45,7 @@ mod tests {
     #[test]
     fn states_takes_only_the_eval_variant() {
         let mut eval_states = LineStates::default();
-        eval_states.push(EvalState::new(JsValue::from(1), timestamp_at(1)));
+        eval_states.push(FrameId::MAX, EvalState::new(JsValue::from(1), timestamp_at(1)));
         let vc = VisitingCounting::Eval(eval_states);
         let states = EvalState::states(&vc).expect("Eval variant holds EvalStates");
         assert_eq!(states.len(), 1);
@@ -59,8 +60,8 @@ mod tests {
     fn states_mut_records_visits_in_order() {
         let mut vc = VisitingCounting::Eval(LineStates::default());
         let states = EvalState::states_mut(&mut vc).expect("Eval variant holds EvalStates");
-        states.push(EvalState::new(JsValue::from(1), timestamp_at(1)));
-        states.push(EvalState::new(JsValue::from(2), timestamp_at(2)));
+        states.push(FrameId::MAX, EvalState::new(JsValue::from(1), timestamp_at(1)));
+        states.push(FrameId::MAX, EvalState::new(JsValue::from(2), timestamp_at(2)));
 
         assert_eq!(vc.visited_count(), 2);
         let last = EvalState::states(&vc).and_then(|s| s.last()).unwrap();

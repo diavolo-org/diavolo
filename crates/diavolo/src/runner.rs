@@ -240,16 +240,22 @@ impl Runner {
                 return Err("Infinite loop detected in dialogue evaluation".into());
             }
 
-            let line_if_result = {
+            let line_if = {
                 self.store
                     .data
                     .borrow()
                     .state_machine
                     .current_line_if(&self.dialogue.nodes())
-            }
-            .map(|line_if| self.boa_ctx.eval_if(line_if))
-            .transpose()?
-            .unwrap_or(true);
+            };
+            let line_if_result = match line_if {
+                Some(line_if) => {
+                    self.store.data.borrow_mut().evaluating_if = true;
+                    let result = self.boa_ctx.eval_if(line_if);
+                    self.store.data.borrow_mut().evaluating_if = false;
+                    result?
+                }
+                None => true,
+            };
 
             if !line_if_result {
                 tracing::debug!("Line if condition evaluated to false, skipping line");
@@ -871,6 +877,68 @@ nodes:
     }
 
     #[test]
+    fn entered_count_includes_the_visit_being_evaluated() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: c1
+    call: foo
+  - id: c2
+    call: foo
+  - if: >-
+      lines.c1.returned === 1 && lines.c2.returned === 2
+      && lines.c1.entered_count === undefined
+    message: ok
+  foo:
+  - return: self.entered_count
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
+    fn entered_count_in_if_is_an_error() {
+        for name in ["entered_count", "entered_count_in_call"] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - if: self.{name} === 1\n    message: never\n"
+            )
+            .parse()
+            .unwrap();
+
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .unwrap()
+                .to_string();
+            let visited_name = name.replace("entered", "visited");
+            assert!(
+                error.contains(&format!("self.{name} is not available in if"))
+                    && error.contains(&format!("self.{visited_name}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn visited_count_in_if_still_works() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - if: self.visited_count === 0
+    message: ${self.entered_count}
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+    }
+
+    #[test]
     fn call_template_resolves_to_node() {
         let dialogue: Dialogue = r#"
 nodes:
@@ -1017,6 +1085,96 @@ nodes:
     }
 
     #[test]
+    fn recursive_calls_see_their_own_visits_in_js() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.depth = 0; globalThis.seen = []'
+  - call: foo
+  - message: done
+  foo:
+  - eval: 'depth += 1'
+  - if: depth < 3
+    call: foo
+  - eval: 'seen.push(`${depth}:${lines[1].returned}:${lines[1].visited_count}:${lines[1].visited_count_in_call}`)'
+  - return: (depth -= 1, (depth + 1) * 10)
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        // Depth 3 does not visit line 1, so it sees depth 2's visit, which has not returned
+        // yet. Depths 2 and 1 see their own visit, not a nested one. visited_count counts
+        // every visit of the line, nested ones included; visited_count_in_call only the
+        // call's own.
+        runner.boa_ctx.eval_for_assert(
+            r#"assert_eq(JSON.stringify(seen), '["3:undefined:2:0","2:30:2:1","1:20:2:1"]', "seen");"#,
+        );
+    }
+
+    #[test]
+    fn visits_in_call_count_only_the_current_call() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.seen = []'
+  - call: foo
+  - call: foo
+  - message: done
+  foo:
+  - eval: 'globalThis.n = 0'
+  - id: loop
+    eval: 'n += 1; globalThis.entered = self.entered_count_in_call'
+  - if: n < 3
+    goto: loop
+  - eval: >-
+      seen.push([lines.loop.visited_count, lines.loop.visited_in_call,
+      lines.loop.visited_count_in_call, entered,
+      lines[3].visited_in_call].join())
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        // A goto loop visits `loop` three times in each call; the second call does not count
+        // the first call's visits, and its third entering is the third in the call. Line 3 is
+        // the one running, not visited yet.
+        runner.boa_ctx.eval_for_assert(
+            r#"assert_eq(JSON.stringify(seen), '["3,true,3,3,false","6,true,3,3,false"]', "seen");"#,
+        );
+    }
+
+    #[test]
+    fn a_later_call_sees_visits_of_an_earlier_call() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.seen = []'
+  - call: foo
+  - call: foo
+  - message: done
+  foo:
+  - eval: 'seen.push(String(lines[1].returned))'
+  - call: bar
+  bar:
+  - return: 7
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        runner.boa_ctx.eval_for_assert(
+            r#"assert_eq(JSON.stringify(seen), '["undefined","7"]', "seen");"#,
+        );
+    }
+
+    #[test]
     fn test_exit() {
         let engine = Engine::default();
 
@@ -1112,7 +1270,8 @@ nodes:
             assert_eq(lines[0].id, "line1", "Line ID should be line1");
             assert_eq(lines[0].visited, true, "Line visited should be true");
             assert_eq(lines[0].visited_count, 1, "Line visited count should be 1");
-            assert_eq(lines[0].visited_count_next, 2, "Line next visited count should be 2");
+            assert_eq(self.entered_count, 2, "Self entered count should be visited count + 1");
+            assert_eq(lines[0].entered_count, undefined, "Only self should have entered count");
             assert_eq(lines[0].selected, undefined, "Line selected should be undefined");
             assert_eq(lines.line1.id, lines[0].id, "Line access by ID should work");
             assert_eq(self.id, lines[0].id, "Self line access should work");
@@ -1122,6 +1281,7 @@ nodes:
             assert_eq(lines[1].id, "line2", "Line ID should be line2");
             assert_eq(lines[1].visited, false, "Line visited should be false");
             assert_eq(lines[1].visited_count, 0, "Line visited count should be 0");
+            assert_eq(next.entered_count, undefined, "Only self should have entered count");
         "#;
         runner.boa_ctx.eval_for_assert(source);
 

@@ -3,6 +3,7 @@ use super::line_state::call::Returned;
 use super::line_state::choice::Selected;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
+use super::state_machine::call_stack::FrameId;
 use super::state_machine::cursor::Cursor;
 use dialogue::{GotoTarget, LineId, LineType, NodeKey};
 
@@ -30,6 +31,7 @@ impl VisitingStates {
     pub(crate) fn visit_line(
         &mut self,
         cursor: &Cursor,
+        frame: FrameId,
         initial_fast_forward: bool,
         evaluated_line: EvaluatedLine,
         now: Timestamp,
@@ -48,7 +50,7 @@ impl VisitingStates {
 
         match visiting_counting {
             VisitingCounting::Message(states) => {
-                states.push(MessageState::new(
+                states.push(frame, MessageState::new(
                     initial_fast_forward,
                     evaluated_line.into_message_or_panic(),
                     now,
@@ -56,7 +58,7 @@ impl VisitingStates {
             }
             VisitingCounting::Confirm(states) => {
                 let (texts, response_texts) = evaluated_line.into_confirm_or_panic();
-                states.push(ConfirmState::new(
+                states.push(frame, ConfirmState::new(
                     initial_fast_forward,
                     texts,
                     response_texts,
@@ -74,20 +76,20 @@ impl VisitingStates {
                     ),
                     None => ChoiceState::new(choice_texts, now),
                 };
-                states.push(state);
+                states.push(frame, state);
             }
             VisitingCounting::Eval(states) => {
-                states.push(EvalState::new(evaluated_line.into_eval_or_panic(), now));
+                states.push(frame, EvalState::new(evaluated_line.into_eval_or_panic(), now));
             }
             VisitingCounting::Goto(states) => {
                 let (target, line_index) = evaluated_line.into_goto_or_panic();
-                states.push(GotoState::new(target, line_index, now));
+                states.push(frame, GotoState::new(target, line_index, now));
             }
             VisitingCounting::Call(states) => {
-                states.push(CallState::new(evaluated_line.into_call_or_panic(), now));
+                states.push(frame, CallState::new(evaluated_line.into_call_or_panic(), now));
             }
             VisitingCounting::Return(states) => {
-                states.push(ReturnState::new(evaluated_line.into_return_or_panic(), now))
+                states.push(frame, ReturnState::new(evaluated_line.into_return_or_panic(), now))
             }
             VisitingCounting::Exit => {
                 tracing::warn!("Visiting an Exit line does not require visiting state");
@@ -99,14 +101,25 @@ impl VisitingStates {
         self.get(node_key).map(Deref::deref)
     }
 
-    /// The last visit to the line at `cursor`, if it is a `T` line that has been visited.
-    pub(crate) fn visiting_state<T: LineState>(&self, cursor: &Cursor) -> Option<&T> {
-        self.line_states::<T>(cursor).and_then(|s| s.last())
+    /// The latest visit to the line at `cursor` that `frame` can see (see
+    /// [`LineStates::latest`]), if it is a `T` line.
+    pub(crate) fn visiting_state<T: LineState>(
+        &self,
+        cursor: &Cursor,
+        frame: FrameId,
+    ) -> Option<&T> {
+        self.line_states::<T>(cursor).and_then(|s| s.latest(frame))
     }
 
-    /// The last visit to the line at `cursor`, if it is a `T` line that has been visited.
-    pub(crate) fn visiting_state_mut<T: LineState>(&mut self, cursor: &Cursor) -> Option<&mut T> {
-        self.line_states_mut::<T>(cursor).and_then(|s| s.last_mut())
+    /// The latest visit to the line at `cursor` that `frame` can see (see
+    /// [`LineStates::latest`]), if it is a `T` line.
+    pub(crate) fn visiting_state_mut<T: LineState>(
+        &mut self,
+        cursor: &Cursor,
+        frame: FrameId,
+    ) -> Option<&mut T> {
+        self.line_states_mut::<T>(cursor)
+            .and_then(|s| s.latest_mut(frame))
     }
 
     /// Every visit to the line at `cursor`, if it is a `T` line.
@@ -222,6 +235,21 @@ impl VisitingCounting {
             VisitingCounting::Exit => 0,
         }
     }
+
+    /// How many times `frame` itself visited the line; visits by its nested calls (a node
+    /// calling itself) and by other calls of the node are not counted.
+    pub(crate) fn visited_count_in(&self, frame: FrameId) -> usize {
+        match self {
+            VisitingCounting::Message(s) => s.count_in(frame),
+            VisitingCounting::Confirm(s) => s.count_in(frame),
+            VisitingCounting::Choice(s) => s.count_in(frame),
+            VisitingCounting::Eval(s) => s.count_in(frame),
+            VisitingCounting::Goto(s) => s.count_in(frame),
+            VisitingCounting::Call(s) => s.count_in(frame),
+            VisitingCounting::Return(s) => s.count_in(frame),
+            VisitingCounting::Exit => 0,
+        }
+    }
 }
 
 impl From<&LineType> for VisitingCounting {
@@ -239,26 +267,61 @@ impl From<&LineType> for VisitingCounting {
     }
 }
 
+/// Every visit to one line, in the order they were made, each with the frame that made it.
 #[derive(Debug)]
-pub(crate) struct LineStates<T: LineState>(Vec<T>);
+pub(crate) struct LineStates<T: LineState> {
+    states: Vec<T>,
+    /// The frame of each visit in `states`, at the same index.
+    frames: Vec<FrameId>,
+}
 
 impl<T: LineState> Default for LineStates<T> {
     fn default() -> Self {
-        LineStates(Vec::new())
+        LineStates {
+            states: Vec::new(),
+            frames: Vec::new(),
+        }
     }
 }
 
+/// Read-only: a visit is added with [`LineStates::push`], which records its frame.
 impl<T: LineState> Deref for LineStates<T> {
-    type Target = Vec<T>;
+    type Target = [T];
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.states
     }
 }
 
-impl<T: LineState> DerefMut for LineStates<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+impl<T: LineState> LineStates<T> {
+    pub(crate) fn push(&mut self, frame: FrameId, state: T) {
+        self.states.push(state);
+        self.frames.push(frame);
+    }
+
+    /// The latest visit that `frame` can see: one it made itself or one made before it was
+    /// called. Visits by its nested calls (a node calling itself) are skipped; they belong to
+    /// those calls, which have larger ids.
+    pub(crate) fn latest(&self, frame: FrameId) -> Option<&T> {
+        self.latest_index(frame).map(|index| &self.states[index])
+    }
+
+    /// The latest visit that `frame` can see; see [`latest`](Self::latest).
+    pub(crate) fn latest_mut(&mut self, frame: FrameId) -> Option<&mut T> {
+        self.latest_index(frame)
+            .map(move |index| &mut self.states[index])
+    }
+
+    /// How many of the visits `frame` itself made.
+    pub(crate) fn count_in(&self, frame: FrameId) -> usize {
+        self.frames
+            .iter()
+            .filter(|&&visit_frame| visit_frame == frame)
+            .count()
+    }
+
+    fn latest_index(&self, frame: FrameId) -> Option<usize> {
+        self.frames.iter().rposition(|&visit_frame| visit_frame <= frame)
     }
 }
 
@@ -270,32 +333,34 @@ type GotoStates = LineStates<GotoState>;
 type CallStates = LineStates<CallState>;
 type ReturnStates = LineStates<ReturnState>;
 
+// These read the latest visit that `frame` can see; see `LineStates::latest`.
+
 impl ConfirmStates {
-    pub(crate) fn confirmed(&self) -> Option<bool> {
-        self.last().and_then(|s| s.confirmed)
+    pub(crate) fn confirmed(&self, frame: FrameId) -> Option<bool> {
+        self.latest(frame).and_then(|s| s.confirmed)
     }
 }
 
 impl ChoiceStates {
-    pub(crate) fn selected(&self) -> Option<&Selected> {
-        self.last().and_then(|s| s.selected.as_ref())
+    pub(crate) fn selected(&self, frame: FrameId) -> Option<&Selected> {
+        self.latest(frame).and_then(|s| s.selected.as_ref())
     }
 }
 
 impl GotoStates {
-    /// The target the last visit jumped to.
-    pub(crate) fn target(&self) -> Option<&GotoTarget> {
-        self.last().map(|s| &s.target)
+    /// The target the visit jumped to.
+    pub(crate) fn target(&self, frame: FrameId) -> Option<&GotoTarget> {
+        self.latest(frame).map(|s| &s.target)
     }
 }
 
 impl CallStates {
-    /// The node the last visit called.
-    pub(crate) fn target(&self) -> Option<&NodeKey> {
-        self.last().map(|s| s.target())
+    /// The node the visit called.
+    pub(crate) fn target(&self, frame: FrameId) -> Option<&NodeKey> {
+        self.latest(frame).map(|s| s.target())
     }
 
-    pub(crate) fn returned(&self) -> Option<&Returned> {
-        self.last().and_then(|s| s.returned())
+    pub(crate) fn returned(&self, frame: FrameId) -> Option<&Returned> {
+        self.latest(frame).and_then(|s| s.returned())
     }
 }
