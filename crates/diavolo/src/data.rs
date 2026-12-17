@@ -4,9 +4,11 @@ use super::dialogue_ctx::DialogueCtx;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::state_machine::StateMachine;
+use super::state_machine::call_stack::{CallParams, CallSite};
 use super::view::View;
 use super::visiting_states::{LineVisits, VisitingStates};
 
+use boa_engine::JsValue;
 use dialogue::{NodeKey, Nodes};
 
 #[derive(Debug, Default)]
@@ -29,43 +31,73 @@ impl Data {
         }
     }
 
-    /// Jumps to the line the last visited `goto` resolved to.
-    pub(crate) fn goto(&mut self) {
-        let line_index = self.visiting_state_or_panic::<GotoState>().line_index;
+    /// Jumps to `line_index` in the current node.
+    pub(crate) fn goto(&mut self, line_index: usize) {
         self.state_machine.goto(line_index);
     }
 
-    /// Starts `main`, or the node the current `call` line's visit evaluated to.
-    pub(crate) fn call(&mut self, nodes: &Nodes) {
-        let node_key = if self.state_machine.call_stack.is_empty() {
-            NodeKey::main()
-        } else {
-            self.visiting_state_or_panic::<CallState>().target().clone()
-        };
-        let node = nodes
-            .get(&node_key)
-            .expect(format!("Node {:?} does not exist", node_key).as_str());
-        self.state_machine.call(node_key.clone());
-        self.visiting_states.ensure_node(node_key, node);
+    /// Starts `main`, before any node is running.
+    pub(crate) fn start_main(&mut self, nodes: &Nodes) -> Result<(), Box<dyn std::error::Error>> {
+        debug_assert!(
+            self.state_machine.call_stack.is_empty(),
+            "main is already running"
+        );
+        // Parsing refuses it, but nodes changed by hand may not have been checked again.
+        if !nodes.main().params().is_empty() {
+            return Err(dialogue::NodesError::MainHasParams.into());
+        }
+        self.enter(NodeKey::main(), None, CallParams::new(), nodes)
     }
 
-    pub(crate) fn ret(&mut self) {
-        let value = self
-            .visiting_state::<ReturnState>()
-            .map(|r| &r.value)
-            .cloned()
-            .unwrap_or_default();
+    /// Calls `target` with `params` from the current `call` line, whose visit has index
+    /// `visit_index`.
+    pub(crate) fn call(
+        &mut self,
+        target: NodeKey,
+        params: CallParams,
+        visit_index: usize,
+        nodes: &Nodes,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let call_site = CallSite {
+            cursor: self.state_machine.cursor().clone(),
+            visit_index,
+        };
+        self.enter(target, Some(call_site), params, nodes)
+    }
+
+    fn enter(
+        &mut self,
+        node_key: NodeKey,
+        call_site: Option<CallSite>,
+        params: CallParams,
+        nodes: &Nodes,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let node = nodes
+            .get(&node_key)
+            .ok_or_else(|| format!("node '{node_key}' does not exist"))?;
         self.state_machine
+            .call(node_key.clone(), call_site, params)?;
+        self.visiting_states.ensure_node(node_key, node);
+        Ok(())
+    }
+
+    /// Ends the current call, giving `value` to the `call` visit that made it.
+    pub(crate) fn ret(&mut self, value: JsValue) {
+        let frame = self
+            .state_machine
             .call_stack
             .pop()
             .expect("A node should be running to return from");
-        // The caller's own visit, not the call line's last one: a node calling itself visits
-        // it again before this call returns, but those visits have larger frame ids.
-        if !self.state_machine.call_stack.is_empty() {
-            let now = self.clock.now();
-            self.visiting_state_mut_or_panic::<CallState>()
-                .ret(value, now);
-        }
+        // `main` started by the runner has no caller to return to.
+        let Some(call_site) = frame.call_site else {
+            return;
+        };
+        let now = self.clock.now();
+        self.visiting_states
+            .line_states_mut::<CallState>(&call_site.cursor)
+            .and_then(|states| states.get_mut(call_site.visit_index))
+            .expect("The call site should be a visit of a call line")
+            .ret(value, now);
     }
 
     pub(crate) fn exit(&mut self, code: u8) {
@@ -73,7 +105,8 @@ impl Data {
         self.state_machine.call_stack.clear();
     }
 
-    pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) {
+    /// Records the current line's visit, returning its index among the line's visits.
+    pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) -> Option<usize> {
         self.visiting_states.visit_line(
             self.state_machine.cursor(),
             self.state_machine.current_frame_id(),

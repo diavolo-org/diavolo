@@ -1,4 +1,5 @@
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+use crate::state_machine::call_stack::CallParams;
 use boa_engine::JsValue;
 use dialogue::{GotoTarget, NodeKey};
 
@@ -9,7 +10,8 @@ pub(crate) enum EvaluatedLine {
     Eval(JsValue),
     /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
-    Call(NodeKey),
+    /// The node to call, and the value each of its params gets.
+    Call(NodeKey, CallParams),
     Return(JsValue),
 }
 
@@ -51,7 +53,7 @@ impl EvaluatedLine {
 
     pub(crate) fn into_call_or_panic(self) -> NodeKey {
         match self {
-            EvaluatedLine::Call(target) => target,
+            EvaluatedLine::Call(target, _) => target,
             _ => panic!("Called into_call on non-Call EvaluatedLine"),
         }
     }

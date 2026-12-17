@@ -71,7 +71,12 @@ impl Serialize for Line {
             }
             LineType::Eval(eval) => map.serialize_entry(key, eval)?,
             LineType::Goto(goto) => map.serialize_entry(key, goto)?,
-            LineType::Call(call) => map.serialize_entry(key, call)?,
+            LineType::Call(call) => {
+                map.serialize_entry(key, &call.target)?;
+                if !call.args.is_empty() {
+                    map.serialize_entry("args", &call.args)?;
+                }
+            }
             LineType::Return(r#return) => map.serialize_entry(key, r#return)?,
             LineType::Exit(exit) => map.serialize_entry(key, exit)?,
         }
@@ -126,6 +131,9 @@ impl<'de> de::Visitor<'de> for LineVisitor {
                     next_string_value(map, "if")
                 })?,
                 "owner" => read_once(&mut map, &mut raw.owner, "owner", |map| map.next_value())?,
+                // Only a `call` takes `args`, whatever kind of line it turns out to be: that is
+                // checked once the kind is known.
+                "args" => read_once(&mut map, &mut raw.args, "args", |map| map.next_value())?,
                 "options" => {
                     if raw.options_written {
                         return Err(de::Error::custom("duplicate 'options' key found"));
@@ -214,7 +222,10 @@ where
             LineType::Eval(Eval { script })
         }
         LineKind::Goto => LineType::Goto(map.next_value()?),
-        LineKind::Call => LineType::Call(map.next_value()?),
+        LineKind::Call => LineType::Call(Call {
+            target: map.next_value()?,
+            args: CallArgs::default(),
+        }),
         LineKind::Return => LineType::Return(map.next_value()?),
         LineKind::Exit => LineType::Exit(map.next_value()?),
     })
@@ -229,6 +240,8 @@ struct RawLine {
     /// after it.
     r#type: Option<LineType>,
     owner: Option<Owner>,
+    /// `args`, which only a `call` takes.
+    args: Option<CallArgs>,
     /// Whether `options` was written, wherever its value went.
     options_written: bool,
     /// `options` written before the kind's key, to be read once the kind is known.
@@ -244,6 +257,7 @@ impl RawLine {
             r#if,
             r#type,
             owner,
+            args,
             options_written: _,
             buffered_options,
         } = self;
@@ -258,6 +272,12 @@ impl RawLine {
                 "'owner' can only be used with {kinds}, not with '{kind}'"
             )));
         }
+        if args.is_some() && kind != LineKind::Call {
+            let call = LineKind::Call;
+            return Err(E::custom(format!(
+                "'args' can only be used with '{call}', not with '{kind}'"
+            )));
+        }
         if let Some(buffered) = buffered_options {
             check_options_allowed(kind)?;
             read_buffered_options(buffered, &mut r#type)?;
@@ -265,6 +285,7 @@ impl RawLine {
         match &mut r#type {
             LineType::Message(message) => message.owner = owner,
             LineType::Confirm(confirm) => confirm.message.owner = owner,
+            LineType::Call(call) => call.args = args.unwrap_or_default(),
             _ => {}
         }
         Ok(Line { id, r#if, r#type })

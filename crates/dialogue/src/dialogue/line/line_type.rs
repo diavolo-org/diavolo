@@ -7,7 +7,7 @@ mod goto;
 mod message;
 mod r#return;
 
-pub use call::{Call, CallTarget};
+pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{
     Choice, ChoiceKey, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ParseChoiceKeyError,
     Timeout,

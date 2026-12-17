@@ -27,6 +27,10 @@ pub enum ValidationErrorKind {
     GotoTargetNotFound { target: String, node: NodeKey },
     #[error("call target '{target}' is not a node")]
     CallTargetNotFound { target: String },
+    #[error("call of '{node}' gives arg '{arg}', which is not one of its params")]
+    UnknownCallArg { arg: String, node: NodeKey },
+    #[error("call of '{node}' gives no arg for its param '{param}'")]
+    MissingCallArg { param: String, node: NodeKey },
 }
 
 /// Where in the source text a line starts: 1-based line and column.
@@ -183,7 +187,8 @@ impl<'a> IntoIterator for &'a ValidationErrors {
 impl Dialogue {
     /// Checks what the format alone cannot, in one pass over the lines: owners within
     /// `actor.count`, choice defaults that are choice keys, line ids unique within their node
-    /// (`goto` and `lines.<id>` resolve per node), and fixed `goto` and `call` targets that exist.
+    /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
+    /// and fixed `call`s that give the called node's params their args.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
         let actor_count = self.actor.count();
         let mut errors = Vec::new();
@@ -244,14 +249,35 @@ impl Dialogue {
                             });
                         }
                     }
-                    // A `call` with a fixed target (not a template) must name a node.
+                    // A `call` with a fixed target (not a template) must name a node, and give an
+                    // arg for each of its params and for nothing else. A template target is
+                    // checked by the runner, once it is evaluated.
                     LineType::Call(Call {
                         target: CallTarget::Node(target),
-                    }) if !self.nodes.contains_key(target) => {
-                        report(ValidationErrorKind::CallTargetNotFound {
+                        args,
+                    }) => match self.nodes.get(target) {
+                        None => report(ValidationErrorKind::CallTargetNotFound {
                             target: target.to_string(),
-                        });
-                    }
+                        }),
+                        Some(called) => {
+                            for arg in args.keys() {
+                                if !called.params().contains_key(arg) {
+                                    report(ValidationErrorKind::UnknownCallArg {
+                                        arg: arg.to_string(),
+                                        node: target.clone(),
+                                    });
+                                }
+                            }
+                            for param in called.params().keys() {
+                                if args.get(param).is_none() {
+                                    report(ValidationErrorKind::MissingCallArg {
+                                        param: param.to_string(),
+                                        node: target.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    },
                     _ => {}
                 }
             }

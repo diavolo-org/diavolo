@@ -28,25 +28,59 @@
         }
       }
     },
-    "args": {
-      "description": "Arguments passed in by the host. Every declared arg is required.",
+    "params": {
+      "description": "Params the host gives values for (its args). Every declared param is required.",
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/argName" },
+      "propertyNames": { "$ref": "#/$defs/paramName" },
       "additionalProperties": {
         "type": "string",
         "pattern": "^(mut )?(string|integer|number|boolean)$"
       }
     },
     "nodes": {
-      "description": "Map of node name to its lines. Execution starts at `main`.",
+      "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
       "type": "object",
       "required": ["main"],
       "propertyNames": { "$ref": "#/$defs/nodeKey" },
-      "additionalProperties": { "$ref": "#/$defs/lines" }
+      "properties": {
+        "main": {
+          "$ref": "#/$defs/node",
+          "not": {
+            "type": "object",
+            "required": ["params"],
+            "properties": { "params": { "minProperties": 1 } }
+          }
+        }
+      },
+      "additionalProperties": { "$ref": "#/$defs/node" }
     }
   },
   "$defs": {
     "u8": { "type": "integer", "minimum": 0, "maximum": 255 },
+
+    "node": {
+      "description": "A node: its lines, or, when it takes params, a map of `params` and `lines`.",
+      "oneOf": [
+        { "$ref": "#/$defs/lines" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lines"],
+          "properties": {
+            "params": {
+              "description": "Params a `call` of the node gives values for (its `args`), read as `params.<name>`. Never `mut`.",
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/paramName" },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^(string|integer|number|boolean)$"
+              }
+            },
+            "lines": { "$ref": "#/$defs/lines" }
+          }
+        }
+      ]
+    },
 
     "lines": {
       "type": "array",
@@ -73,13 +107,13 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
-    "argName": {
-      "description": "Name of an arg, a global variable in expressions. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next) or a built-in global (Date, Math, undefined, ...).",
+    "paramName": {
+      "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params) or a built-in global (Date, Math, undefined, ...).",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
       "not": {
         "enum": [
-          "lines", "self", "prev", "next", "actors",
+          "lines", "self", "prev", "next", "actors", "params",
           "await", "break", "case", "catch", "class", "const", "continue", "debugger",
           "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
           "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
@@ -207,6 +241,17 @@
             { "$ref": "#/$defs/nodeKey" },
             { "pattern": "\\$\\{|[\\\\`]" }
           ]
+        },
+        "args": {
+          "description": "A value for each param of the called node, each evaluated as one JavaScript expression as `return` is. null gives undefined.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/paramName" },
+          "additionalProperties": {
+            "anyOf": [
+              { "$ref": "#/$defs/jsCode" },
+              { "type": ["number", "boolean", "null"] }
+            ]
+          }
         }
       }
     },

@@ -505,7 +505,7 @@ nodes:
 "#;
 
     const HP: &str = r#"
-args:
+params:
   hp: mut integer
 nodes:
   main:

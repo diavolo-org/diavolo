@@ -164,17 +164,40 @@ impl BoaCtx {
         let self_getter = Self::line_getter(data.clone(), self_lines_getter, 0);
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
-        let actors_getter = Self::actors_getter(data, language, self.text_language.clone());
+        let actors_getter = Self::actors_getter(data.clone(), language, self.text_language.clone());
+        let params_getter = Self::params_getter(data);
 
-        // The names come from `dialogue`, which keeps args from taking them.
-        let [lines, self_, prev, next, actors] = dialogue::RUNTIME_GLOBALS;
+        // The names come from `dialogue`, which keeps params from taking them.
+        let [lines, self_, prev, next, actors, params] = dialogue::RUNTIME_GLOBALS;
         Self::define_property(&mut self.context, lines, lines_getter)?;
         Self::define_property(&mut self.context, self_, self_getter)?;
         Self::define_property(&mut self.context, prev, prev_getter)?;
         Self::define_property(&mut self.context, next, next_getter)?;
         Self::define_property(&mut self.context, actors, actors_getter)?;
+        Self::define_property(&mut self.context, params, params_getter)?;
 
         Ok(())
+    }
+
+    /// `params`: the value each param of the running node got from its `call`, as a frozen
+    /// object with no prototype, so `params.<name>` reads only a param. `main` has none.
+    fn params_getter(data: Rc<RefCell<Data>>) -> NativeFunction {
+        unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let data = data.borrow();
+                    let object = JsObject::with_null_proto();
+                    for (name, value) in data.state_machine.current_params() {
+                        object.set(js_string!(name.as_str()), value.to_js(), true, context)?;
+                    }
+                    object.set_integrity_level(IntegrityLevel::Frozen, context)?;
+                    Ok(object.into())
+                },
+            )
+        }
     }
 
     /// `actors`: the actors the host gave, by actor ID, each a frozen `{id, name, data}`.
@@ -501,7 +524,7 @@ mod tests {
         assert!(names.iter().any(|name| name == "Date"), "{names:?}");
         let accepted: Vec<&String> = names
             .iter()
-            .filter(|name| name.parse::<dialogue::ArgName>().is_ok())
+            .filter(|name| name.parse::<dialogue::ParamName>().is_ok())
             .collect();
         assert!(
             accepted.is_empty(),

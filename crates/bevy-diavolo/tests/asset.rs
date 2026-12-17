@@ -103,7 +103,7 @@ fn loaded_file_plays_and_later_commands_wait_for_it() {
 fn args_are_passed_with_the_asset() {
     let mut app = app();
     let source =
-        "args:\n  hp: integer\nnodes:\n  main:\n  - if: hp === 7\n    exit: 1\n  - exit: 2";
+        "params:\n  hp: integer\nnodes:\n  main:\n  - if: hp === 7\n    exit: 1\n  - exit: 2";
     let handle = app
         .world_mut()
         .resource_mut::<Assets<DialogueAsset>>()

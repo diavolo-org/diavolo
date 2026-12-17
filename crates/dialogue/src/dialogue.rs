@@ -1,5 +1,4 @@
 pub(crate) mod actor_info;
-pub(crate) mod args;
 mod de;
 pub(crate) mod dialogue_name;
 pub(crate) mod hidden_char;
@@ -11,17 +10,18 @@ pub(crate) mod name;
 pub(crate) mod node;
 pub(crate) mod node_key;
 pub(crate) mod nodes;
+pub(crate) mod params;
 pub(crate) mod texts;
 mod validate_impl;
 
 pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors};
 
 use actor_info::{ActorCount, ActorInfo};
-use args::Args;
 use de::strict;
 use dialogue_name::DialogueName;
 use line_location::LineLocation;
 use nodes::Nodes;
+use params::Params;
 
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -52,8 +52,8 @@ pub struct Dialogue {
     name: Option<DialogueName>,
     #[serde(default, skip_serializing_if = "ActorInfo::is_unspecified")]
     actor: ActorInfo,
-    #[serde(default, skip_serializing_if = "Args::is_empty")]
-    args: Args,
+    #[serde(default, skip_serializing_if = "Params::is_empty")]
+    params: Params,
     nodes: Nodes,
 }
 
@@ -78,8 +78,8 @@ pub struct DialogueParts {
     pub name: Option<DialogueName>,
     /// The `actor` section: how many actors speak.
     pub actor: ActorInfo,
-    /// The arguments the host passes in (`args`), in the order they are written.
-    pub args: Args,
+    /// The params the host gives values for (`params`), in the order they are written.
+    pub params: Params,
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
     pub nodes: Nodes,
 }
@@ -108,14 +108,14 @@ impl Dialogue {
             schema,
             name,
             actor,
-            args,
+            params,
             nodes,
         } = parts;
         Dialogue {
             schema,
             name,
             actor,
-            args,
+            params,
             nodes,
         }
         .checked(|_| None)
@@ -128,14 +128,14 @@ impl Dialogue {
             schema,
             name,
             actor,
-            args,
+            params,
             nodes,
         } = self;
         DialogueParts {
             schema,
             name,
             actor,
-            args,
+            params,
             nodes,
         }
     }
@@ -171,9 +171,9 @@ impl Dialogue {
         &self.actor
     }
 
-    /// The arguments the host passes in (`args`), in the order they are written.
-    pub fn args(&self) -> &Args {
-        &self.args
+    /// The params the host gives values for (`params`), in the order they are written.
+    pub fn params(&self) -> &Params {
+        &self.params
     }
 
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
@@ -566,6 +566,78 @@ nodes:
     }
 
     #[test]
+    fn call_args_must_match_the_called_nodes_params() {
+        let raw_dialogue = r#"
+nodes:
+  main:
+  - call: greet
+    args:
+      name: '"Alice"'
+      loud: true
+  - call: '${"greet"}'
+  - call: greet
+    args:
+      name: x
+      times: 2
+  greet:
+    params:
+      name: string
+      times: integer
+    lines:
+    - message: '${params.name}'
+"#;
+        let errors: Vec<String> = match raw_dialogue.parse::<Dialogue>() {
+            Err(ParseDialogueError::Validation(errors)) => {
+                errors.iter().map(|e| e.to_string()).collect()
+            }
+            other => panic!("{other:?}"),
+        };
+        // The template target is left to the runner; the last call is right.
+        assert_eq!(
+            errors,
+            [
+                "call of 'greet' gives arg 'loud', which is not one of its params at main[0] \
+                 (line 4, column 5)",
+                "call of 'greet' gives no arg for its param 'times' at main[0] (line 4, column 5)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dialogue_with_node_params_round_trips() {
+        let raw_dialogue = "nodes:
+  main:
+  - call: greet
+    args:
+      name: player
+  greet:
+    params:
+      name: string
+    lines:
+    - message: hi
+";
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
+    }
+
+    #[test]
+    fn only_a_call_takes_args() {
+        for line in [
+            "eval: x\n    args:\n      a: 1",
+            "args:\n      a: 1\n    goto: 0",
+        ] {
+            let raw_dialogue = format!("nodes:\n  main:\n  - {line}\n");
+            let error = raw_dialogue.parse::<Dialogue>().unwrap_err().to_string();
+            assert!(
+                error.contains("'args' can only be used with 'call'"),
+                "{line}: {error}"
+            );
+        }
+        let args_first = "nodes:\n  main:\n  - args:\n      n: 1\n    call: foo\n  foo:\n    params:\n      n: integer\n    lines: []\n";
+        assert!(args_first.parse::<Dialogue>().is_ok());
+    }
+
+    #[test]
     fn parse_goto_target_not_found() {
         let raw_dialogue =
             "nodes:\n  main:\n  - eval: x\n  other:\n  - eval: x\n  - goto: nowhere\n";
@@ -697,7 +769,7 @@ nodes:
     #[test]
     fn args_preserve_order() {
         let raw_dialogue = r#"
-args:
+params:
   zeta: string
   alpha: mut integer
   mid: boolean
@@ -707,7 +779,7 @@ nodes:
         .trim_start();
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
-        let names: Vec<&str> = dialogue.args().keys().map(|name| name.as_str()).collect();
+        let names: Vec<&str> = dialogue.params().keys().map(|name| name.as_str()).collect();
         assert_eq!(names, ["zeta", "alpha", "mid"]);
     }
 
@@ -717,7 +789,7 @@ nodes:
 name: test dialogue script
 actor:
   count: 2
-args:
+params:
   key1: string
   key2: number
   key3: mut boolean
@@ -760,8 +832,8 @@ nodes:
         );
         assert_eq!(dialogue.actor_count(), ActorCount::new(2));
         assert!(!dialogue.has_system_messages());
-        let args: Vec<&str> = dialogue.args().keys().map(|name| name.as_str()).collect();
-        assert_eq!(args, ["key1", "key2", "key3"]);
+        let params: Vec<&str> = dialogue.params().keys().map(|name| name.as_str()).collect();
+        assert_eq!(params, ["key1", "key2", "key3"]);
         let nodes: Vec<&str> = dialogue.nodes().keys().map(|key| key.as_str()).collect();
         assert_eq!(nodes, ["main", "foo_node", "bar_node"]);
         assert_eq!(dialogue.nodes().main().len(), 3);

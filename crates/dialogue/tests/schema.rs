@@ -3,7 +3,7 @@
 //! Every case is checked against both. When the format changes, a case here fails until
 //! the schema is updated too.
 
-use diavolo_dialogue::{ArgType, Dialogue, LineKind};
+use diavolo_dialogue::{Dialogue, LineKind, ParamType};
 use jsonschema::Validator;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -103,15 +103,23 @@ fn valid_cases_are_accepted() {
         ("empty main", "nodes:\n  main: []\n".into()),
         (
             "top level",
-            "name: n\nactor:\n  count: 0\nargs:\n  a: string\n  b: mut integer\n  c: number\n  d: mut boolean\nnodes:\n  main: []\n  other: []\n".into(),
+            "name: n\nactor:\n  count: 0\nparams:\n  a: string\n  b: mut integer\n  c: number\n  d: mut boolean\nnodes:\n  main: []\n  other: []\n".into(),
         ),
         (
             "$schema",
             "$schema: https://example.com/dialogue.schema.json\nnodes:\n  main: []\n".into(),
         ),
         (
-            "arg names",
-            "args:\n  gold: integer\n  X2: string\n  _y: number\n  async: boolean\nnodes:\n  main: []\n".into(),
+            "node with params, called with args",
+            "nodes:\n  main:\n  - call: greet\n    args:\n      name: player\n      times: 2\n      loud: null\n  greet:\n    params:\n      name: string\n      times: integer\n      loud: boolean\n    lines:\n    - message: hi\n".into(),
+        ),
+        (
+            "node as a map without params",
+            "nodes:\n  main:\n    lines: []\n  other:\n    params: {}\n    lines: []\n".into(),
+        ),
+        (
+            "param names",
+            "params:\n  gold: integer\n  X2: string\n  _y: number\n  async: boolean\nnodes:\n  main: []\n".into(),
         ),
         (
             "actor count 255",
@@ -244,12 +252,40 @@ fn invalid_cases_are_rejected() {
             in_main("- choice:\n    '01': a"),
         ),
         (
+            "mut node param",
+            "nodes:\n  main: []\n  foo:\n    params:\n      n: mut integer\n    lines: []\n".into(),
+        ),
+        (
+            "main with params",
+            "nodes:\n  main:\n    params:\n      n: integer\n    lines: []\n".into(),
+        ),
+        (
+            "node map without lines",
+            "nodes:\n  main: []\n  foo:\n    params:\n      n: integer\n".into(),
+        ),
+        (
+            "unknown node key",
+            "nodes:\n  main: []\n  foo:\n    lines: []\n    other: 1\n".into(),
+        ),
+        (
+            "node param named params",
+            "nodes:\n  main: []\n  foo:\n    params:\n      params: integer\n    lines: []\n"
+                .into(),
+        ),
+        ("args on eval", in_main("- eval: x\n  args:\n    a: 1")),
+        ("args as a list", in_main("- call: main\n  args: [1]")),
+        ("empty arg", in_main("- call: main\n  args:\n    a: ''")),
+        (
+            "dialogue param named params",
+            "params:\n  params: integer\nnodes:\n  main: []\n".into(),
+        ),
+        (
             "arg name in Japanese",
-            "args:\n  所持金: integer\nnodes:\n  main: []\n".into(),
+            "params:\n  所持金: integer\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name with $",
-            "args:\n  $x: string\nnodes:\n  main: []\n".into(),
+            "params:\n  $x: string\nnodes:\n  main: []\n".into(),
         ),
         (
             "unknown top-level key",
@@ -329,39 +365,39 @@ fn invalid_cases_are_rejected() {
         ),
         (
             "unknown arg type",
-            "args:\n  a: text\nnodes:\n  main: []\n".into(),
+            "params:\n  a: text\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg mut only",
-            "args:\n  a: mut\nnodes:\n  main: []\n".into(),
+            "params:\n  a: mut\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg not string",
-            "args:\n  a: 1\nnodes:\n  main: []\n".into(),
+            "params:\n  a: 1\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name empty",
-            "args:\n  '': string\nnodes:\n  main: []\n".into(),
+            "params:\n  '': string\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name not identifier",
-            "args:\n  my-gold: integer\nnodes:\n  main: []\n".into(),
+            "params:\n  my-gold: integer\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name starts with digit",
-            "args:\n  1st: integer\nnodes:\n  main: []\n".into(),
+            "params:\n  1st: integer\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name reserved word",
-            "args:\n  class: string\nnodes:\n  main: []\n".into(),
+            "params:\n  class: string\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name runtime global",
-            "args:\n  lines: integer\nnodes:\n  main: []\n".into(),
+            "params:\n  lines: integer\nnodes:\n  main: []\n".into(),
         ),
         (
             "arg name builtin global",
-            "args:\n  Date: string\nnodes:\n  main: []\n".into(),
+            "params:\n  Date: string\nnodes:\n  main: []\n".into(),
         ),
         ("node not list", "nodes:\n  main: {}\n".into()),
         // line structure
@@ -637,9 +673,9 @@ fn invalid_cases_are_rejected() {
 #[test]
 fn arg_names_taken_match_the_parser() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    let mut in_schema: Vec<&str> = schema["$defs"]["argName"]["not"]["enum"]
+    let mut in_schema: Vec<&str> = schema["$defs"]["paramName"]["not"]["enum"]
         .as_array()
-        .expect("argName has a `not.enum` list")
+        .expect("paramName has a `not.enum` list")
         .iter()
         .map(|name| name.as_str().unwrap())
         .collect();
@@ -654,14 +690,18 @@ fn arg_names_taken_match_the_parser() {
     assert_eq!(in_schema, in_parser);
 }
 
-/// The schema's arg types are the parser's.
+/// The schema's param types are the parser's.
 #[test]
-fn arg_types_match_the_parser() {
+fn param_types_match_the_parser() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    let keywords: Vec<&str> = ArgType::ALL.iter().map(|t| t.keyword()).collect();
+    let keywords: Vec<&str> = ParamType::ALL.iter().map(|t| t.keyword()).collect();
     assert_eq!(
-        schema["properties"]["args"]["additionalProperties"]["pattern"],
+        schema["properties"]["params"]["additionalProperties"]["pattern"],
         format!("^(mut )?({})$", keywords.join("|"))
+    );
+    assert_eq!(
+        schema["$defs"]["node"]["oneOf"][1]["properties"]["params"]["additionalProperties"]["pattern"],
+        format!("^({})$", keywords.join("|"))
     );
 }
 
@@ -707,6 +747,9 @@ fn line_kinds_match_the_parser() {
         }
         if kind.allows_options() {
             expected.push("options");
+        }
+        if kind == LineKind::Call {
+            expected.push("args");
         }
         keys.sort_unstable();
         expected.sort_unstable();
@@ -762,6 +805,14 @@ fn semantic_rules_are_parser_only() {
         ("goto quoted index out of range", in_main("- goto: '1'")),
         ("goto unknown id", in_main("- goto: nowhere")),
         ("call unknown node", in_main("- call: nowhere")),
+        (
+            "call with an unknown arg",
+            "nodes:\n  main:\n  - call: foo\n    args:\n      n: 1\n  foo: []\n".into(),
+        ),
+        (
+            "call missing an arg",
+            "nodes:\n  main:\n  - call: foo\n  foo:\n    params:\n      n: integer\n    lines: []\n".into(),
+        ),
         // JSON Schema's `integer` takes 1.0, as JSON does not tell it from 1.
         ("exit with a decimal point", in_main("- exit: 1.0")),
         (
@@ -778,7 +829,7 @@ fn semantic_rules_are_parser_only() {
         // Duplicates: a JSON object, which the schema checks, keeps one of them.
         (
             "duplicate arg",
-            "args:\n  a: string\n  a: integer\nnodes:\n  main: []\n".into(),
+            "params:\n  a: string\n  a: integer\nnodes:\n  main: []\n".into(),
         ),
         (
             "duplicate node",

@@ -45,7 +45,7 @@ impl DialogueCtx {
 
     /// Checks the args given by the host against the dialogue's declaration and builds their
     /// initial state.
-    pub(crate) fn args_state(&self, declared: &dialogue::Args) -> Result<ArgsState, ArgsError> {
+    pub(crate) fn args_state(&self, declared: &dialogue::Params) -> Result<ArgsState, ArgsError> {
         ArgsState::from_host(declared, &self.args)
     }
 }

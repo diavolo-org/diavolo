@@ -527,7 +527,7 @@ nodes:
 "#;
 
     const HP: &str = r#"
-args:
+params:
   hp: mut integer
 nodes:
   main:
@@ -537,7 +537,7 @@ nodes:
 "#;
 
     const HP_CHECK: &str = r#"
-args:
+params:
   hp: mut integer
   name: string
 nodes:
@@ -810,7 +810,7 @@ nodes:
     }
 
     const TIMED_CHOICE_THEN_EVAL: &str = r#"
-args:
+params:
   count: mut integer
 nodes:
   main:
@@ -1007,7 +1007,7 @@ nodes:
     fn changes_of_several_args_are_sent_as_one_event() {
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(
-            "args:\n  hp: mut integer\n  mp: mut integer\nnodes:\n  main:\n  - eval: mp = 1; hp = 2\n  - confirm: OK?\n",
+            "params:\n  hp: mut integer\n  mp: mut integer\nnodes:\n  main:\n  - eval: mp = 1; hp = 2\n  - confirm: OK?\n",
         )
         .args(r#"{"hp": 10, "mp": 20}"#);
         let id = player.play(data).unwrap();
@@ -1036,7 +1036,7 @@ nodes:
     fn one_session_spans_every_played_dialogue() {
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(
-            "args:\n  hp: mut integer\nnodes:\n  main:\n  - eval: hp = 1\n  - confirm: OK?\n",
+            "params:\n  hp: mut integer\nnodes:\n  main:\n  - eval: hp = 1\n  - confirm: OK?\n",
         )
         .args(r#"{"hp": 10}"#);
         let first = player.play(data).unwrap();

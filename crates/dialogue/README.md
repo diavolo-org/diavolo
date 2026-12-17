@@ -32,7 +32,7 @@ nodes:
 name: Example dialogue
 actor:
   count: 2
-args:
+params:
   player_name: string
   score: mut integer
 nodes:
@@ -99,18 +99,18 @@ nodes:
 | `$schema` | no | URL or path of the JSON Schema the file follows. Editor hint only; kept on round-trip, otherwise ignored. |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
-| `args` | no | Arguments passed in by the host, in declaration order. See [Args](#args). |
-| `nodes` | yes | Map of node name to a list of lines. A node named `main` is required; execution starts there. See [Names](#names). |
+| `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
+| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
 
 ## Names
 
-Node names, line ids, choice keys and arg names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `購入` are not. Choice keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and arg names have further limits (see [Args](#args)).
+Node names, line ids, choice keys and param names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `購入` are not. Choice keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
 
 Unknown top-level keys are rejected.
 
-## Args
+## Params
 
-Each arg is declared as `<name>: [mut ]<type>`.
+Each param is declared as `<name>: [mut ]<type>`. The host gives each one a value, its arg, when the dialogue starts.
 
 | Type | JSON type |
 |---|---|
@@ -119,9 +119,30 @@ Each arg is declared as `<name>: [mut ]<type>`.
 | `number` | number |
 | `boolean` | boolean |
 
-Every declared arg is required. Args are exposed to expressions as global variables. Only `mut` args can be assigned (e.g. in `eval`); assigning to an immutable arg has no effect.
+Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
 
-Since an arg is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+
+### Node params
+
+A node other than `main` may take params too. It is then written as a map of `params` and `lines`; a node with no params is written as a list of its lines, as before.
+
+```yaml
+nodes:
+  main:
+  - call: greet
+    args:
+      name: player_name
+      times: 2
+  greet:
+    params:
+      name: string
+      times: integer
+    lines:
+    - message: 'Hello, ${params.name}!'
+```
+
+A node's params are declared as the dialogue's are, with the same types and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
 
 ## Lines
 
@@ -321,6 +342,15 @@ Calls a node by name. When the called node returns (by `return` or by reaching i
 
 The node called is available as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
 
+A node that takes [params](#node-params) is called with `args`: a value for each of its params, and for nothing else. Each value is evaluated as a JavaScript expression, as the value of `return` is, in the order written, before the node is called; its result must be of the param's type, as an arg from the host must.
+
+```yaml
+- call: greet
+  args:
+    name: '"Alice"'
+    times: score + 1
+```
+
 ### `return`
 
 Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
@@ -349,7 +379,7 @@ JavaScript is evaluated in these places:
 | Where | How |
 |---|---|
 | Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if`, `return`, `exit` (string) | The whole value is one JavaScript expression |
+| `if`, `return`, `exit` (string), `args` of `call` | The whole value is one JavaScript expression |
 | `eval` | The whole value is a JavaScript script: any statements |
 
 An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. A script may hold any statements; its value is that of the last one. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
@@ -358,7 +388,8 @@ These globals are available:
 
 | Global | Description |
 |---|---|
-| each arg | The arg's value. Writable if declared `mut`. |
+| each of the dialogue's params | Its value. Writable if declared `mut`. |
+| `params` | The current node's params, by name (`params.name`). Read-only. |
 | `lines` | Lines of the current node, by index (`lines[0]`) and by `id` (`lines.choice_a`). |
 | `self` | The current line. |
 | `prev` | The previous line in the current node. |
@@ -390,12 +421,14 @@ Properties that have no value yet (e.g. `selected` before a selection) are `unde
 
 Parsing fails when:
 
-- `nodes.main` is missing, or a node name is written twice.
-- A node name, line id, choice key or arg name does not follow the rule for [names](#names).
+- `nodes.main` is missing or takes params, or a node name is written twice.
+- A node name, line id, choice key or param name does not follow the rule for [names](#names).
+- A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
 - `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `confirm`.
 - A choice list or map is empty, or a choice map has the same key twice.
-- An arg type is unknown.
+- A param type is unknown.
+- `args` is used with a line other than `call`.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its choice keys.
@@ -404,10 +437,11 @@ Parsing fails when:
 - A `goto` value is neither an index, a line id nor a template.
 - A `goto` with a fixed index or id names no line of its node.
 - A `call` value that is not a template names no node, or is empty.
+- A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - JavaScript code (`if`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `return`, `exit`), or holds a bidirectional control as written.
 
-`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then.
+`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg is checked only when the line is run.
 
 ## JSON Schema
 
@@ -431,9 +465,9 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its choice keys.
 - Two lines in the same node have the same `id`.
-- A key is written twice in the same map (an arg, a node, a choice key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
+- A key is written twice in the same map (a param, an arg, a node, a choice key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
 - A `goto` with a fixed index or id names no line of its node.
-- A `call` value that is not a template names no node.
+- A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - An `exit` code is written with a decimal point (`1.0`).

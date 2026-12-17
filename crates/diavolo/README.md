@@ -14,7 +14,7 @@ use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dialogue: Dialogue = r#"
-args:
+params:
   name: string
 nodes:
   main:
@@ -82,7 +82,7 @@ A message types its text over time; `MessageView::visible_str` is the part shown
 
 ## Args
 
-Args declared by the dialogue are given as a JSON object when it starts. The dialogue can change `mut` args from JavaScript, and the host can change any arg:
+The values of the params a dialogue declares (`params`), its args, are given as a JSON object when it starts. The dialogue can change the args of `mut` params from JavaScript, and the host can change any arg:
 
 | Method | Description |
 |---|---|

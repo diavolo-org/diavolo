@@ -28,6 +28,8 @@ impl VisitingStates {
         }
     }
 
+    /// Records a visit to the line at `cursor` by `frame`, returning its index among the
+    /// line's visits (`None` for an `exit` line, which keeps none).
     pub(crate) fn visit_line(
         &mut self,
         cursor: &Cursor,
@@ -35,7 +37,7 @@ impl VisitingStates {
         initial_fast_forward: bool,
         evaluated_line: EvaluatedLine,
         now: Timestamp,
-    ) {
+    ) -> Option<usize> {
         let visiting_counting = self
             .get_mut(&cursor.node_key)
             .expect("Node must be initialized before visiting lines")
@@ -48,13 +50,13 @@ impl VisitingStates {
             .map(|(_, vc)| vc)
             .expect("Line must be initialized before visiting");
 
-        match visiting_counting {
+        let index = match visiting_counting {
             VisitingCounting::Message(states) => {
                 states.push(frame, MessageState::new(
                     initial_fast_forward,
                     evaluated_line.into_message_or_panic(),
                     now,
-                ));
+                ))
             }
             VisitingCounting::Confirm(states) => {
                 let (texts, response_texts) = evaluated_line.into_confirm_or_panic();
@@ -63,7 +65,7 @@ impl VisitingStates {
                     texts,
                     response_texts,
                     now,
-                ));
+                ))
             }
             VisitingCounting::Choice(states) => {
                 let (choice_texts, texts) = evaluated_line.into_choice_or_panic();
@@ -76,25 +78,30 @@ impl VisitingStates {
                     ),
                     None => ChoiceState::new(choice_texts, now),
                 };
-                states.push(frame, state);
+                states.push(frame, state)
             }
             VisitingCounting::Eval(states) => {
-                states.push(frame, EvalState::new(evaluated_line.into_eval_or_panic(), now));
+                states.push(frame, EvalState::new(evaluated_line.into_eval_or_panic(), now))
             }
             VisitingCounting::Goto(states) => {
-                let (target, line_index) = evaluated_line.into_goto_or_panic();
-                states.push(frame, GotoState::new(target, line_index, now));
+                let (target, _line_index) = evaluated_line.into_goto_or_panic();
+                states.push(frame, GotoState::new(target, now))
             }
-            VisitingCounting::Call(states) => {
-                states.push(frame, CallState::new(evaluated_line.into_call_or_panic(), now));
-            }
+            VisitingCounting::Call(states) => states.push(
+                frame,
+                CallState::new(evaluated_line.into_call_or_panic(), now),
+            ),
             VisitingCounting::Return(states) => {
-                states.push(frame, ReturnState::new(evaluated_line.into_return_or_panic(), now))
+                // The value goes to the caller's `CallState`; this only checks the line type.
+                let _value = evaluated_line.into_return_or_panic();
+                states.push(frame, ReturnState::new(now))
             }
             VisitingCounting::Exit => {
                 tracing::warn!("Visiting an Exit line does not require visiting state");
+                return None;
             }
         };
+        Some(index)
     }
 
     pub(crate) fn line_visits(&self, node_key: &NodeKey) -> Option<&LineVisits> {
@@ -294,9 +301,16 @@ impl<T: LineState> Deref for LineStates<T> {
 }
 
 impl<T: LineState> LineStates<T> {
-    pub(crate) fn push(&mut self, frame: FrameId, state: T) {
+    /// Adds a visit by `frame`, returning its index.
+    pub(crate) fn push(&mut self, frame: FrameId, state: T) -> usize {
         self.states.push(state);
         self.frames.push(frame);
+        self.states.len() - 1
+    }
+
+    /// The visit at `index`, as [`push`](Self::push) returned it.
+    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.states.get_mut(index)
     }
 
     /// The latest visit that `frame` can see: one it made itself or one made before it was

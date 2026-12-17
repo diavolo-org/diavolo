@@ -12,7 +12,10 @@ use std::ops::Deref;
 /// order written.
 ///
 /// Always holds a node named [`NodeKey::MAIN`], where a dialogue starts, and each name once:
-/// every way to make one checks it, and no change can break it. It dereferences to the map, so
+/// every way to make one checks it, and no change can break it. Making one also checks that
+/// `main` takes no params, but a `main` replaced afterwards (through [`Nodes::main_mut`],
+/// [`Nodes::get_mut`], [`Nodes::iter_mut`] or [`Nodes::insert`]) is not checked again; the
+/// runner refuses to start one that does. It dereferences to the map, so
 /// `get`, `contains_key`, `iter` and the like read it; [`Nodes::get_mut`],
 /// [`Nodes::iter_mut`] and [`Nodes::insert`] change it. To remove a node, take the map out with
 /// `IndexMap::from(nodes)` and make nodes of it again with `Nodes::try_from`.
@@ -27,10 +30,15 @@ pub enum NodesError {
     DuplicateNode(NodeKey),
     #[error("no '{main}' node, where a dialogue starts", main = NodeKey::MAIN)]
     MissingMain,
+    /// The runner starts `main` itself, with no args to give its params.
+    #[error("node '{main}' cannot take params: the dialogue starts it with no args; \
+             declare the dialogue's own `params` instead", main = NodeKey::MAIN)]
+    MainHasParams,
 }
 
 impl Nodes {
-    /// Nodes in the order given. Fails if a name is given twice, or none is `main`.
+    /// Nodes in the order given. Fails if a name is given twice, none is `main`, or `main`
+    /// takes params.
     pub fn new(nodes: impl IntoIterator<Item = (NodeKey, Node)>) -> Result<Self, NodesError> {
         let mut map = IndexMap::new();
         for (key, node) in nodes {
@@ -90,15 +98,17 @@ impl Default for Nodes {
     }
 }
 
-/// Fails with [`NodesError::MissingMain`] if no node is `main`.
+/// Fails with [`NodesError::MissingMain`] if no node is `main`, and with
+/// [`NodesError::MainHasParams`] if it takes params.
 impl TryFrom<IndexMap<NodeKey, Node>> for Nodes {
     type Error = NodesError;
 
     fn try_from(map: IndexMap<NodeKey, Node>) -> Result<Self, Self::Error> {
-        if !map.contains_key(NodeKey::MAIN) {
-            return Err(NodesError::MissingMain);
+        match map.get(NodeKey::MAIN) {
+            None => Err(NodesError::MissingMain),
+            Some(main) if !main.params().is_empty() => Err(NodesError::MainHasParams),
+            Some(_) => Ok(Nodes(map)),
         }
-        Ok(Nodes(map))
     }
 }
 
@@ -304,5 +314,16 @@ mod tests {
         assert_eq!(borrowed, ["main", "foo"]);
         let owned: Vec<NodeKey> = nodes.into_iter().map(|(key, _)| key).collect();
         assert_eq!(owned, [key("main"), key("foo")]);
+    }
+
+    #[test]
+    fn main_cannot_take_params() {
+        let yaml = "main:\n  params:\n    n: integer\n  lines: []\n";
+        let error = serde_yaml::from_str::<Nodes>(yaml).unwrap_err().to_string();
+        assert!(error.contains("node 'main' cannot take params"), "{error}");
+
+        let other = "main: []\nfoo:\n  params:\n    n: integer\n  lines: []\n";
+        let nodes: Nodes = serde_yaml::from_str(other).unwrap();
+        assert_eq!(nodes["foo"].params().len(), 1);
     }
 }

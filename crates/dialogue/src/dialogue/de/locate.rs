@@ -2,8 +2,8 @@
 //!
 //! serde_yaml does not hand out positions of values, but it puts the position of the value
 //! being read on an error that a `Deserialize` impl raises. So the source is read again
-//! with seeds that walk to `nodes.<node>[<index>]` and fail there with a marker error, whose
-//! position is the line's.
+//! with seeds that walk to `nodes.<node>[<index>]` (or `nodes.<node>.lines[<index>]` for a
+//! node written as a map) and fail there with a marker error, whose position is the line's.
 
 use crate::dialogue::line_location::LineLocation;
 use crate::dialogue::validate_impl::SourcePosition;
@@ -84,14 +84,14 @@ impl<'de> Visitor<'de> for Nodes<'_> {
     }
 }
 
-/// A node: walks to the line at the index.
+/// A node: walks to the line at the index, through `lines` if the node is a map.
 struct Node(usize);
 
 impl<'de> DeserializeSeed<'de> for Node {
     type Value = ();
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_seq(self)
+        deserializer.deserialize_any(self)
     }
 }
 
@@ -100,6 +100,16 @@ impl<'de> Visitor<'de> for Node {
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the lines of a node")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "lines" {
+                return map.next_value_seed(self);
+            }
+            map.next_value::<IgnoredAny>()?;
+        }
+        Ok(())
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
@@ -160,6 +170,15 @@ mod tests {
         );
         assert_eq!(in_yaml(source, &at("other", 2)), None);
         assert_eq!(in_yaml(source, &at("nowhere", 0)), None);
+    }
+
+    #[test]
+    fn finds_a_line_of_a_node_with_params() {
+        let source = "nodes:\n  main: []\n  foo:\n    params:\n      n: integer\n    lines:\n    - eval: a\n";
+        assert_eq!(
+            in_yaml(source, &at("foo", 0)),
+            Some(SourcePosition::new(7, 7))
+        );
     }
 
     #[test]

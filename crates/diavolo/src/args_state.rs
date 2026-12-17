@@ -9,7 +9,7 @@
 
 use super::arg_value::{self, ArgValue};
 use super::data::Data;
-use dialogue::{ArgType, ArgVar};
+use dialogue::{ParamType, ParamVar};
 
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{Context, JsNativeError, JsResult, JsValue, NativeFunction, js_string};
@@ -72,7 +72,7 @@ fn join_errors(errors: &[ArgError]) -> String {
 
 #[derive(Debug, Clone)]
 struct ArgSlot {
-    var: ArgVar,
+    var: ParamVar,
     /// Always the variant of `var`'s type (see [`ArgValue::coerce`]), so that equal values compare
     /// equal however they were given (`1` or `1.0`, from the host or from JS).
     value: ArgValue,
@@ -92,7 +92,7 @@ impl ArgsState {
     /// `values` must be a JSON object giving a value of the declared type to every arg of
     /// `declared`, and nothing else. Every rejected arg is reported, not only the first.
     pub(crate) fn from_host(
-        declared: &dialogue::Args,
+        declared: &dialogue::Params,
         values: &serde_json::Value,
     ) -> Result<Self, ArgsError> {
         let map = values.as_object().ok_or(ArgsError::NotObject)?;
@@ -105,7 +105,7 @@ impl ArgsState {
                 errors.push(ArgError::Missing(key.to_owned()));
                 continue;
             };
-            match json_to_arg(key, var.arg_type(), value) {
+            match json_to_arg(key, var.param_type(), value) {
                 Ok(value) => {
                     slots.insert(key.to_owned(), ArgSlot { var: *var, value });
                 }
@@ -178,7 +178,7 @@ impl ArgsState {
             let Some(value) = map.get(key) else {
                 continue;
             };
-            match json_to_arg(key, slot.var.arg_type(), value) {
+            match json_to_arg(key, slot.var.param_type(), value) {
                 Ok(value) => validated.push((key.clone(), value)),
                 Err(error) => errors.push(error),
             }
@@ -207,7 +207,7 @@ impl ArgsState {
                 .into());
         }
 
-        let new = js_to_arg(slot.var.arg_type(), value).map_err(|expected| {
+        let new = js_to_arg(slot.var.param_type(), value).map_err(|expected| {
             let error = ArgError::TypeMismatch {
                 key: key.to_owned(),
                 expected,
@@ -307,7 +307,7 @@ fn undefined_args(
 }
 
 /// Checks a JSON value from the host against the type `ty` of the arg `key`.
-fn json_to_arg(key: &str, ty: ArgType, value: &serde_json::Value) -> Result<ArgValue, ArgError> {
+fn json_to_arg(key: &str, ty: ParamType, value: &serde_json::Value) -> Result<ArgValue, ArgError> {
     ArgValue::from_json(value)
         .ok_or(arg_value::expected(ty))
         .and_then(|arg| arg.coerce(ty))
@@ -319,7 +319,7 @@ fn json_to_arg(key: &str, ty: ArgType, value: &serde_json::Value) -> Result<ArgV
 }
 
 /// Checks a JS value against `ty`. On mismatch, returns the expected type's description.
-fn js_to_arg(ty: ArgType, value: &JsValue) -> Result<ArgValue, &'static str> {
+pub(crate) fn js_to_arg(ty: ParamType, value: &JsValue) -> Result<ArgValue, &'static str> {
     ArgValue::from_js(value)
         .ok_or(arg_value::expected(ty))?
         .coerce(ty)
@@ -330,16 +330,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn declared(raw_args: &str) -> dialogue::Args {
+    fn declared(raw_args: &str) -> dialogue::Params {
         let dialogue: dialogue::Dialogue =
             format!("{raw_args}nodes:\n  main: []\n").parse().unwrap();
-        dialogue.into_parts().args
+        dialogue.into_parts().params
     }
 
     /// Args `count: mut integer`, `ratio: mut number` and `name: string`.
     fn state() -> ArgsState {
         let declared =
-            declared("args:\n  count: mut integer\n  ratio: mut number\n  name: string\n");
+            declared("params:\n  count: mut integer\n  ratio: mut number\n  name: string\n");
         ArgsState::from_host(&declared, &json!({"count": 1, "ratio": 1.0, "name": "a"})).unwrap()
     }
 
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn initial_args_are_read_in_declaration_order() {
-        let declared = declared("args:\n  gold: mut integer\n  name: string\n");
+        let declared = declared("params:\n  gold: mut integer\n  name: string\n");
         let state = ArgsState::from_host(&declared, &json!({"name": "a", "gold": 5.0})).unwrap();
         let values: Vec<_> = state.iter().collect();
         assert_eq!(
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn initial_args_not_matching_the_declaration_are_all_reported() {
-        let declared = declared("args:\n  gold: mut integer\n  name: string\n  hp: integer\n");
+        let declared = declared("params:\n  gold: mut integer\n  name: string\n  hp: integer\n");
         let error = ArgsState::from_host(
             &declared,
             &json!({"zz": 1, "gold": 1.5, "aa": 2, "name": null}),
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn unsafe_initial_integer_is_rejected() {
-        let declared = declared("args:\n  n: integer\n");
+        let declared = declared("params:\n  n: integer\n");
         let error =
             ArgsState::from_host(&declared, &json!({"n": 9_007_199_254_740_992_i64})).unwrap_err();
         assert_eq!(

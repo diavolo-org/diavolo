@@ -3,7 +3,7 @@
 name: Shop
 actor:
   count: 2
-args:
+params:
   player_name: string
   gold: mut integer
 nodes:

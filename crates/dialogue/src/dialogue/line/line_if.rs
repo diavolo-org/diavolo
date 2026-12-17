@@ -6,7 +6,7 @@ use std::str::FromStr;
 /// The condition of a line, given by `if` in a dialogue file.
 ///
 /// It is a JavaScript expression, evaluated just before the line runs, with the same globals
-/// as any other expression (`lines`, `self`, `prev`, `next` and the args). The line runs when
+/// as any other expression (`lines`, `self`, `prev`, `next` and the dialogue's params). The line runs when
 /// it evaluates to `true` and is skipped when it evaluates to `false`. Any other value,
 /// even a truthy or falsy one such as `1`, `""` or `undefined`, is an error.
 ///

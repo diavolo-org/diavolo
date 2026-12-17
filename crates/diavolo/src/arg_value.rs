@@ -1,11 +1,11 @@
 //! Values of dialogue args.
 
-use dialogue::ArgType;
+use dialogue::ParamType;
 
 use boa_engine::{JsValue, js_string};
 use std::fmt;
 
-/// The value of an arg: one of the four types an arg can be declared with ([`ArgType`]).
+/// The value of an arg: one of the four types an arg can be declared with ([`ParamType`]).
 ///
 /// An arg always holds the variant of its declared type: an `integer` arg an
 /// [`ArgValue::Integer`], a `number` arg an [`ArgValue::Number`] (even for a whole number such
@@ -21,12 +21,12 @@ pub enum ArgValue {
 
 impl ArgValue {
     /// The type this value belongs to.
-    pub fn arg_type(&self) -> ArgType {
+    pub fn arg_type(&self) -> ParamType {
         match self {
-            ArgValue::String(_) => ArgType::String,
-            ArgValue::Integer(_) => ArgType::Integer,
-            ArgValue::Number(_) => ArgType::Number,
-            ArgValue::Bool(_) => ArgType::Bool,
+            ArgValue::String(_) => ParamType::String,
+            ArgValue::Integer(_) => ParamType::Integer,
+            ArgValue::Number(_) => ParamType::Number,
+            ArgValue::Bool(_) => ParamType::Bool,
         }
     }
 
@@ -62,19 +62,19 @@ impl ArgValue {
 
     /// Converts this value to the variant of `ty`: an integer is also a number, and a whole
     /// number is also an integer. On mismatch, returns the expected type's description.
-    pub(crate) fn coerce(self, ty: ArgType) -> Result<ArgValue, &'static str> {
+    pub(crate) fn coerce(self, ty: ParamType) -> Result<ArgValue, &'static str> {
         let coerced = match (ty, self) {
-            (ArgType::Integer, ArgValue::Integer(n)) => Some(n as f64),
-            (ArgType::Integer, ArgValue::Number(n)) => Some(n),
-            (ArgType::Number, ArgValue::Integer(n)) => Some(n as f64),
-            (ArgType::Number, ArgValue::Number(n)) => Some(n),
-            (ArgType::Bool, value @ ArgValue::Bool(_))
-            | (ArgType::String, value @ ArgValue::String(_)) => return Ok(value),
+            (ParamType::Integer, ArgValue::Integer(n)) => Some(n as f64),
+            (ParamType::Integer, ArgValue::Number(n)) => Some(n),
+            (ParamType::Number, ArgValue::Integer(n)) => Some(n as f64),
+            (ParamType::Number, ArgValue::Number(n)) => Some(n),
+            (ParamType::Bool, value @ ArgValue::Bool(_))
+            | (ParamType::String, value @ ArgValue::String(_)) => return Ok(value),
             _ => None,
         };
         match (ty, coerced) {
-            (ArgType::Integer, Some(n)) if is_safe_integer(n) => Ok(ArgValue::Integer(n as i64)),
-            (ArgType::Number, Some(n)) if n.is_finite() => Ok(ArgValue::Number(n)),
+            (ParamType::Integer, Some(n)) if is_safe_integer(n) => Ok(ArgValue::Integer(n as i64)),
+            (ParamType::Number, Some(n)) if n.is_finite() => Ok(ArgValue::Number(n)),
             _ => Err(expected(ty)),
         }
     }
@@ -124,12 +124,12 @@ impl ArgValue {
 }
 
 /// How a value of `ty` is described in error messages ("expects a safe integer").
-pub(crate) fn expected(ty: ArgType) -> &'static str {
+pub(crate) fn expected(ty: ParamType) -> &'static str {
     match ty {
-        ArgType::String => "a string",
-        ArgType::Integer => "a safe integer",
-        ArgType::Number => "a finite number",
-        ArgType::Bool => "a boolean",
+        ParamType::String => "a string",
+        ParamType::Integer => "a safe integer",
+        ParamType::Number => "a finite number",
+        ParamType::Bool => "a boolean",
     }
 }
 
@@ -190,32 +190,32 @@ mod tests {
     #[test]
     fn values_are_coerced_to_the_declared_type() {
         assert_eq!(
-            ArgValue::from(1).coerce(ArgType::Number),
+            ArgValue::from(1).coerce(ParamType::Number),
             Ok(ArgValue::Number(1.0))
         );
         assert_eq!(
-            ArgValue::from(2.0).coerce(ArgType::Integer),
+            ArgValue::from(2.0).coerce(ParamType::Integer),
             Ok(ArgValue::Integer(2))
         );
         assert_eq!(
-            ArgValue::from(1.5).coerce(ArgType::Integer),
+            ArgValue::from(1.5).coerce(ParamType::Integer),
             Err("a safe integer")
         );
         assert_eq!(
-            ArgValue::from(i64::MAX).coerce(ArgType::Integer),
+            ArgValue::from(i64::MAX).coerce(ParamType::Integer),
             Err("a safe integer")
         );
         assert_eq!(
-            ArgValue::from(f64::INFINITY).coerce(ArgType::Number),
+            ArgValue::from(f64::INFINITY).coerce(ParamType::Number),
             Err("a finite number")
         );
         assert_eq!(
-            ArgValue::from("1").coerce(ArgType::Integer),
+            ArgValue::from("1").coerce(ParamType::Integer),
             Err("a safe integer")
         );
-        assert_eq!(ArgValue::from(1).coerce(ArgType::String), Err("a string"));
+        assert_eq!(ArgValue::from(1).coerce(ParamType::String), Err("a string"));
         assert_eq!(
-            ArgValue::from(true).coerce(ArgType::Bool),
+            ArgValue::from(true).coerce(ParamType::Bool),
             Ok(ArgValue::Bool(true))
         );
     }

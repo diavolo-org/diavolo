@@ -2,6 +2,7 @@ mod action_handler_impl;
 mod evaluated_line;
 
 use super::arg_value::ArgValue;
+use super::args_state::js_to_arg;
 use super::args_state::{ArgChange, ArgsError};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::clock::Timestamp;
@@ -9,10 +10,13 @@ use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::line_state::{ChoiceState, ConfirmState, MessageState};
+use super::state_machine::call_stack::CallParams;
 use super::store::Store;
 use super::view::View;
-use dialogue::{CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, NodeKey};
+use dialogue::{CallArgs, CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, Node, NodeKey};
 pub(crate) use evaluated_line::EvaluatedLine;
+
+use boa_engine::JsValue;
 
 use std::ops::ControlFlow;
 
@@ -184,12 +188,12 @@ impl Runner {
         self.boa_ctx
             .define_properties(self.store.data.clone(), language)?;
 
-        let args = data.dialogue_ctx.args_state(self.dialogue.args())?;
+        let args = data.dialogue_ctx.args_state(self.dialogue.params())?;
         // Only defines properties; no JS is evaluated while `data` is locked here.
         args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
         data.args = args;
 
-        data.call(&self.dialogue.nodes());
+        data.start_main(self.dialogue.nodes())?;
         drop(data);
         self.advance()?;
 
@@ -217,7 +221,8 @@ impl Runner {
 
             if data.state_machine.is_last_line(&self.dialogue.nodes()) {
                 tracing::debug!("Cannot advance further, returning to caller");
-                data.ret();
+                // Ending without a `return` line run in this call returns `undefined`.
+                data.ret(JsValue::undefined());
                 continue;
             }
             data.state_machine.advance();
@@ -328,10 +333,11 @@ impl Runner {
                                     .map_err(|e| format!("call target '{template}': {e}"))?
                             }
                         };
-                        if !self.dialogue.nodes().contains_key(&node_key) {
+                        let Some(called) = self.dialogue.nodes().get(&node_key) else {
                             return Err(format!("call target '{node_key}' is not a node").into());
-                        }
-                        EvaluatedLine::Call(node_key)
+                        };
+                        let params = Self::eval_call_args(ctx, &node_key, called, &call.args)?;
+                        EvaluatedLine::Call(node_key, params)
                     }
                     LineType::Return(r#return) => {
                         EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
@@ -357,14 +363,26 @@ impl Runner {
                 }
             };
 
-            let mut data = self.store.data.borrow_mut();
-            data.visit_line(evaluated_line);
+            // What a control line does is taken from its evaluation here, not read back
+            // from the visit history.
+            let jump = match &evaluated_line {
+                EvaluatedLine::Goto(_, line_index) => Jump::Goto(*line_index),
+                EvaluatedLine::Call(target, params) => Jump::Call(target.clone(), params.clone()),
+                EvaluatedLine::Return(value) => Jump::Return(value.clone()),
+                _ => Jump::None,
+            };
 
-            match &line_type {
-                LineType::Goto(_) => data.goto(),
-                LineType::Call(_) => data.call(&self.dialogue.nodes()),
-                LineType::Return(_) => data.ret(),
-                _ => (),
+            let mut data = self.store.data.borrow_mut();
+            let visit_index = data.visit_line(evaluated_line);
+
+            match jump {
+                Jump::Goto(line_index) => data.goto(line_index),
+                Jump::Call(target, params) => {
+                    let visit_index = visit_index.expect("A call line keeps its visits");
+                    data.call(target, params, visit_index, self.dialogue.nodes())?;
+                }
+                Jump::Return(value) => data.ret(value),
+                Jump::None => (),
             }
 
             match line_type {
@@ -375,6 +393,53 @@ impl Runner {
                 _ => break Ok(ControlFlow::Break(())),
             }
         }
+    }
+
+    /// Evaluates the `args` of a call of `called` (named `node_key`), in the order written, and
+    /// gives each param its value, in the order the node declares them. A call to a fixed node
+    /// was checked when the dialogue was parsed; one to a template is checked here, once its
+    /// target is known.
+    fn eval_call_args(
+        ctx: &mut BoaCtx,
+        node_key: &NodeKey,
+        called: &Node,
+        args: &CallArgs,
+    ) -> Result<CallParams, Box<dyn std::error::Error>> {
+        let params = called.params();
+        if let Some(arg) = args.keys().find(|arg| !params.contains_key(arg)) {
+            return Err(format!(
+                "call of '{node_key}' gives arg '{arg}', which is not one of its params"
+            )
+            .into());
+        }
+        if let Some(param) = params.keys().find(|param| args.get(param).is_none()) {
+            return Err(
+                format!("call of '{node_key}' gives no arg for its param '{param}'").into(),
+            );
+        }
+
+        let mut values = Vec::with_capacity(args.len());
+        for (name, expression) in args {
+            let value = ctx.eval_expression(expression)?;
+            let param_type = params.get(name).expect("every arg is a param").param_type();
+            let value = js_to_arg(param_type, &value).map_err(|expected| {
+                format!(
+                    "arg '{name}' of the call of '{node_key}' must be {expected}, but it is {}",
+                    value.type_of()
+                )
+            })?;
+            values.push((name, value));
+        }
+        Ok(params
+            .keys()
+            .map(|param| {
+                let index = values
+                    .iter()
+                    .position(|(name, _)| *name == param)
+                    .expect("every param has an arg");
+                (param.clone(), values.swap_remove(index).1)
+            })
+            .collect())
     }
 
     fn try_commit_fast_forward(
@@ -413,6 +478,14 @@ impl Runner {
 
         Ok(())
     }
+}
+
+/// Where a visited line moves execution, besides on to the next line.
+enum Jump {
+    None,
+    Goto(usize),
+    Call(NodeKey, CallParams),
+    Return(JsValue),
 }
 
 #[derive(Debug)]
@@ -460,7 +533,7 @@ mod tests {
     fn test_arg_mutation_is_detected() {
         let mut runner = runner_with_args(
             r#"
-args:
+params:
   count: mut integer
   name: string
 nodes:
@@ -510,7 +583,7 @@ nodes:
 
     #[test]
     fn test_no_args_given_is_the_same_as_an_empty_object() {
-        let raw_dialogue = "args:\n  hp: integer\nnodes:\n  main: []\n";
+        let raw_dialogue = "params:\n  hp: integer\nnodes:\n  main: []\n";
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .err()
@@ -535,7 +608,7 @@ nodes:
     #[test]
     fn test_arg_mutation_type_error() {
         let result = runner_with_args(
-            "args:\n  count: mut integer\nnodes:\n  main:\n  - eval: count = 'x'\n",
+            "params:\n  count: mut integer\nnodes:\n  main:\n  - eval: count = 'x'\n",
             r#"{"count": 1}"#,
         );
         let err = result
@@ -1041,6 +1114,137 @@ nodes:
         runner
             .boa_ctx
             .eval_for_assert(r#"assert_eq(lines.c.target, "bar", "The evaluated node name");"#);
+    }
+
+    /// A call that ends without running a `return` returns `undefined`, even when an earlier
+    /// call of the node ran the same `return` line.
+    #[test]
+    fn skipped_return_does_not_reuse_an_earlier_calls_value() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.n = 0'
+  - call: foo
+  - call: foo
+  - message: end
+  foo:
+  - eval: 'n += 1'
+  - if: n === 1
+    return: 42
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(lines[1].returned, 42, "The first call ran the return line");
+            assert_eq(lines[2].returned, undefined, "The second call ended without returning");
+            assert(lines[2].returned_at instanceof Date, "The second call has returned");
+            "#,
+        );
+    }
+
+    #[test]
+    fn a_called_node_reads_its_params() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.seen = []; globalThis.name = "Alice"'
+  - call: greet
+    args:
+      times: 2.0
+      name: name
+  - call: '${"count"}'
+    args:
+      n: 3
+  - message: done
+  greet:
+    params:
+      name: string
+      times: integer
+    lines:
+    - eval: 'params.name = "changed"; seen.push(`${params.name}x${params.times}`)'
+    - return: Object.keys(params).join()
+  count:
+    params:
+      n: integer
+    lines:
+    - eval: 'seen.push(params.n)'
+    - if: params.n > 1
+      call: count
+      args:
+        n: params.n - 1
+    - eval: 'seen.push(params.n)'
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        // Params are read-only and in declaration order; each call of `count` keeps its own.
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(JSON.stringify(seen), '["Alicex2",3,2,1,1,2,3]', "seen");
+            assert_eq(lines[1].returned, "name,times", "params in declaration order");
+            assert_eq(Object.keys(params).length, 0, "main has no params");
+            "#,
+        );
+    }
+
+    #[test]
+    fn bad_call_args_are_errors() {
+        for (lines, expected) in [
+            (
+                "  - call: '${\"foo\"}'\n",
+                "call of 'foo' gives no arg for its param 'n'",
+            ),
+            (
+                "  - call: '${\"foo\"}'\n    args:\n      n: 1\n      m: 2\n",
+                "call of 'foo' gives arg 'm', which is not one of its params",
+            ),
+            (
+                "  - call: foo\n    args:\n      n: '\"1\"'\n",
+                "arg 'n' of the call of 'foo' must be a safe integer, but it is string",
+            ),
+            (
+                "  - call: foo\n    args:\n      n: 1.5\n",
+                "arg 'n' of the call of 'foo' must be a safe integer, but it is number",
+            ),
+        ] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n{lines}  foo:\n    params:\n      n: integer\n    lines: []\n"
+            )
+            .parse()
+            .unwrap();
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .expect("the call should fail");
+            assert!(error.to_string().contains(expected), "{lines}: {error}");
+        }
+    }
+
+    #[test]
+    fn main_with_params_is_refused() {
+        let mut parts = Dialogue::default().into_parts();
+        let params =
+            dialogue::Params::new([("n".parse().unwrap(), "integer".parse().unwrap())]).unwrap();
+        *parts.nodes.main_mut() = dialogue::Node::new(params, Vec::new()).unwrap();
+        let dialogue = Dialogue::from_parts(parts).unwrap();
+        let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+            .err()
+            .expect("main with params should be refused");
+        assert!(error.to_string().contains("cannot take params"), "{error}");
+    }
+
+    #[test]
+    fn too_deep_recursion_is_an_error() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - call: main\n".parse().unwrap();
+        let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+            .err()
+            .expect("endless recursion should fail");
+        assert!(error.to_string().contains("call stack depth"), "{error}");
     }
 
     #[test]
