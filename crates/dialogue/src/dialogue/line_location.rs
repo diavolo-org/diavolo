@@ -1,4 +1,5 @@
 use super::node_key::NodeKey;
+use super::types::TypeName;
 
 use std::fmt::Display;
 
@@ -36,6 +37,55 @@ impl Display for LineLocation {
     }
 }
 
+/// Where a validation error was found: at a line, or in the declarations of params or types.
+///
+/// Displayed as the line (`main[2]`) or as the path of the declaration in the file (`params`,
+/// `nodes.shop.params`, `types.Quest`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DialogueLocation {
+    /// A line.
+    Line(LineLocation),
+    /// The dialogue's `params`.
+    Params,
+    /// The `params` of a node, which always exists.
+    NodeParams(NodeKey),
+    /// A record type under `types`, which is always declared.
+    Type(TypeName),
+}
+
+impl DialogueLocation {
+    /// The line, if it is at one.
+    pub fn line(&self) -> Option<&LineLocation> {
+        match self {
+            DialogueLocation::Line(line) => Some(line),
+            _ => None,
+        }
+    }
+}
+
+impl From<LineLocation> for DialogueLocation {
+    fn from(line: LineLocation) -> Self {
+        DialogueLocation::Line(line)
+    }
+}
+
+impl PartialEq<LineLocation> for DialogueLocation {
+    fn eq(&self, other: &LineLocation) -> bool {
+        self.line() == Some(other)
+    }
+}
+
+impl Display for DialogueLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DialogueLocation::Line(line) => line.fmt(f),
+            DialogueLocation::Params => f.write_str("params"),
+            DialogueLocation::NodeParams(node) => write!(f, "nodes.{node}.params"),
+            DialogueLocation::Type(name) => write!(f, "types.{name}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +93,23 @@ mod tests {
     #[test]
     fn display() {
         assert_eq!(LineLocation::new(NodeKey::main(), 2).to_string(), "main[2]");
+    }
+
+    #[test]
+    fn locations_outside_lines_are_paths() {
+        let line = LineLocation::new(NodeKey::main(), 2);
+        assert_eq!(DialogueLocation::from(line.clone()).to_string(), "main[2]");
+        assert_eq!(DialogueLocation::from(line.clone()), line);
+        assert_eq!(DialogueLocation::Params.to_string(), "params");
+        assert_eq!(DialogueLocation::Params.line(), None);
+        assert_eq!(
+            DialogueLocation::NodeParams(NodeKey::main()).to_string(),
+            "nodes.main.params"
+        );
+        assert_eq!(
+            DialogueLocation::Type("Quest".parse().unwrap()).to_string(),
+            "types.Quest"
+        );
     }
 
     #[test]

@@ -1,22 +1,39 @@
-//! Finds where a line of a dialogue starts in its source text.
+//! Finds where a line or a declaration of a dialogue is in its source text.
 //!
 //! serde_yaml does not hand out positions of values, but it puts the position of the value
 //! being read on an error that a `Deserialize` impl raises. So the source is read again
-//! with seeds that walk to `nodes.<node>[<index>]` (or `nodes.<node>.lines[<index>]` for a
-//! node written as a map) and fail there with a marker error, whose position is the line's.
+//! with a seed that walks to `nodes.<node>[<index>]` (or `nodes.<node>.lines[<index>]` for a
+//! node written as a map), `params`, `nodes.<node>.params` or `types.<name>`, and fails there
+//! with a marker error, whose position is the value's.
 
-use crate::dialogue::line_location::LineLocation;
+use crate::dialogue::line_location::DialogueLocation;
 use crate::dialogue::validate_impl::SourcePosition;
 
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::fmt;
 
-/// The message of the error raised at the line, told apart from any other error by it.
-const FOUND: &str = "diavolo-dialogue: line located";
+/// The message of the error raised at the value, told apart from any other error by it.
+const FOUND: &str = "diavolo-dialogue: value located";
 
-/// Where `location`'s line starts in a YAML source, `None` if it cannot be found.
-pub(crate) fn in_yaml(source: &str, location: &LineLocation) -> Option<SourcePosition> {
-    let error = Root(location)
+/// Where `location` is in a YAML source, `None` if it cannot be found.
+pub(crate) fn in_yaml(source: &str, location: &DialogueLocation) -> Option<SourcePosition> {
+    let steps = match location {
+        DialogueLocation::Line(line) => vec![
+            Step::Key("nodes"),
+            Step::Key(line.node_key().as_str()),
+            Step::Line(line.index()),
+        ],
+        DialogueLocation::Params => vec![Step::Key("params")],
+        DialogueLocation::NodeParams(node) => {
+            vec![
+                Step::Key("nodes"),
+                Step::Key(node.as_str()),
+                Step::Key("params"),
+            ]
+        }
+        DialogueLocation::Type(name) => vec![Step::Key("types"), Step::Key(name.as_str())],
+    };
+    let error = Walk(&steps)
         .deserialize(serde_yaml::Deserializer::from_str(source))
         .err()?;
     let position = error.location()?;
@@ -26,18 +43,40 @@ pub(crate) fn in_yaml(source: &str, location: &LineLocation) -> Option<SourcePos
         .then(|| SourcePosition::new(position.line(), position.column()))
 }
 
-/// The whole dialogue: walks into `nodes`.
-struct Root<'a>(&'a LineLocation);
+/// One step of the way to a value.
+#[derive(Debug, Clone, Copy)]
+enum Step<'a> {
+    /// The value of the key in a map.
+    Key(&'a str),
+    /// The line at the index of a node, through `lines` if the node is a map.
+    Line(usize),
+}
 
-impl<'de> DeserializeSeed<'de> for Root<'_> {
+/// Walks the steps, then fails at the value it has reached.
+#[derive(Debug, Clone, Copy)]
+struct Walk<'a>(&'a [Step<'a>]);
+
+impl<'de> DeserializeSeed<'de> for Walk<'_> {
     type Value = ();
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
+        deserializer.deserialize_any(self)
     }
 }
 
-impl<'de> Visitor<'de> for Root<'_> {
+impl Walk<'_> {
+    /// The value is reached when no step is left: fail there, so that the error has its
+    /// position. A value of the wrong form on the way is not found.
+    fn found<E: de::Error>(self) -> Result<(), E> {
+        if self.0.is_empty() {
+            Err(E::custom(FOUND))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Walk<'_> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -45,67 +84,19 @@ impl<'de> Visitor<'de> for Root<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "nodes" {
-                return map.next_value_seed(Nodes(self.0));
-            }
-            map.next_value::<IgnoredAny>()?;
-        }
-        Ok(())
-    }
-}
-
-/// `nodes`: walks into the node of the location.
-struct Nodes<'a>(&'a LineLocation);
-
-impl<'de> DeserializeSeed<'de> for Nodes<'_> {
-    type Value = ();
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Nodes<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the nodes")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == self.0.node_key().as_str() {
-                return map.next_value_seed(Node(self.0.index()));
-            }
-            map.next_value::<IgnoredAny>()?;
-        }
-        Ok(())
-    }
-}
-
-/// A node: walks to the line at the index, through `lines` if the node is a map.
-struct Node(usize);
-
-impl<'de> DeserializeSeed<'de> for Node {
-    type Value = ();
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Node {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the lines of a node")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "lines" {
-                return map.next_value_seed(self);
+        let key = match self.0.first() {
+            None => return self.found(),
+            Some(Step::Key(key)) => *key,
+            Some(Step::Line(_)) => "lines",
+        };
+        while let Some(found) = map.next_key::<String>()? {
+            if found == key {
+                let rest = match self.0 {
+                    [Step::Key(_), rest @ ..] => rest,
+                    // `lines` of a node written as a map: the line is still to be reached.
+                    steps => steps,
+                };
+                return map.next_value_seed(Walk(rest));
             }
             map.next_value::<IgnoredAny>()?;
         }
@@ -113,37 +104,42 @@ impl<'de> Visitor<'de> for Node {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        for _ in 0..self.0 {
+        let (index, rest) = match self.0 {
+            [] => return self.found(),
+            [Step::Line(index), rest @ ..] => (*index, rest),
+            [Step::Key(_), ..] => return Ok(()),
+        };
+        for _ in 0..index {
             if seq.next_element::<IgnoredAny>()?.is_none() {
                 return Ok(());
             }
         }
-        seq.next_element_seed(Line)?;
+        seq.next_element_seed(Walk(rest))?;
         Ok(())
     }
-}
 
-/// The line: fails as soon as it is reached, inside the deserializer, which then puts the line's
-/// position on the error.
-struct Line;
-
-impl<'de> DeserializeSeed<'de> for Line {
-    type Value = ();
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Line {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a line")
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
+        self.found()
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, _map: A) -> Result<(), A::Error> {
-        Err(de::Error::custom(FOUND))
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
+        self.found()
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
+        self.found()
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
+        self.found()
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
+        self.found()
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
+        self.found()
     }
 }
 
@@ -151,9 +147,10 @@ impl<'de> Visitor<'de> for Line {
 mod tests {
     use super::*;
     use crate::NodeKey;
+    use crate::dialogue::line_location::LineLocation;
 
-    fn at(node: &str, index: usize) -> LineLocation {
-        LineLocation::new(node.parse::<NodeKey>().unwrap(), index)
+    fn at(node: &str, index: usize) -> DialogueLocation {
+        LineLocation::new(node.parse::<NodeKey>().unwrap(), index).into()
     }
 
     #[test]
@@ -178,6 +175,33 @@ mod tests {
         assert_eq!(
             in_yaml(source, &at("foo", 0)),
             Some(SourcePosition::new(7, 7))
+        );
+    }
+
+    #[test]
+    fn finds_declarations() {
+        let source = "params:\n  a: Quest\ntypes:\n  Other: {}\n  Quest:\n    id: string\nnodes:\n  main: []\n  foo:\n    params:\n      n: integer\n    lines: []\n";
+        assert_eq!(
+            in_yaml(source, &DialogueLocation::Params),
+            Some(SourcePosition::new(2, 3))
+        );
+        assert_eq!(
+            in_yaml(source, &DialogueLocation::Type("Quest".parse().unwrap())),
+            Some(SourcePosition::new(6, 5))
+        );
+        assert_eq!(
+            in_yaml(
+                source,
+                &DialogueLocation::NodeParams("foo".parse().unwrap())
+            ),
+            Some(SourcePosition::new(11, 7))
+        );
+        assert_eq!(
+            in_yaml(
+                source,
+                &DialogueLocation::NodeParams("main".parse().unwrap())
+            ),
+            None
         );
     }
 

@@ -1105,6 +1105,38 @@ nodes:
     }
 
     #[test]
+    fn compound_args_are_reported_and_restarted_as_json() {
+        const BAG: &str = r#"
+params:
+  bag: mut list<string>
+nodes:
+  main:
+  - confirm: Take it?
+  - eval: bag = [...bag, "potion"]
+"#;
+        let (mut player, session) = Player::new();
+        let data = RawDialogueData::new(BAG).args(r#"{"bag": ["ether"]}"#);
+        run(&mut player, data, confirm_inputs());
+        let changes: Vec<String> = events(&session)
+            .into_iter()
+            .filter_map(|event| match event {
+                PlayerEvent::ArgsChanged(changes) => Some(changes),
+                _ => None,
+            })
+            .flatten()
+            .map(|change| format!("{}: {} -> {}", change.key, change.old, change.new))
+            .collect();
+        assert_eq!(changes, [r#"bag: ["ether"] -> ["ether","potion"]"#]);
+        assert_eq!(
+            player.args(),
+            Some(args(&[(
+                "bag",
+                vec![ArgValue::from("ether"), ArgValue::from("potion")].into()
+            )]))
+        );
+    }
+
+    #[test]
     fn set_args_applies_to_later_lines_without_args_changed() {
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(HP_CHECK).args(r#"{"hp": 10, "name": "a"}"#);

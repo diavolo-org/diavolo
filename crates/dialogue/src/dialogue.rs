@@ -12,6 +12,7 @@ pub(crate) mod node_key;
 pub(crate) mod nodes;
 pub(crate) mod params;
 pub(crate) mod texts;
+pub(crate) mod types;
 mod validate_impl;
 
 pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors};
@@ -19,9 +20,10 @@ pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, Va
 use actor_info::{ActorCount, ActorInfo};
 use de::strict;
 use dialogue_name::DialogueName;
-use line_location::LineLocation;
+use line_location::DialogueLocation;
 use nodes::Nodes;
 use params::Params;
+use types::Types;
 
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -52,6 +54,8 @@ pub struct Dialogue {
     name: Option<DialogueName>,
     #[serde(default, skip_serializing_if = "ActorInfo::is_unspecified")]
     actor: ActorInfo,
+    #[serde(default, skip_serializing_if = "Types::is_empty")]
+    types: Types,
     #[serde(default, skip_serializing_if = "Params::is_empty")]
     params: Params,
     nodes: Nodes,
@@ -78,6 +82,8 @@ pub struct DialogueParts {
     pub name: Option<DialogueName>,
     /// The `actor` section: how many actors speak.
     pub actor: ActorInfo,
+    /// The record types the params use by name (`types`), in the order they are written.
+    pub types: Types,
     /// The params the host gives values for (`params`), in the order they are written.
     pub params: Params,
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
@@ -108,6 +114,7 @@ impl Dialogue {
             schema,
             name,
             actor,
+            types,
             params,
             nodes,
         } = parts;
@@ -115,6 +122,7 @@ impl Dialogue {
             schema,
             name,
             actor,
+            types,
             params,
             nodes,
         }
@@ -128,6 +136,7 @@ impl Dialogue {
             schema,
             name,
             actor,
+            types,
             params,
             nodes,
         } = self;
@@ -135,6 +144,7 @@ impl Dialogue {
             schema,
             name,
             actor,
+            types,
             params,
             nodes,
         }
@@ -144,7 +154,7 @@ impl Dialogue {
     /// finds for its line.
     fn checked(
         self,
-        position: impl Fn(&LineLocation) -> Option<SourcePosition>,
+        position: impl Fn(&DialogueLocation) -> Option<SourcePosition>,
     ) -> Result<Self, ValidationErrors> {
         let Err(mut errors) = self.validate() else {
             return Ok(self);
@@ -169,6 +179,11 @@ impl Dialogue {
     /// The `actor` section as written. See [`Dialogue::actor_count`] for the count itself.
     pub fn actor(&self) -> &ActorInfo {
         &self.actor
+    }
+
+    /// The record types the params use by name (`types`), in the order they are written.
+    pub fn types(&self) -> &Types {
+        &self.types
     }
 
     /// The params the host gives values for (`params`), in the order they are written.
@@ -619,7 +634,7 @@ nodes:
         );
         assert_eq!(
             error.location(),
-            &LineLocation::new(node_key::NodeKey::main(), 1)
+            &line_location::LineLocation::new(node_key::NodeKey::main(), 1)
         );
         assert_eq!(error.position(), Some(SourcePosition::new(4, 5)));
 
@@ -784,6 +799,65 @@ nodes:
             "goto target 'nowhere' is not a line of node 'main' at main[0] (line 3, column 5)\n\
              call target 'nobody' is not a node at main[1] (line 4, column 5)\n\
              Owner 3 is not an actor: actor.count is 0 at other[0] (line 6, column 5)"
+        );
+    }
+
+    #[test]
+    fn types_are_read_and_written_back() {
+        let raw_dialogue = "types:\n  Quest:\n    id: string\n    due?: integer\nparams:\n  quests: mut list<Quest>\n  bag: map<integer>\nnodes:\n  main: []\n  show:\n    params:\n      quest: Quest\n    lines: []\n";
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        assert_eq!(dialogue.types().len(), 1);
+        assert_eq!(
+            dialogue.params().get("quests").unwrap().to_string(),
+            "mut list<Quest>"
+        );
+        assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
+        let round_trip = Dialogue::from_parts(dialogue.clone().into_parts()).unwrap();
+        assert_eq!(round_trip, dialogue);
+    }
+
+    #[test]
+    fn types_must_be_declared_and_not_contain_themselves() {
+        let raw_dialogue = r#"
+params:
+  quest: Quest
+  log: list<Log>
+types:
+  Quest:
+    reward: Reward
+    next?: map<Step>
+  Step:
+    quest: Quest
+  Tree:
+    children: list<Tree>
+nodes:
+  main: []
+  show:
+    params:
+      item: map<Item>
+    lines: []
+"#
+        .trim_start();
+        let Err(ParseDialogueError::Validation(errors)) = raw_dialogue.parse::<Dialogue>() else {
+            panic!("expected validation errors");
+        };
+        let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            errors,
+            [
+                "param 'log' has type 'Log', which is not declared under `types` at params \
+                 (line 2, column 3)",
+                "param 'item' has type 'Item', which is not declared under `types` at \
+                 nodes.show.params (line 16, column 7)",
+                "field 'Quest.reward' has type 'Reward', which is not declared under `types` at \
+                 types.Quest (line 6, column 5)",
+                "type 'Quest' contains itself: Quest.next -> Step.quest -> Quest at types.Quest \
+                 (line 6, column 5)",
+                "type 'Step' contains itself: Step.quest -> Quest.next -> Step at types.Step \
+                 (line 9, column 5)",
+                "type 'Tree' contains itself: Tree.children -> Tree at types.Tree \
+                 (line 11, column 5)",
+            ]
         );
     }
 

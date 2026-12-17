@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/dialogue.schema.json",
   "title": "diavolo dialogue",
-  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
+  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, declared and non-recursive types, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
   "type": "object",
   "additionalProperties": false,
   "required": ["nodes"],
@@ -32,10 +32,13 @@
       "description": "Params the host gives values for (its args). Every declared param is required.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/paramName" },
-      "additionalProperties": {
-        "type": "string",
-        "pattern": "^(mut )?(string|integer|number|boolean)$"
-      }
+      "additionalProperties": { "$ref": "#/$defs/paramVar" }
+    },
+    "types": {
+      "description": "Record types the params use by name (`quest: Quest`, `quests: list<Quest>`). A type must not contain itself, through its fields or theirs; every type a param or a field names must be declared here. Both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/typeName" },
+      "additionalProperties": { "$ref": "#/$defs/recordType" }
     },
     "nodes": {
       "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
@@ -58,6 +61,34 @@
   "$defs": {
     "u8": { "type": "integer", "minimum": 0, "maximum": 255 },
 
+    "paramVar": {
+      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. A `mut` list, map or record is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
+      "type": "string",
+      "pattern": "^(mut )?((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+    },
+
+    "paramType": {
+      "description": "A type: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. That `<` and `>` pair up is checked by the parser.",
+      "type": "string",
+      "pattern": "^((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+    },
+
+    "typeName": {
+      "description": "Name of a record type. Starts with an uppercase ASCII letter, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9_]*$"
+    },
+
+    "recordType": {
+      "description": "Fields of a record type and their types. A field written with `?` after its name (`due?`) may be left out of a value.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\??$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/paramType" }
+    },
+
     "node": {
       "description": "A node: its lines, or, when it takes params, a map of `params` and `lines`.",
       "oneOf": [
@@ -71,10 +102,7 @@
               "description": "Params a `call` of the node gives values for (its `args`), read as `params.<name>`. Never `mut`.",
               "type": "object",
               "propertyNames": { "$ref": "#/$defs/paramName" },
-              "additionalProperties": {
-                "type": "string",
-                "pattern": "^(string|integer|number|boolean)$"
-              }
+              "additionalProperties": { "$ref": "#/$defs/paramType" }
             },
             "lines": { "$ref": "#/$defs/lines" }
           }

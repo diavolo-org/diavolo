@@ -99,6 +99,7 @@ nodes:
 | `$schema` | no | URL or path of the JSON Schema the file follows. Editor hint only; kept on round-trip, otherwise ignored. |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
+| `types` | no | Record types the params use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
 | `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
 
@@ -118,10 +119,48 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 | `integer` | integer |
 | `number` | number |
 | `boolean` | boolean |
+| `list<T>` | array of values of type `T` |
+| `map<T>` | object whose values are of type `T`, under keys the value decides |
+| a type declared under `types`, such as `Quest` | object with the fields of the type |
 
 Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
 
 Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+
+### Compound types
+
+`list<T>` and `map<T>` take any type as `T`, `list<map<integer>>` included. A record type is declared under the top-level `types` key, by a name starting with an uppercase letter, as a map of its field names to their types; a field written with `?` after its name may be left out:
+
+```yaml
+types:
+  Quest:
+    id: string
+    reward: integer
+    due?: integer
+    tags: list<string>
+params:
+  quests: mut list<Quest>
+  bag: map<integer>
+```
+
+A value is checked down to its fields when the host gives it and when the dialogue assigns it:
+
+- A record has every field that is not optional, and no other. `null` is no value of any type: leave an optional field out instead, and it is then absent (`quest.due` is `undefined`).
+- The keys of a map follow the rule for [names](#names): `potion` is a key, but `"1"` or `"a b"` are not.
+- A list or a map may be empty.
+
+An error says where in the value it is, as in ``arg 'quests' at [2].reward expects a safe integer, got "100"``.
+
+A record type must be declared, and must not contain itself, through its fields or theirs (`children: list<Tree>` in `Tree`). Neither may a field be `mut`: `mut` is written on a param, for the whole of its value.
+
+In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). They are frozen, down to their values: writing into one (`quests[0].reward = 5`, `bag.potion = 1`) has no effect, as assigning an immutable param has none. A `mut` one is changed by assigning a whole new value, which is then checked:
+
+```yaml
+- eval: quests = [...quests, { id: "new", reward: 10 }]
+- eval: bag = { ...bag, potion: (bag.potion ?? 0) + 1 }
+```
+
+Reading a param twice gives the same object until it changes. The host is told of a change with the whole new value.
 
 ### Node params
 
@@ -142,7 +181,7 @@ nodes:
     - message: 'Hello, ${params.name}!'
 ```
 
-A node's params are declared as the dialogue's are, with the same types and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
+A node's params are declared as the dialogue's are, with the same types (the dialogue's `types` included) and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
 
 ## Lines
 
@@ -558,7 +597,8 @@ Parsing fails when:
 - A line has none of, or more than one of, the line type keys.
 - `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `confirm`.
 - A choice list or map is empty, or a choice map has the same key twice.
-- A param type is unknown.
+- A param type is unknown, or names a record type not declared under `types`.
+- A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, or a record type contains itself.
 - `args` is used with a line other than `call`.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
@@ -602,6 +642,7 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - An `exit` code is written with a decimal point (`1.0`).
+- A param or a field names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 
 Both reject an optional key written with no value (`name:`, `speed: null`): leave the key out instead. And both take only a string where one is expected: quote `name: '1'`.
 

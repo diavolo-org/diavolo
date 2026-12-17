@@ -11,7 +11,7 @@ description = "Runtime for diavolo dialogue scripts, evaluating their JavaScript
 dialogue.workspace = true
 boa_engine = { workspace = true, features = ["js"] }
 tracing.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 serde_path_to_error = "0.1.20"

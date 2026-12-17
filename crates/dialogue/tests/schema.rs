@@ -118,6 +118,10 @@ fn valid_cases_are_accepted() {
             "nodes:\n  main:\n    lines: []\n  other:\n    params: {}\n    lines: []\n".into(),
         ),
         (
+            "compound param types",
+            "types:\n  Quest:\n    id: string\n    due?: integer\n    tags: list<string>\n  Log:\n    quests: map<list<Quest>>\n  Empty: {}\nparams:\n  quests: mut list<Quest>\n  bag: map<integer>\n  log: Log\nnodes:\n  main: []\n  show:\n    params:\n      quest: Quest\n      counts: list<map<number>>\n    lines: []\n".into(),
+        ),
+        (
             "param names",
             "params:\n  gold: integer\n  X2: string\n  _y: number\n  async: boolean\nnodes:\n  main: []\n".into(),
         ),
@@ -412,6 +416,27 @@ fn invalid_cases_are_rejected() {
         (
             "unknown arg type",
             "params:\n  a: text\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "lowercase type name",
+            "types:\n  quest:\n    id: string\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut field",
+            "types:\n  Quest:\n    id: mut string\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "field name with a dash",
+            "types:\n  Quest:\n    my-id: string\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "map without its type",
+            "params:\n  a: map\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut node param of a list",
+            "nodes:\n  main: []\n  foo:\n    params:\n      n: mut list<integer>\n    lines: []\n"
+                .into(),
         ),
         (
             "arg mut only",
@@ -813,18 +838,32 @@ fn arg_names_taken_match_the_parser() {
     assert_eq!(in_schema, in_parser);
 }
 
-/// The schema's param types are the parser's.
+/// The schema's param types are the parser's: its scalar keywords, `map<T>`, `list<T>` and
+/// record type names, after `mut ` only for the dialogue's own params.
 #[test]
 fn param_types_match_the_parser() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    let keywords: Vec<&str> = ParamType::ALL.iter().map(|t| t.keyword()).collect();
+    let keywords: Vec<&str> = ParamType::SCALARS
+        .iter()
+        .map(|t| t.scalar_keyword().unwrap())
+        .collect();
+    let param_type = format!(
+        "((map|list)<)*({}|[A-Z][A-Za-z0-9_]*)>*",
+        keywords.join("|")
+    );
+    let defs = &schema["$defs"];
+    assert_eq!(defs["paramType"]["pattern"], format!("^{param_type}$"));
     assert_eq!(
-        schema["properties"]["params"]["additionalProperties"]["pattern"],
-        format!("^(mut )?({})$", keywords.join("|"))
+        defs["paramVar"]["pattern"],
+        format!("^(mut )?{param_type}$")
     );
     assert_eq!(
-        schema["$defs"]["node"]["oneOf"][1]["properties"]["params"]["additionalProperties"]["pattern"],
-        format!("^({})$", keywords.join("|"))
+        schema["properties"]["params"]["additionalProperties"]["$ref"],
+        "#/$defs/paramVar"
+    );
+    assert_eq!(
+        defs["node"]["oneOf"][1]["properties"]["params"]["additionalProperties"]["$ref"],
+        "#/$defs/paramType"
     );
 }
 
@@ -976,6 +1015,18 @@ fn semantic_rules_are_parser_only() {
         ),
         // JSON Schema's `integer` takes 1.0, as JSON does not tell it from 1.
         ("exit with a decimal point", in_main("- exit: 1.0")),
+        (
+            "undeclared type",
+            "params:\n  a: list<Quest>\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "recursive type",
+            "types:\n  Tree:\n    children: list<Tree>\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "unbalanced type",
+            "params:\n  a: map<list<integer>\nnodes:\n  main: []\n".into(),
+        ),
         (
             "goto id in another node",
             "nodes:\n  main:\n  - goto: there\n  other:\n  - id: there\n    eval: x\n".into(),

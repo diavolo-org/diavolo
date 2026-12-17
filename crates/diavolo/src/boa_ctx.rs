@@ -208,7 +208,8 @@ impl BoaCtx {
     ) -> JsResult<JsObject> {
         let object = JsObject::with_null_proto();
         for (name, value) in params {
-            object.set(js_string!(name.as_str()), value.to_js(), true, context)?;
+            let value = value.to_js(context)?;
+            object.set(js_string!(name.as_str()), value, true, context)?;
         }
         object.set_integrity_level(IntegrityLevel::Frozen, context)?;
         Ok(object)

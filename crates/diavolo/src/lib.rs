@@ -22,7 +22,7 @@ pub extern crate language_tags;
 /// reads them without depending on the same version of `serde_json` itself.
 pub extern crate serde_json;
 
-pub use arg_value::ArgValue;
+pub use arg_value::{ArgValue, PathError, ValueError};
 pub use args_state::{ArgChange, ArgError, ArgsError};
 pub use clock::Timestamp;
 pub use dialogue::Dialogue;

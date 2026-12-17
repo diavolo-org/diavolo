@@ -4,7 +4,6 @@ mod eval_selection;
 mod evaluated_line;
 
 use super::arg_value::ArgValue;
-use super::args_state::js_to_arg;
 use super::args_state::{ArgChange, ArgsError};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::clock::Timestamp;
@@ -195,7 +194,10 @@ impl Runner {
         self.boa_ctx
             .define_properties(self.store.data.clone(), language)?;
 
-        let args = data.dialogue_ctx.args_state(self.dialogue.params())?;
+        let types = std::rc::Rc::new(self.dialogue.types().clone());
+        let args = data
+            .dialogue_ctx
+            .args_state(self.dialogue.params(), types)?;
         // Only defines properties; no JS is evaluated while `data` is locked here.
         args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
         data.args = args;
@@ -371,7 +373,9 @@ impl Runner {
                         let Some(called) = self.dialogue.nodes().get(&node_key) else {
                             return Err(format!("call target '{node_key}' is not a node").into());
                         };
-                        let params = Self::eval_call_args(ctx, &node_key, called, &call.args)?;
+                        let types = self.dialogue.types();
+                        let params =
+                            Self::eval_call_args(ctx, types, &node_key, called, &call.args)?;
                         EvaluatedLine::Call(node_key, params)
                     }
                     LineType::Return(r#return) => {
@@ -436,6 +440,7 @@ impl Runner {
     /// target is known.
     fn eval_call_args(
         ctx: &mut BoaCtx,
+        types: &dialogue::Types,
         node_key: &NodeKey,
         called: &Node,
         args: &CallArgs,
@@ -457,12 +462,8 @@ impl Runner {
         for (name, expression) in args {
             let value = ctx.eval_expression(expression)?;
             let param_type = params.get(name).expect("every arg is a param").param_type();
-            let value = js_to_arg(param_type, &value).map_err(|expected| {
-                format!(
-                    "arg '{name}' of the call of '{node_key}' must be {expected}, but it is {}",
-                    value.type_of()
-                )
-            })?;
+            let value = ArgValue::from_js(&value, param_type, types, ctx)?
+                .map_err(|error| format!("arg '{name}' of the call of '{node_key}' {error}"))?;
             values.push((name, value));
         }
         Ok(params
@@ -629,6 +630,131 @@ nodes:
             ]
         );
         assert_eq!(runner.args_json(), r#"{"count":10,"name":"a"}"#);
+    }
+
+    #[test]
+    fn test_compound_args_are_frozen_and_reassigned_whole() {
+        let mut runner = runner_with_args(
+            r#"
+types:
+  Quest:
+    id: string
+    reward: integer
+    due?: integer
+params:
+  quests: mut list<Quest>
+  bag: map<integer>
+nodes:
+  main:
+  - eval: |
+      globalThis.same = quests === quests;
+      quests[0].reward = 999;
+      bag.potion = 0;
+      quests = [...quests, { id: "b", reward: 5 }];
+  - call: show
+    args:
+      quest: quests[1]
+  - confirm: OK?
+  show:
+    params:
+      quest: Quest
+    lines:
+    - eval: globalThis.shown = params.quest.reward
+"#,
+            r#"{"quests": [{"reward": 10, "id": "a"}], "bag": {"potion": 2}}"#,
+        )
+        .unwrap();
+
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert(same, "reading an arg twice gives the same object");
+            assert(Object.isFrozen(quests) && Object.isFrozen(quests[0]), "frozen");
+            assert_eq(Object.getPrototypeOf(bag), null, "no prototype");
+            assert_eq(bag.potion, 2, "writing in place is ignored");
+            assert_eq(quests[0].reward, 10, "writing in place is ignored");
+            assert_eq(quests.length, 2, "reassigned");
+            assert_eq(quests[1].due, undefined, "an optional field left out is absent");
+            assert_eq(shown, 5, "a record param");
+            "#,
+        );
+        let quests = |json: &str| {
+            let value: serde_json::Value = serde_json::from_str(json).unwrap();
+            let types = runner_types();
+            ArgValue::from_json(&value, &"list<Quest>".parse().unwrap(), &types).unwrap()
+        };
+        assert_eq!(
+            runner.take_arg_changes(),
+            vec![ArgChange {
+                key: "quests".into(),
+                old: quests(r#"[{"id": "a", "reward": 10}]"#),
+                new: quests(r#"[{"id": "a", "reward": 10}, {"id": "b", "reward": 5}]"#),
+            }]
+        );
+        assert_eq!(
+            runner.args_json(),
+            r#"{"quests":[{"id":"a","reward":10},{"id":"b","reward":5}],"bag":{"potion":2}}"#
+        );
+
+        runner.set_args(r#"{"bag": {"ether": 1}}"#).unwrap();
+        runner
+            .boa_ctx
+            .eval_for_assert(r#"assert_eq(JSON.stringify(bag), '{"ether":1}', "host value");"#);
+        assert!(runner.take_arg_changes().is_empty());
+
+        let error = runner
+            .set_args(r#"{"quests": [{"id": 1, "reward": 1}]}"#)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "arg 'quests' at [0].id expects a string, got 1"
+        );
+    }
+
+    /// The types of [`test_compound_args_are_frozen_and_reassigned_whole`].
+    fn runner_types() -> dialogue::Types {
+        let dialogue: Dialogue =
+            "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: integer\nnodes:\n  main: []\n"
+                .parse()
+                .unwrap();
+        dialogue.types().clone()
+    }
+
+    #[test]
+    fn test_compound_args_are_checked_when_assigned() {
+        for (script, expected) in [
+            (
+                "quests = [{ id: 1, reward: 1 }]",
+                "arg 'quests' at [0].id expects a string, got number",
+            ),
+            (
+                "quests = [{ id: 'a' }]",
+                "arg 'quests' at [0] lacks field 'reward' of type Quest",
+            ),
+            ("quests = {}", "arg 'quests' expects an array, got object"),
+        ] {
+            let error = runner_with_args(
+                &format!(
+                    "types:\n  Quest:\n    id: string\n    reward: integer\nparams:\n  quests: mut list<Quest>\nnodes:\n  main:\n  - eval: \"{script}\"\n"
+                ),
+                r#"{"quests": []}"#,
+            )
+            .err()
+            .expect("the assignment should fail");
+            assert!(error.to_string().contains(expected), "{script}: {error}");
+        }
+
+        let error = runner_with_args(
+            "types:\n  Quest:\n    id: string\nparams:\n  quest: Quest\nnodes:\n  main: []\n",
+            r#"{"quest": {"id": "a", "extra": true}}"#,
+        )
+        .err()
+        .expect("the host's value should be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("arg 'quest' has field 'extra', which type Quest does not declare"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1903,11 +2029,11 @@ nodes:
             ),
             (
                 "  - call: foo\n    args:\n      n: '\"1\"'\n",
-                "arg 'n' of the call of 'foo' must be a safe integer, but it is string",
+                "arg 'n' of the call of 'foo' expects a safe integer, got string",
             ),
             (
                 "  - call: foo\n    args:\n      n: 1.5\n",
-                "arg 'n' of the call of 'foo' must be a safe integer, but it is number",
+                "arg 'n' of the call of 'foo' expects a safe integer, got number",
             ),
         ] {
             let dialogue: Dialogue = format!(

@@ -1,8 +1,10 @@
 use super::Dialogue;
 use super::actor_info::ActorCount;
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
-use super::line_location::LineLocation;
+use super::line_location::{DialogueLocation, LineLocation};
 use super::node_key::NodeKey;
+use super::params::Params;
+use super::types::TypeName;
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -44,6 +46,10 @@ pub enum ValidationErrorKind {
     UnknownCallArg { arg: String, node: NodeKey },
     #[error("call of '{node}' gives no arg for its param '{param}'")]
     MissingCallArg { param: String, node: NodeKey },
+    #[error("{used_by} has type '{name}', which is not declared under `types`")]
+    UndeclaredType { name: TypeName, used_by: String },
+    #[error("type '{name}' contains itself: {cycle}")]
+    RecursiveType { name: TypeName, cycle: String },
 }
 
 /// Where in the source text a line starts: 1-based line and column.
@@ -85,15 +91,15 @@ impl fmt::Display for SourcePosition {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationError {
     kind: ValidationErrorKind,
-    location: LineLocation,
+    location: DialogueLocation,
     position: Option<SourcePosition>,
 }
 
 impl ValidationError {
-    fn new(kind: ValidationErrorKind, location: LineLocation) -> Self {
+    fn new(kind: ValidationErrorKind, location: impl Into<DialogueLocation>) -> Self {
         Self {
             kind,
-            location,
+            location: location.into(),
             position: None,
         }
     }
@@ -103,8 +109,8 @@ impl ValidationError {
         &self.kind
     }
 
-    /// The line where the contradiction was found.
-    pub fn location(&self) -> &LineLocation {
+    /// Where the contradiction was found: a line, or the declarations of params or types.
+    pub fn location(&self) -> &DialogueLocation {
         &self.location
     }
 
@@ -206,7 +212,7 @@ impl Dialogue {
     /// and fixed `call`s that give the called node's params their args.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
         let actor_count = self.actor.count();
-        let mut errors = Vec::new();
+        let mut errors = self.validate_types();
         for (node_key, node) in self.nodes.iter() {
             let mut first_ids: HashMap<&str, usize> = HashMap::new();
             for (line_idx, line) in node.iter().enumerate() {
@@ -351,5 +357,101 @@ impl Dialogue {
             }
         }
         ValidationErrors::new(errors).map_or(Ok(()), Err)
+    }
+
+    /// Checks that every record type a param or a field names is declared under `types`, and
+    /// that no record type contains itself, through its fields or theirs.
+    fn validate_types(&self) -> Vec<ValidationError> {
+        let mut errors = Vec::new();
+        let mut check_params = |params: &Params, location: DialogueLocation| {
+            for (name, var) in params {
+                if let Some(record) = var.param_type().record_name()
+                    && self.types.get(record).is_none()
+                {
+                    errors.push(ValidationError::new(
+                        ValidationErrorKind::UndeclaredType {
+                            name: record.clone(),
+                            used_by: format!("param '{name}'"),
+                        },
+                        location.clone(),
+                    ));
+                }
+            }
+        };
+        check_params(&self.params, DialogueLocation::Params);
+        for (node_key, node) in self.nodes.iter() {
+            check_params(
+                node.params(),
+                DialogueLocation::NodeParams(node_key.clone()),
+            );
+        }
+
+        for (type_name, record) in self.types.iter() {
+            let location = || DialogueLocation::Type(type_name.clone());
+            for (field_name, field) in record.iter() {
+                if let Some(record) = field.ty.record_name()
+                    && self.types.get(record).is_none()
+                {
+                    errors.push(ValidationError::new(
+                        ValidationErrorKind::UndeclaredType {
+                            name: record.clone(),
+                            used_by: format!("field '{type_name}.{field_name}'"),
+                        },
+                        location(),
+                    ));
+                }
+            }
+            if let Some(cycle) = self.cycle_from(type_name) {
+                errors.push(ValidationError::new(
+                    ValidationErrorKind::RecursiveType {
+                        name: type_name.clone(),
+                        cycle,
+                    },
+                    location(),
+                ));
+            }
+        }
+        errors
+    }
+
+    /// The way from the record type `start` back to itself through fields, as
+    /// `A.b -> B.a -> A`, or `None` if it never contains itself.
+    fn cycle_from(&self, start: &TypeName) -> Option<String> {
+        /// Depth-first search; `path` is the fields walked so far, `seen` the types already
+        /// searched from (a cycle through them that misses `start` is reported from them).
+        fn search<'a>(
+            dialogue: &'a Dialogue,
+            start: &TypeName,
+            current: &'a TypeName,
+            path: &mut Vec<String>,
+            seen: &mut Vec<&'a TypeName>,
+        ) -> bool {
+            let Some(record) = dialogue.types.get(current) else {
+                return false;
+            };
+            for (field_name, field) in record.iter() {
+                let Some(next) = field.ty.record_name() else {
+                    continue;
+                };
+                path.push(format!("{current}.{field_name}"));
+                if next == start {
+                    return true;
+                }
+                if !seen.contains(&next) {
+                    seen.push(next);
+                    if search(dialogue, start, next, path, seen) {
+                        return true;
+                    }
+                }
+                path.pop();
+            }
+            false
+        }
+
+        let mut path = Vec::new();
+        search(self, start, start, &mut path, &mut Vec::new()).then(|| {
+            path.push(start.to_string());
+            path.join(" -> ")
+        })
     }
 }

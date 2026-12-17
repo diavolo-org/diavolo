@@ -21,7 +21,7 @@ pub use dialogue::line::{
     JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,
     ParseLineIdError, ParseLineIfError,
 };
-pub use dialogue::line_location::LineLocation;
+pub use dialogue::line_location::{DialogueLocation, LineLocation};
 pub use dialogue::name::{Name, ParseNameError};
 pub use dialogue::node::{MutableNodeParamError, Node};
 pub use dialogue::node_key::{NodeKey, ParseNodeKeyError};
@@ -33,6 +33,10 @@ pub use dialogue::params::{
 pub use dialogue::texts::{
     LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText,
     Text, Texts, fallback_language, lookup, lookup_ranges,
+};
+pub use dialogue::types::{
+    DuplicateFieldError, DuplicateTypeError, Field, FieldName, ParseFieldNameError,
+    ParseTypeNameError, RecordType, TypeName, Types,
 };
 pub use dialogue::{
     Dialogue, DialogueParts, ParseDialogueError, SourcePosition, ValidationError,
