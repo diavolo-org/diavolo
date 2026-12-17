@@ -278,7 +278,7 @@ impl DialogueView {
         let typing = match self.view.as_ref()? {
             View::None | View::Terminated(_) => return None,
             View::Message(message) => !message.is_completed(),
-            View::Confirm(confirm) => !confirm.is_completed(),
+            View::Confirm(confirm) => !confirm.message_view().is_completed(),
             View::Choice(choice) => choice
                 .message_view()
                 .is_some_and(|message| !message.is_completed()),

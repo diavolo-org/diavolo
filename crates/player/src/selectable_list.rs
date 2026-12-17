@@ -101,9 +101,9 @@ impl From<Selectable<'_>> for SelectableList {
         match value {
             Selectable::Confirm(confirm) => {
                 let confirm_list = confirm
-                    .map(|(yes, no)| ConfirmList {
-                        yes: yes.to_string(),
-                        no: no.to_string(),
+                    .map(|responses| ConfirmList {
+                        yes: responses.yes().to_owned(),
+                        no: responses.no().to_owned(),
                     })
                     .unwrap_or_default();
                 Self::new(ListType::Confirm(confirm_list))

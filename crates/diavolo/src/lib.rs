@@ -34,4 +34,7 @@ pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
 pub use line_state::TotalRange;
 pub use runner::{Action, Runner};
-pub use view::{ChoiceItem, ChoiceView, Selectable, SelectionItem, SelectionView, View};
+pub use view::{
+    ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, Selectable, SelectionItem,
+    SelectionView, View,
+};

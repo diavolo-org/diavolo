@@ -4,7 +4,7 @@ pub(crate) mod message;
 mod selection;
 
 pub use choice::{ChoiceItem, ChoiceView};
-use confirm::ConfirmView;
+pub use confirm::{ConfirmResponses, ConfirmView};
 use message::{MessageLifecycle, MessageView};
 pub use selection::{SelectionItem, SelectionView};
 
@@ -140,13 +140,13 @@ impl View<'_> {
         let responses = cs.response_texts.as_ref().map(|response_texts| {
             let yes = response_texts.yes.get(config.language());
             let no = response_texts.no.get(config.language());
-            (yes, no)
+            ConfirmResponses::new(Cow::Borrowed(yes), Cow::Borrowed(no))
         });
 
         let message_view =
             Self::message_view(engine, data, &confirm.message, Some(&cs.message_state));
 
-        ConfirmView::new(cs.confirmed.is_some(), responses, message_view)
+        ConfirmView::new(cs.confirmed, responses, message_view)
     }
 
     fn choice_view<'a>(engine: &'a Engine, data: &'a Data, choice: &'a Choice) -> ChoiceView<'a> {
@@ -300,7 +300,8 @@ impl View<'_> {
 }
 
 pub enum Selectable<'a> {
-    Confirm(Option<(&'a str, &'a str)>),
+    /// The confirm's response texts, `None` when it does not write them.
+    Confirm(Option<&'a ConfirmResponses<'a>>),
     Choice(Vec<(&'a ItemKey, &'a str)>),
     /// A selection's items, with their quantities and ranges, while they can be changed.
     Selection(&'a [SelectionItem<'a>]),
@@ -312,7 +313,7 @@ impl View<'_> {
     pub(crate) fn shown_message(&self) -> Option<&MessageView<'_>> {
         match &self {
             View::Message(message_view) => Some(message_view),
-            View::Confirm(confirm_view) => Some(&confirm_view.message_view),
+            View::Confirm(confirm_view) => Some(confirm_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
             _ => None,
@@ -339,7 +340,7 @@ impl View<'_> {
     pub fn message(&self) -> Option<&str> {
         match &self {
             View::Message(message_view) => Some(message_view.visible_str()),
-            View::Confirm(confirm_view) => Some(confirm_view.visible_str()),
+            View::Confirm(confirm_view) => Some(confirm_view.message_view().visible_str()),
             View::Choice(choice_view) => choice_view
                 .message_view()
                 .map(|message_view| message_view.visible_str()),
@@ -354,7 +355,7 @@ impl View<'_> {
         match &self {
             View::Choice(_) => self.choices().map(Selectable::Choice),
             View::Confirm(confirm_view) => confirm_view
-                .is_available()
+                .can_answer()
                 .then_some(Selectable::Confirm(confirm_view.responses())),
             View::Selection(selection_view) => selection_view
                 .items_available()
@@ -364,24 +365,20 @@ impl View<'_> {
         }
     }
 
-    pub fn responses(&self) -> Option<(&str, &str)> {
+    /// The texts of the confirm's responses, `None` when no confirm is shown or it does not
+    /// write them.
+    pub fn responses(&self) -> Option<&ConfirmResponses<'_>> {
         match &self {
-            View::Confirm(confirm_view) => confirm_view
-                .responses
-                .as_ref()
-                .map(|(yes, no)| (yes.as_ref(), no.as_ref())),
+            View::Confirm(confirm_view) => confirm_view.responses(),
             _ => None,
         }
     }
 
     pub fn choices(&self) -> Option<Vec<(&ItemKey, &str)>> {
         match &self {
-            View::Choice(choice_view) => choice_view.items_available().map(|items| {
-                items
-                    .iter()
-                    .map(|item| (item.key(), item.text()))
-                    .collect()
-            }),
+            View::Choice(choice_view) => choice_view
+                .items_available()
+                .map(|items| items.iter().map(|item| (item.key(), item.text())).collect()),
             _ => None,
         }
     }
@@ -400,7 +397,7 @@ impl View<'_> {
     }
 
     pub fn has_available_confirm(&self) -> bool {
-        matches!(self, View::Confirm(confirm) if confirm.is_available())
+        matches!(self, View::Confirm(confirm) if confirm.can_answer())
     }
 
     pub fn has_available_choice(&self) -> bool {
@@ -435,7 +432,7 @@ impl View<'static> {
     pub fn as_message(&self) -> Option<&MessageView<'_>> {
         match &self {
             View::Message(message_view) => Some(message_view),
-            View::Confirm(confirm_view) => Some(&confirm_view.message_view),
+            View::Confirm(confirm_view) => Some(confirm_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
             _ => None,

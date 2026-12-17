@@ -27,9 +27,9 @@ impl Runner {
             }
             View::Confirm(confirm) => {
                 confirm
-                    .is_confirmed()
+                    .is_answered()
                     .then_some(())
-                    .ok_or("Confirm is not confirmed yet, cannot advance")?;
+                    .ok_or("Confirm is not answered yet, cannot advance")?;
             }
             View::Choice(choice) => {
                 let selected = choice
@@ -126,8 +126,8 @@ impl Runner {
 
         match view {
             View::Confirm(confirm) => {
-                if !confirm.is_available() {
-                    return Err("Confirm already responded or message is not completed yet".into());
+                if !confirm.can_answer() {
+                    return Err("Confirm already answered or message is not completed yet".into());
                 }
 
                 data.visiting_state_mut_or_panic::<ConfirmState>()

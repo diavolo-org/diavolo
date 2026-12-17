@@ -40,7 +40,7 @@ nodes:
             View::Message(message) if message.is_completed() => {
                 runner.dispatch(Action::Advance);
             }
-            View::Confirm(confirm) if confirm.is_available() => {
+            View::Confirm(confirm) if confirm.can_answer() => {
                 runner.dispatch(Action::Confirm(true));
             }
             _ => {}
@@ -78,7 +78,7 @@ A message types its text over time; `MessageView::visible_str` is the part shown
 
 ### Choices and confirms
 
-`ChoiceView::items` lists the items (`ChoiceItem::key` and `ChoiceItem::text`), and `Action::Select(key)` picks one and moves on. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`. The time counts from when the choice's message is completed (typed out or skipped), or from when the line is reached if it has no message; it does not run while the message is typing. `ConfirmView::responses` gives the yes and no texts, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`).
+`ChoiceView::items` lists the items (`ChoiceItem::key` and `ChoiceItem::text`), and `Action::Select(key)` picks one and moves on. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`. The time counts from when the choice's message is completed (typed out or skipped), or from when the line is reached if it has no message; it does not run while the message is typing. `ConfirmView::responses` gives the yes and no texts (`ConfirmResponses::yes` and `ConfirmResponses::no`), or `None` when the confirm does not write them and the host shows its own, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`); a confirm also only until it is answered (`ConfirmView::can_answer`).
 
 ## Args
 
