@@ -200,8 +200,13 @@ impl Runner {
         Ok(self)
     }
 
+    /// Runs lines until one waits for the player or the dialogue ends.
+    ///
+    /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
+    /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
     fn advance(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let mut skipped: Option<()> = None;
+        let mut lines_run = 0;
 
         loop {
             let mut data = self.store.data.borrow_mut();
@@ -228,7 +233,7 @@ impl Runner {
             data.state_machine.advance();
             drop(data);
 
-            match self.evaluate()? {
+            match self.evaluate(&mut lines_run)? {
                 ControlFlow::Continue(ContinueReason::Skip) => skipped = Some(()),
                 ControlFlow::Continue(ContinueReason::ControlLine) => (),
                 ControlFlow::Break(_) => break Ok(()),
@@ -236,13 +241,23 @@ impl Runner {
         }
     }
 
-    fn evaluate(&mut self) -> Result<ControlFlow<(), ContinueReason>, Box<dyn std::error::Error>> {
-        let mut loop_counter = 0;
-
+    /// Runs the current line, and those `goto` jumps to, counting each in `lines_run`.
+    fn evaluate(
+        &mut self,
+        lines_run: &mut usize,
+    ) -> Result<ControlFlow<(), ContinueReason>, Box<dyn std::error::Error>> {
         loop {
-            loop_counter += 1;
-            if loop_counter > 1000 {
-                return Err("Infinite loop detected in dialogue evaluation".into());
+            *lines_run += 1;
+            if *lines_run > MAX_LINES_WITHOUT_WAITING {
+                let data = self.store.data.borrow();
+                let cursor = data.state_machine.cursor();
+                let index = cursor.line_position.index().unwrap_or_default();
+                return Err(format!(
+                    "{MAX_LINES_WITHOUT_WAITING} lines ran without waiting for the player \
+                     (the last at {}[{index}]): the dialogue may loop forever",
+                    cursor.node_key
+                )
+                .into());
             }
 
             let line_if = {
@@ -479,6 +494,9 @@ impl Runner {
         Ok(())
     }
 }
+
+/// How many lines may run, each `goto` jump counted, before one waits for the player.
+const MAX_LINES_WITHOUT_WAITING: usize = 10_000;
 
 /// Where a visited line moves execution, besides on to the next line.
 enum Jump {
@@ -1291,6 +1309,58 @@ nodes:
             .err()
             .expect("main with params should be refused");
         assert!(error.to_string().contains("cannot take params"), "{error}");
+    }
+
+    #[test]
+    fn a_loop_that_never_waits_is_an_error() {
+        for lines in [
+            "  - eval: x = 1\n  - goto: 0\n",
+            "  - call: foo\n  - goto: 0\n  foo: []\n",
+            "  - if: 'false'\n    message: never\n  - goto: 0\n",
+            "  - goto: 0\n",
+        ] {
+            let error = run_to_exit(lines)
+                .err()
+                .unwrap_or_else(|| panic!("{lines}: should fail"));
+            assert!(
+                error.contains("lines ran without waiting for the player"),
+                "{lines}: {error}"
+            );
+        }
+    }
+
+    /// The limit counts the lines run since the dialogue last waited, not in all.
+    #[test]
+    fn a_loop_that_waits_runs_on() {
+        // 3000 times `eval` and `goto` before each message: 6000 lines each time.
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.n = 0'
+  - id: loop
+    eval: 'n += 1'
+  - if: n % 3000 !== 0
+    goto: loop
+  - message: '${n}'
+  - if: n < 9000
+    goto: loop
+  - exit: 0
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        for _ in 0..3 {
+            runner.update_view();
+            assert!(
+                matches!(runner.view(), View::Message(_)),
+                "{:?}",
+                runner.view()
+            );
+            runner.dispatch(Action::Skip);
+            runner.dispatch(Action::Advance);
+        }
+        assert_eq!(runner.exit_code(), Some(0));
     }
 
     #[test]
