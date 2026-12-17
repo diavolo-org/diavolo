@@ -2,31 +2,30 @@ use dialogue::ItemKey;
 
 use super::message::MessageView;
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 /// A choice line as shown: its items, the one selected, its timeout and its message.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ChoiceView<'a> {
-    items: Vec<ChoiceItem<'a>>,
+pub struct ChoiceView {
+    items: Vec<ChoiceItem>,
     /// The item selected when the time is up: `options.default`, or else the first item.
-    timeout_key: Cow<'a, ItemKey>,
+    timeout_key: ItemKey,
     /// The time left before the timeout, as of when the view was made. `None` without one.
     remaining: Option<Duration>,
     /// The item selected by an action, not by the timeout.
-    selected: Option<Cow<'a, ItemKey>>,
-    message_view: Option<MessageView<'a>>,
+    selected: Option<ItemKey>,
+    message_view: Option<MessageView>,
 }
 
 /// One item of a [`ChoiceView`]: its key and its text in the dialogue's language.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ChoiceItem<'a> {
-    key: Cow<'a, ItemKey>,
-    text: Cow<'a, str>,
+pub struct ChoiceItem {
+    key: ItemKey,
+    text: String,
 }
 
-impl<'a> ChoiceItem<'a> {
-    pub(crate) fn new(key: Cow<'a, ItemKey>, text: Cow<'a, str>) -> Self {
+impl ChoiceItem {
+    pub(crate) fn new(key: ItemKey, text: String) -> Self {
         Self { key, text }
     }
 
@@ -37,25 +36,18 @@ impl<'a> ChoiceItem<'a> {
     pub fn text(&self) -> &str {
         &self.text
     }
-
-    fn into_owned(self) -> ChoiceItem<'static> {
-        ChoiceItem {
-            key: Cow::Owned(self.key.into_owned()),
-            text: Cow::Owned(self.text.into_owned()),
-        }
-    }
 }
 
-impl<'a> ChoiceView<'a> {
+impl ChoiceView {
     /// A choice showing `items`, at least one. `default` is `options.default`, which is one
     /// of them; the timeout selects the first item without it. `remaining` is the time left
     /// before the timeout, `None` without one.
     pub(crate) fn new(
-        items: Vec<ChoiceItem<'a>>,
-        default: Option<Cow<'a, ItemKey>>,
+        items: Vec<ChoiceItem>,
+        default: Option<ItemKey>,
         remaining: Option<Duration>,
-        selected: Option<Cow<'a, ItemKey>>,
-        message_view: Option<MessageView<'a>>,
+        selected: Option<ItemKey>,
+        message_view: Option<MessageView>,
     ) -> Self {
         let timeout_key = default.unwrap_or_else(|| {
             items
@@ -72,31 +64,19 @@ impl<'a> ChoiceView<'a> {
         }
     }
 
-    pub fn into_owned(self) -> ChoiceView<'static> {
-        ChoiceView {
-            items: self.items.into_iter().map(ChoiceItem::into_owned).collect(),
-            timeout_key: Cow::Owned(self.timeout_key.into_owned()),
-            remaining: self.remaining,
-            selected: self.selected.map(|key| Cow::Owned(key.into_owned())),
-            message_view: self.message_view.map(MessageView::into_owned),
-        }
-    }
-}
-
-impl ChoiceView<'_> {
     /// Every item, in the order they are written, whether or not they can be selected yet.
-    pub fn items(&self) -> &[ChoiceItem<'_>] {
+    pub fn items(&self) -> &[ChoiceItem] {
         &self.items
     }
 
     /// The items, once they can be selected: `None` while the message is still shown.
-    pub fn items_available(&self) -> Option<&[ChoiceItem<'_>]> {
+    pub fn items_available(&self) -> Option<&[ChoiceItem]> {
         self.is_available().then_some(self.items.as_slice())
     }
 
     /// The item `key`, if it is one.
-    pub fn item(&self, key: &ItemKey) -> Option<&ChoiceItem<'_>> {
-        self.items.iter().find(|item| *item.key == *key)
+    pub fn item(&self, key: &ItemKey) -> Option<&ChoiceItem> {
+        self.items.iter().find(|item| item.key == *key)
     }
 
     /// Whether the items can be selected: the message, if any, has completed.
@@ -120,15 +100,15 @@ impl ChoiceView<'_> {
     /// `options.default` (the first item without it). `None` while neither has happened.
     pub fn selected(&self) -> Option<&ItemKey> {
         self.selected_manually()
-            .or_else(|| self.is_expired().then_some(self.timeout_key.as_ref()))
+            .or_else(|| self.is_expired().then_some(&self.timeout_key))
     }
 
     /// The item an action selected, not counting the one the timeout selects.
     pub fn selected_manually(&self) -> Option<&ItemKey> {
-        self.selected.as_deref()
+        self.selected.as_ref()
     }
 
-    pub fn message_view(&self) -> Option<&MessageView<'_>> {
+    pub fn message_view(&self) -> Option<&MessageView> {
         self.message_view.as_ref()
     }
 

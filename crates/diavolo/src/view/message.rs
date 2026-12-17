@@ -2,16 +2,14 @@ use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use dialogue::MessageKind;
 
-use std::borrow::Cow;
-
 /// A message as shown: who speaks it, its text in the dialogue's language, and how far it has
 /// typed. A message line's, a confirm's, or a choice's or a selection's `options.message`.
 #[derive(Debug, PartialEq, Clone)]
-pub struct MessageView<'a> {
+pub struct MessageView {
     /// The speaker, `None` when no actor speaks the message (narration or a system message).
     actor: Option<ViewActor>,
     kind: MessageKind,
-    text: Cow<'a, str>,
+    text: String,
     lifecycle: MessageLifecycle,
 }
 
@@ -26,11 +24,11 @@ pub enum MessageLifecycle {
     Completed(Timestamp),
 }
 
-impl<'a> MessageView<'a> {
+impl MessageView {
     pub(crate) fn new(
         actor: Option<ViewActor>,
         kind: MessageKind,
-        text: Cow<'a, str>,
+        text: String,
         lifecycle: MessageLifecycle,
     ) -> Self {
         Self {
@@ -41,17 +39,6 @@ impl<'a> MessageView<'a> {
         }
     }
 
-    pub fn into_owned(self) -> MessageView<'static> {
-        MessageView {
-            actor: self.actor,
-            kind: self.kind,
-            text: Cow::Owned(self.text.into_owned()),
-            lifecycle: self.lifecycle,
-        }
-    }
-}
-
-impl MessageView<'_> {
     /// The speaker: its actor ID and its name in the engine's language. `None` when no actor
     /// speaks the message (narration or a system message).
     pub fn actor(&self) -> Option<&ViewActor> {
@@ -111,8 +98,8 @@ impl MessageView<'_> {
 mod tests {
     use super::*;
 
-    fn view(text: &str, lifecycle: MessageLifecycle) -> MessageView<'_> {
-        MessageView::new(None, MessageKind::default(), Cow::Borrowed(text), lifecycle)
+    fn view(text: &str, lifecycle: MessageLifecycle) -> MessageView {
+        MessageView::new(None, MessageKind::default(), text.to_owned(), lifecycle)
     }
 
     #[test]

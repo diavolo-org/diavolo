@@ -1,25 +1,23 @@
 use super::message::MessageView;
 
-use std::borrow::Cow;
-
 /// A confirm line as shown: its message, the texts of its two responses, and the answer.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ConfirmView<'a> {
+pub struct ConfirmView {
     /// The answer: `true` for yes, `false` for no. `None` until the confirm is answered.
     response: Option<bool>,
-    responses: Option<ConfirmResponses<'a>>,
-    message_view: MessageView<'a>,
+    responses: Option<ConfirmResponses>,
+    message_view: MessageView,
 }
 
 /// The texts of a confirm's two responses (`responses`), in the dialogue's language.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ConfirmResponses<'a> {
-    yes: Cow<'a, str>,
-    no: Cow<'a, str>,
+pub struct ConfirmResponses {
+    yes: String,
+    no: String,
 }
 
-impl<'a> ConfirmResponses<'a> {
-    pub(crate) fn new(yes: Cow<'a, str>, no: Cow<'a, str>) -> Self {
+impl ConfirmResponses {
+    pub(crate) fn new(yes: String, no: String) -> Self {
         Self { yes, no }
     }
 
@@ -32,20 +30,13 @@ impl<'a> ConfirmResponses<'a> {
     pub fn no(&self) -> &str {
         &self.no
     }
-
-    fn into_owned(self) -> ConfirmResponses<'static> {
-        ConfirmResponses {
-            yes: Cow::Owned(self.yes.into_owned()),
-            no: Cow::Owned(self.no.into_owned()),
-        }
-    }
 }
 
-impl<'a> ConfirmView<'a> {
+impl ConfirmView {
     pub(crate) fn new(
         response: Option<bool>,
-        responses: Option<ConfirmResponses<'a>>,
-        message_view: MessageView<'a>,
+        responses: Option<ConfirmResponses>,
+        message_view: MessageView,
     ) -> Self {
         Self {
             response,
@@ -54,23 +45,13 @@ impl<'a> ConfirmView<'a> {
         }
     }
 
-    pub fn into_owned(self) -> ConfirmView<'static> {
-        ConfirmView {
-            response: self.response,
-            responses: self.responses.map(ConfirmResponses::into_owned),
-            message_view: self.message_view.into_owned(),
-        }
-    }
-}
-
-impl ConfirmView<'_> {
     /// The texts of the responses, or `None` when the confirm does not write them: the host
     /// then shows its own, such as "Yes" and "No".
-    pub fn responses(&self) -> Option<&ConfirmResponses<'_>> {
+    pub fn responses(&self) -> Option<&ConfirmResponses> {
         self.responses.as_ref()
     }
 
-    pub fn message_view(&self) -> &MessageView<'_> {
+    pub fn message_view(&self) -> &MessageView {
         &self.message_view
     }
 

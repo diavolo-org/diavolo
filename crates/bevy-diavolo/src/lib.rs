@@ -251,7 +251,7 @@ pub struct DialogueView {
     /// [`DialogueCommand::Stop`] まで最後の表示 (終了コードなど) を残す。
     pub id: Option<PlayId>,
     /// 表示内容。最初のフレームの更新までは `None` または [`View::None`]。
-    pub view: Option<View<'static>>,
+    pub view: Option<View>,
     /// 表示中の選択肢・確認のリストとカーソル位置。
     pub selectable_list: Option<SelectableList>,
     /// 仮想時間 ([`Time<Virtual>`]) が止まっているか。その間は会話の時間も止まり、

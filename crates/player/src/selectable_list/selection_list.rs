@@ -28,11 +28,8 @@ impl SelectionList {
     }
 }
 
-impl<'a, 'b> FromIterator<&'a ViewItem<'b>> for SelectionList
-where
-    'b: 'a,
-{
-    fn from_iter<T: IntoIterator<Item = &'a ViewItem<'b>>>(iter: T) -> Self {
+impl<'a> FromIterator<&'a ViewItem> for SelectionList {
+    fn from_iter<T: IntoIterator<Item = &'a ViewItem>>(iter: T) -> Self {
         let items = iter
             .into_iter()
             .map(|item| SelectionItem {

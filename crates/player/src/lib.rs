@@ -93,7 +93,7 @@ impl Player {
     }
 
     /// The current view of the current dialogue, if any.
-    pub fn view(&self) -> Option<&View<'static>> {
+    pub fn view(&self) -> Option<&View> {
         self.runner.as_ref().map(Runner::view)
     }
 
@@ -662,7 +662,7 @@ nodes:
         }
     }
 
-    fn view(player: &Player) -> &View<'static> {
+    fn view(player: &Player) -> &View {
         player.view().expect("dialogue must be playing")
     }
 

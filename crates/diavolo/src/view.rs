@@ -13,41 +13,28 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
+use super::engine::config::TextMetrics;
 use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
 
 use dialogue::{
     Choice, Confirm, ItemKey, LineType, Message, MessageKind, Nodes, Selection, TypingSpeedFactor,
 };
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq, Clone)]
-pub enum View<'a> {
+pub enum View {
     #[default]
     None,
     Terminated(u8),
-    Message(MessageView<'a>),
-    Confirm(ConfirmView<'a>),
-    Choice(ChoiceView<'a>),
-    Selection(SelectionView<'a>),
+    Message(MessageView),
+    Confirm(ConfirmView),
+    Choice(ChoiceView),
+    Selection(SelectionView),
 }
 
-impl<'a> View<'a> {
-    pub fn into_owned(self) -> View<'static> {
-        match self {
-            View::None => View::None,
-            View::Terminated(code) => View::Terminated(code),
-            View::Message(mv) => View::Message(mv.into_owned()),
-            View::Confirm(cv) => View::Confirm(cv.into_owned()),
-            View::Choice(cv) => View::Choice(cv.into_owned()),
-            View::Selection(sv) => View::Selection(sv.into_owned()),
-        }
-    }
-}
-
-impl View<'_> {
-    pub(crate) fn new<'a>(engine: &'a Engine, data: &'a Data, nodes: &'a Nodes) -> View<'a> {
+impl View {
+    pub(crate) fn new(engine: &Engine, data: &Data, nodes: &Nodes) -> View {
         let state_machine = &data.state_machine;
         if state_machine.call_stack.is_empty() {
             View::Terminated(data.exit_code.unwrap_or_default())
@@ -73,28 +60,23 @@ impl View<'_> {
         }
     }
 
-    pub(crate) fn update<'a>(
-        &mut self,
-        engine: &'a Engine,
-        data: &'a mut Data,
-        nodes: &'a Nodes,
-    ) -> bool {
+    pub(crate) fn update(&mut self, engine: &Engine, data: &mut Data, nodes: &Nodes) -> bool {
         let view = Self::new(engine, data, nodes);
 
         if *self != view {
-            *self = view.into_owned();
+            *self = view;
             true
         } else {
             false
         }
     }
 
-    fn message_view<'a>(
-        engine: &'a Engine,
-        data: &'a Data,
-        message: &'a Message,
-        message_state: Option<&'a MessageState>,
-    ) -> MessageView<'a> {
+    fn message_view(
+        engine: &Engine,
+        data: &Data,
+        message: &Message,
+        message_state: Option<&MessageState>,
+    ) -> MessageView {
         let config = engine.config();
         let state_machine = &data.state_machine;
 
@@ -109,7 +91,7 @@ impl View<'_> {
         let message_state =
             message_state.unwrap_or_else(|| data.visiting_state_or_panic::<MessageState>());
 
-        let text = &message_state.texts.get(config.language());
+        let (text, metrics) = message_state.text(config.language());
 
         let line_speed_factor = message
             .options
@@ -123,25 +105,21 @@ impl View<'_> {
             state_machine.fast_forward,
             message_state,
             config.typing(),
-            text,
+            metrics,
             config.language(),
         );
 
-        MessageView::new(actor, message.kind(), Cow::Borrowed(text), lifecycle)
+        MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
     }
 
-    fn confirm_view<'a>(
-        engine: &'a Engine,
-        data: &'a Data,
-        confirm: &'a Confirm,
-    ) -> ConfirmView<'a> {
+    fn confirm_view(engine: &Engine, data: &Data, confirm: &Confirm) -> ConfirmView {
         let config = engine.config();
         let cs = data.visiting_state_or_panic::<ConfirmState>();
 
         let responses = cs.response_texts.as_ref().map(|response_texts| {
             let yes = response_texts.yes.get(config.language());
             let no = response_texts.no.get(config.language());
-            ConfirmResponses::new(Cow::Borrowed(yes), Cow::Borrowed(no))
+            ConfirmResponses::new(yes.to_owned(), no.to_owned())
         });
 
         let message_view =
@@ -150,7 +128,7 @@ impl View<'_> {
         ConfirmView::new(cs.confirmed, responses, message_view)
     }
 
-    fn choice_view<'a>(engine: &'a Engine, data: &'a Data, choice: &'a Choice) -> ChoiceView<'a> {
+    fn choice_view(engine: &Engine, data: &Data, choice: &Choice) -> ChoiceView {
         let cs = data.visiting_state_or_panic::<ChoiceState>();
         let options = choice.options.as_ref();
 
@@ -159,11 +137,11 @@ impl View<'_> {
             .iter()
             .map(|(key, texts)| {
                 let text = texts.get(engine.config().language());
-                ChoiceItem::new(Cow::Borrowed(key), Cow::Borrowed(text))
+                ChoiceItem::new(key.clone(), text.to_owned())
             })
             .collect::<Vec<_>>();
-        let default = options.and_then(|options| options.default.as_ref().map(Cow::Borrowed));
-        let selected = cs.selected().map(|s| Cow::Borrowed(&s.choice_key));
+        let default = options.and_then(|options| options.default.clone());
+        let selected = cs.selected().map(|s| s.choice_key.clone());
 
         let message = options.and_then(|options| {
             options
@@ -190,11 +168,7 @@ impl View<'_> {
         ChoiceView::new(items, default, remaining, selected, message)
     }
 
-    fn selection_view<'a>(
-        engine: &'a Engine,
-        data: &'a Data,
-        selection: &'a Selection,
-    ) -> SelectionView<'a> {
+    fn selection_view(engine: &Engine, data: &Data, selection: &Selection) -> SelectionView {
         let ss = data.visiting_state_or_panic::<SelectionState>();
 
         let items = ss
@@ -203,12 +177,7 @@ impl View<'_> {
             .map(|(key, texts)| {
                 let text = texts.get(engine.config().language());
                 let range = ss.range(key).expect("every item has a range");
-                SelectionItem::new(
-                    Cow::Borrowed(key),
-                    Cow::Borrowed(text),
-                    ss.quantity(key),
-                    range,
-                )
+                SelectionItem::new(key.clone(), text.to_owned(), ss.quantity(key), range)
             })
             .collect();
         let message = selection
@@ -237,7 +206,7 @@ impl View<'_> {
         fast_forward: Option<Timestamp>,
         message_state: &MessageState,
         typing: &super::engine::config::TypingConfig,
-        text: &str,
+        metrics: TextMetrics,
         language_tag: &language_tags::LanguageTag,
     ) -> MessageLifecycle {
         use std::ops::{Add, AddAssign};
@@ -251,7 +220,7 @@ impl View<'_> {
         let start_delay = (!message_state.initial_fast_forward)
             .then(|| typing.start_delay())
             .unwrap_or_default();
-        let chars_per_second = typing.chars_per_second(text, language_tag, *line_speed_factor);
+        let chars_per_second = typing.chars_per_second(metrics, language_tag, *line_speed_factor);
 
         let mut total_fast_forward = message_state.total_fast_forward;
         if let Some(start) = fast_forward {
@@ -267,7 +236,7 @@ impl View<'_> {
 
         let visible_chars_count = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
 
-        let chars_count = text.chars().count();
+        let chars_count = metrics.chars;
         if visible_chars_count < chars_count {
             return MessageLifecycle::Typing {
                 visible_chars: visible_chars_count,
@@ -304,16 +273,16 @@ impl View<'_> {
 
 pub enum Selectable<'a> {
     /// The confirm's response texts, `None` when it does not write them.
-    Confirm(Option<&'a ConfirmResponses<'a>>),
+    Confirm(Option<&'a ConfirmResponses>),
     Choice(Vec<(&'a ItemKey, &'a str)>),
     /// A selection's items, with their quantities and ranges, while they can be changed.
-    Selection(&'a [SelectionItem<'a>]),
+    Selection(&'a [SelectionItem]),
 }
 
-impl View<'_> {
+impl View {
     /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
     /// `options.message`. Every other method about the message shown goes through this.
-    pub fn as_message(&self) -> Option<&MessageView<'_>> {
+    pub fn as_message(&self) -> Option<&MessageView> {
         match &self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(confirm_view.message_view()),
@@ -360,7 +329,7 @@ impl View<'_> {
 
     /// The texts of the confirm's responses, `None` when no confirm is shown or it does not
     /// write them.
-    pub fn responses(&self) -> Option<&ConfirmResponses<'_>> {
+    pub fn responses(&self) -> Option<&ConfirmResponses> {
         match &self {
             View::Confirm(confirm_view) => confirm_view.responses(),
             _ => None,
@@ -407,7 +376,7 @@ impl View<'_> {
 }
 
 // These methods may not need.
-impl View<'static> {
+impl View {
     pub fn is_message(&self) -> bool {
         matches!(self, View::Message(_))
     }
@@ -424,14 +393,14 @@ impl View<'static> {
         matches!(self, View::Terminated(_))
     }
 
-    pub fn as_selection(&self) -> Option<&SelectionView<'_>> {
+    pub fn as_selection(&self) -> Option<&SelectionView> {
         match &self {
             View::Selection(selection_view) => Some(selection_view),
             _ => None,
         }
     }
 
-    pub fn as_choice(&self) -> Option<&ChoiceView<'_>> {
+    pub fn as_choice(&self) -> Option<&ChoiceView> {
         match &self {
             View::Choice(choice_view) => Some(choice_view),
             _ => None,

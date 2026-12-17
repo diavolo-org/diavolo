@@ -27,7 +27,7 @@ pub struct Runner {
     store: Store,
     dialogue: Dialogue,
     boa_ctx: BoaCtx,
-    view: View<'static>,
+    view: View,
 }
 
 impl Runner {
@@ -79,7 +79,7 @@ impl Runner {
             .then(|| data.exit_code.unwrap_or_default())
     }
 
-    pub fn view(&self) -> &View<'static> {
+    pub fn view(&self) -> &View {
         &self.view
     }
 
@@ -132,7 +132,7 @@ impl Runner {
         self.store.data.borrow().clock.now()
     }
 
-    pub fn update_view(&mut self) -> Option<&View<'static>> {
+    pub fn update_view(&mut self) -> Option<&View> {
         let mut data = self.store.data.borrow_mut();
 
         let updated = self
@@ -2330,7 +2330,7 @@ nodes:
         assert_eq!(runner.update_view(), Some(&View::Terminated(0)));
     }
 
-    fn run_to_exit(lines: &str) -> Result<Option<View<'static>>, String> {
+    fn run_to_exit(lines: &str) -> Result<Option<View>, String> {
         let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}").parse().unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .map_err(|e| e.to_string())?;

@@ -133,16 +133,16 @@ impl TypingConfig {
         self.auto_adjust = enabled;
     }
 
-    /// The characters per second to type `text` of `language` at, for a line whose `speed`
-    /// option is `line_factor`.
+    /// The characters per second to type a text measured as `metrics`, of `language`, at for
+    /// a line whose `speed` option is `line_factor`.
     pub(crate) fn chars_per_second(
         &self,
-        text: &str,
+        metrics: TextMetrics,
         language: &LanguageTag,
         line_factor: f32,
     ) -> f32 {
         let complexity = if self.auto_adjust {
-            complexity(text)
+            metrics.complexity
         } else {
             1.0
         };
@@ -150,25 +150,38 @@ impl TypingConfig {
     }
 }
 
-/// The factor for the kind of characters in `text`, from 0.6 (all kanji) to 1.0 (all ASCII
-/// letters and digits).
-fn complexity(text: &str) -> f32 {
-    let total = text.chars().count();
-    if total == 0 {
-        return 1.0;
+/// What typing a text depends on in the text itself: how many characters it has and what
+/// kind they are. Worked out once, when a message is visited, rather than every time the view
+/// is updated, since it means going through the whole text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextMetrics {
+    /// How many characters (`char`s) the text has.
+    pub chars: usize,
+    /// The factor for the kind of characters in the text, from 0.6 (all kanji) to 1.0 (all
+    /// ASCII letters and digits); 1.0 for an empty text.
+    pub complexity: f32,
+}
+
+impl TextMetrics {
+    pub(crate) fn of(text: &str) -> Self {
+        let (chars, weights) = text.chars().fold((0, 0.0_f32), |(chars, weights), ch| {
+            let weight = match ch {
+                'a'..='z' | 'A'..='Z' | '0'..='9' => 1.0,
+                // Hiragana and katakana.
+                '\u{3040}'..='\u{30FF}' => 0.8,
+                // CJK unified ideographs.
+                '\u{4E00}'..='\u{9FFF}' => 0.6,
+                _ => 0.9,
+            };
+            (chars + 1, weights + weight)
+        });
+        let complexity = if chars == 0 {
+            1.0
+        } else {
+            weights / chars as f32
+        };
+        Self { chars, complexity }
     }
-    let weights: f32 = text
-        .chars()
-        .map(|ch| match ch {
-            'a'..='z' | 'A'..='Z' | '0'..='9' => 1.0,
-            // Hiragana and katakana.
-            '\u{3040}'..='\u{30FF}' => 0.8,
-            // CJK unified ideographs.
-            '\u{4E00}'..='\u{9FFF}' => 0.6,
-            _ => 0.9,
-        })
-        .sum();
-    weights / total as f32
 }
 
 /// A typing speed in characters per second: finite and greater than 0.
@@ -238,19 +251,51 @@ mod tests {
     fn chars_per_second_multiplies_every_factor() {
         let mut typing = TypingConfig::default();
         typing.set_auto_adjust(false);
-        assert_eq!(typing.chars_per_second("漢字", &tag("en"), 1.0), 30.0);
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of("漢字"), &tag("en"), 1.0),
+            30.0
+        );
 
         typing.set_speed_factor(2.0).unwrap();
-        assert_eq!(typing.chars_per_second("abc", &tag("en"), 1.0), 60.0);
-        assert_eq!(typing.chars_per_second("abc", &tag("en"), 0.5), 30.0);
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of("abc"), &tag("en"), 1.0),
+            60.0
+        );
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of("abc"), &tag("en"), 0.5),
+            30.0
+        );
+    }
+
+    #[test]
+    fn text_metrics_count_chars_and_weigh_their_kind() {
+        let metrics = TextMetrics::of("あア漢a!");
+        assert_eq!(metrics.chars, 5);
+        assert!((metrics.complexity - (0.8 + 0.8 + 0.6 + 1.0 + 0.9) / 5.0).abs() < 1e-6);
+        assert_eq!(
+            TextMetrics::of(""),
+            TextMetrics {
+                chars: 0,
+                complexity: 1.0
+            }
+        );
     }
 
     #[test]
     fn chars_per_second_adjusts_to_the_characters() {
         let typing = TypingConfig::default();
-        assert_eq!(typing.chars_per_second("abc", &tag("en"), 1.0), 30.0);
-        assert_eq!(typing.chars_per_second("漢字", &tag("en"), 1.0), 30.0 * 0.6);
-        assert_eq!(typing.chars_per_second("", &tag("en"), 1.0), 30.0);
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of("abc"), &tag("en"), 1.0),
+            30.0
+        );
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of("漢字"), &tag("en"), 1.0),
+            30.0 * 0.6
+        );
+        assert_eq!(
+            typing.chars_per_second(TextMetrics::of(""), &tag("en"), 1.0),
+            30.0
+        );
     }
 
     #[test]

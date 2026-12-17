@@ -2,6 +2,9 @@ use super::impl_line_state;
 
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
+use crate::engine::config::TextMetrics;
+use dialogue::LangMap;
+use language_tags::LanguageTag;
 
 use std::{ops::AddAssign, time::Duration};
 
@@ -21,7 +24,9 @@ pub(crate) enum Progress {
 #[derive(Debug)]
 pub(crate) struct MessageState {
     visited_at: Timestamp,
-    pub texts: EvaluatedTexts,
+    texts: EvaluatedTexts,
+    /// The metrics of each language's text in `texts`, worked out when the message was visited.
+    metrics: TextsMetrics,
     progress: Progress,
     pub total_fast_forward: Duration,
     pub initial_fast_forward: bool,
@@ -31,11 +36,18 @@ impl MessageState {
     pub(crate) fn new(initial_fast_forward: bool, texts: EvaluatedTexts, now: Timestamp) -> Self {
         Self {
             visited_at: now,
+            metrics: TextsMetrics::of(&texts),
             texts,
             progress: Progress::Typing,
             total_fast_forward: Duration::default(),
             initial_fast_forward,
         }
+    }
+
+    /// The text to show for `lang`, found as [`EvaluatedTexts::get`] finds it, with its
+    /// metrics.
+    pub(crate) fn text(&self, lang: &LanguageTag) -> (&str, TextMetrics) {
+        (self.texts.get(lang), self.metrics.get(lang))
     }
 
     pub(crate) fn commit_fast_forward(&mut self, duration: Duration) {
@@ -70,6 +82,38 @@ impl MessageState {
                 tracing::warn!("Already in complete state, skipping has no effect")
             }
             Progress::Typing => self.progress = Progress::Skipped(now),
+        }
+    }
+}
+
+/// The [`TextMetrics`] of each language's text of [`EvaluatedTexts`], looked up the same way.
+#[derive(Debug)]
+enum TextsMetrics {
+    Universal(TextMetrics),
+    Multilingual(LangMap<TextMetrics>),
+}
+
+impl TextsMetrics {
+    fn of(texts: &EvaluatedTexts) -> Self {
+        match texts {
+            EvaluatedTexts::Universal(text) => Self::Universal(TextMetrics::of(text)),
+            EvaluatedTexts::Multilingual(texts) => Self::Multilingual(
+                LangMap::new(
+                    texts
+                        .iter()
+                        .map(|(lang, text)| (lang.clone(), TextMetrics::of(text))),
+                )
+                .expect("the languages of a LangMap make a LangMap again"),
+            ),
+        }
+    }
+
+    /// The metrics of the text [`EvaluatedTexts::get`] gives for `lang`: the languages are the
+    /// same, so the fallback picks the same one.
+    fn get(&self, lang: &LanguageTag) -> TextMetrics {
+        match self {
+            Self::Universal(metrics) => *metrics,
+            Self::Multilingual(metrics) => *metrics.get_or_fallback(lang),
         }
     }
 }
@@ -123,5 +167,21 @@ mod tests {
         state.complete(timestamp_at(2));
         state.skip(timestamp_at(3));
         assert_eq!(state.progress, Progress::Completed(timestamp_at(2)));
+    }
+
+    #[test]
+    fn each_language_has_the_metrics_of_its_own_text() {
+        let tag = |s: &str| s.parse::<LanguageTag>().unwrap();
+        let texts = LangMap::new([
+            (tag("en"), "Hello".to_owned()),
+            (tag("ja"), "こんにちは世界".to_owned()),
+        ])
+        .unwrap();
+        let state = MessageState::new(false, EvaluatedTexts::Multilingual(texts), timestamp_at(1));
+        for (lang, text) in [("en", "Hello"), ("ja", "こんにちは世界"), ("fr", "Hello")] {
+            let (shown, metrics) = state.text(&tag(lang));
+            assert_eq!(shown, text, "{lang}");
+            assert_eq!(metrics, TextMetrics::of(text), "{lang}");
+        }
     }
 }

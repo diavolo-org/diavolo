@@ -4,15 +4,13 @@ use dialogue::{ItemKey, QuantityRange};
 
 use super::message::MessageView;
 
-use std::borrow::Cow;
-
 /// A selection line as shown: its items, which of them are selected, and its message.
 #[derive(Debug, PartialEq, Clone)]
-pub struct SelectionView<'a> {
-    items: Vec<SelectionItem<'a>>,
+pub struct SelectionView {
+    items: Vec<SelectionItem>,
     limits: SelectionLimits,
     status: SelectionStatus,
-    message_view: Option<MessageView<'a>>,
+    message_view: Option<MessageView>,
 }
 
 /// Where a selection stands: open to change, its last commit refused, or committed.
@@ -27,20 +25,15 @@ pub(crate) enum SelectionStatus {
 /// One item of a [`SelectionView`]: its quantity, 0 when it is not selected, and the range
 /// it may take (0 to 1 for a selection without `options.quantity`).
 #[derive(Debug, PartialEq, Clone)]
-pub struct SelectionItem<'a> {
-    key: Cow<'a, ItemKey>,
-    text: Cow<'a, str>,
+pub struct SelectionItem {
+    key: ItemKey,
+    text: String,
     quantity: i64,
     range: QuantityRange,
 }
 
-impl<'a> SelectionItem<'a> {
-    pub(crate) fn new(
-        key: Cow<'a, ItemKey>,
-        text: Cow<'a, str>,
-        quantity: i64,
-        range: QuantityRange,
-    ) -> Self {
+impl SelectionItem {
+    pub(crate) fn new(key: ItemKey, text: String, quantity: i64, range: QuantityRange) -> Self {
         Self {
             key,
             text,
@@ -72,23 +65,14 @@ impl<'a> SelectionItem<'a> {
     pub fn range(&self) -> QuantityRange {
         self.range
     }
-
-    fn into_owned(self) -> SelectionItem<'static> {
-        SelectionItem {
-            key: Cow::Owned(self.key.into_owned()),
-            text: Cow::Owned(self.text.into_owned()),
-            quantity: self.quantity,
-            range: self.range,
-        }
-    }
 }
 
-impl<'a> SelectionView<'a> {
+impl SelectionView {
     pub(crate) fn new(
-        items: Vec<SelectionItem<'a>>,
+        items: Vec<SelectionItem>,
         limits: SelectionLimits,
         status: SelectionStatus,
-        message_view: Option<MessageView<'a>>,
+        message_view: Option<MessageView>,
     ) -> Self {
         Self {
             items,
@@ -98,34 +82,19 @@ impl<'a> SelectionView<'a> {
         }
     }
 
-    pub fn into_owned(self) -> SelectionView<'static> {
-        SelectionView {
-            items: self
-                .items
-                .into_iter()
-                .map(SelectionItem::into_owned)
-                .collect(),
-            limits: self.limits,
-            status: self.status,
-            message_view: self.message_view.map(MessageView::into_owned),
-        }
-    }
-}
-
-impl SelectionView<'_> {
     /// Every item, in the order they are written, whether or not they can be selected yet.
-    pub fn items(&self) -> &[SelectionItem<'_>] {
+    pub fn items(&self) -> &[SelectionItem] {
         &self.items
     }
 
     /// The items, once they can be selected: `None` while the message is still shown.
-    pub fn items_available(&self) -> Option<&[SelectionItem<'_>]> {
+    pub fn items_available(&self) -> Option<&[SelectionItem]> {
         self.is_available().then_some(self.items.as_slice())
     }
 
     /// The item `key`, if it is one.
-    pub fn item(&self, key: &ItemKey) -> Option<&SelectionItem<'_>> {
-        self.items.iter().find(|item| *item.key == *key)
+    pub fn item(&self, key: &ItemKey) -> Option<&SelectionItem> {
+        self.items.iter().find(|item| item.key == *key)
     }
 
     /// The keys selected now, in the order of the items.
@@ -230,7 +199,7 @@ impl SelectionView<'_> {
     }
 
     /// The selection's message, if it has one.
-    pub fn message_view(&self) -> Option<&MessageView<'_>> {
+    pub fn message_view(&self) -> Option<&MessageView> {
         self.message_view.as_ref()
     }
 
@@ -239,7 +208,7 @@ impl SelectionView<'_> {
         self.message_view.is_some()
     }
 
-    fn can_set_item_quantity(&self, item: &SelectionItem<'_>, quantity: i64) -> bool {
+    fn can_set_item_quantity(&self, item: &SelectionItem, quantity: i64) -> bool {
         self.can_edit()
             && self
                 .limits
@@ -259,19 +228,11 @@ impl SelectionView<'_> {
 mod tests {
     use super::*;
 
-    fn view(
-        items: &[(&str, i64, QuantityRange)],
-        status: SelectionStatus,
-    ) -> SelectionView<'static> {
+    fn view(items: &[(&str, i64, QuantityRange)], status: SelectionStatus) -> SelectionView {
         let items = items
             .iter()
             .map(|(key, quantity, range)| {
-                SelectionItem::new(
-                    Cow::Owned(key.parse().unwrap()),
-                    Cow::Owned(key.to_string()),
-                    *quantity,
-                    *range,
-                )
+                SelectionItem::new(key.parse().unwrap(), key.to_string(), *quantity, *range)
             })
             .collect();
         let limits = SelectionLimits {

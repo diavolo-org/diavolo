@@ -1,5 +1,6 @@
 mod typing;
 
+pub(crate) use typing::TextMetrics;
 pub use typing::{CharsPerSecond, TypingConfig};
 
 use language_tags::LanguageTag;
