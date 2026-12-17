@@ -162,7 +162,8 @@ fn asset_plugin_added_later_is_registered_on_finish() {
     assert!(app.world().contains_resource::<Assets<DialogueAsset>>());
 }
 
-/// `examples/ui.rs` の会話を最後まで進める: ポーションを買って帰る。
+/// `examples/ui.rs` の会話を最後まで進める: ポーションを買い、エーテルをまとめ買いしようとして
+/// 所持金が足りず 1 つに減らして買い、帰る。
 #[test]
 fn example_shop_dialogue_plays() {
     let mut app = app();
@@ -177,7 +178,18 @@ fn example_shop_dialogue_plays() {
 
     // 何をするかは表示に任せ、決定と選択だけで進める
     let mut gold = Vec::new();
-    let mut steps = vec![Input::Select(0), Input::Select(0), Input::Select(2)].into_iter();
+    let mut steps = vec![
+        Input::Select(0), // ポーション
+        Input::Select(0), // 買う
+        Input::Select(2), // まとめ買い
+        Input::Select(1), // エーテルを 1 つ
+        Input::Increase,  // 2 つ (100 gold) は
+        Input::Commit,    // 足りずに断られる
+        Input::Decrease,
+        Input::Commit,
+        Input::Select(3), // 帰る
+    ]
+    .into_iter();
     for _ in 0..100 {
         let view = app.world().resource::<DialogueView>().clone();
         if !view.is_playing() {
@@ -197,7 +209,7 @@ fn example_shop_dialogue_plays() {
         panic!("the dialogue must finish");
     };
     assert_eq!(reason, EndReason::Finished { exit_code: 0 });
-    assert_eq!(gold, [ArgValue::Integer(70)]);
+    assert_eq!(gold, [ArgValue::Integer(70), ArgValue::Integer(20)]);
 }
 
 /// `.dialogue.yml` 以外の拡張子は、型を指定して読み込んでも失敗する。

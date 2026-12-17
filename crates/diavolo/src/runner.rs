@@ -9,11 +9,15 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
-use super::line_state::{ChoiceState, ConfirmState, MessageState};
+use super::line_state::selection::SelectionBounds;
+use super::line_state::{ChoiceState, ConfirmState, MessageState, SelectionState, TotalRange};
 use super::state_machine::call_stack::CallParams;
 use super::store::Store;
 use super::view::View;
-use dialogue::{CallArgs, CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, Node, NodeKey};
+use dialogue::{
+    CallArgs, CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, MAX_QUANTITY, Node, NodeKey,
+    QuantityBound, QuantityRange, Selection,
+};
 pub(crate) use evaluated_line::EvaluatedLine;
 
 use boa_engine::JsValue;
@@ -154,6 +158,9 @@ impl Runner {
             Action::Skip => self.handle_skip(),
             Action::Confirm(approved) => self.handle_confirm(approved),
             Action::Select(ref choice_key) => self.handle_select(choice_key),
+            Action::SetSelected(ref key, selected) => self.handle_set_selected(key, selected),
+            Action::SetQuantity(ref key, quantity) => self.handle_set_quantity(key, quantity),
+            Action::Commit => self.handle_commit(),
         };
 
         match result {
@@ -317,6 +324,25 @@ impl Runner {
                             .transpose()?;
                         EvaluatedLine::Choice(choice_texts, texts)
                     }
+                    LineType::Selection(selection) => {
+                        let item_texts = ctx.eval_choice_texts(&selection.texts)?;
+                        let texts = selection
+                            .message()
+                            .map(|message| ctx.eval_texts(&message.texts))
+                            .transpose()?;
+                        let bounds = SelectionBounds {
+                            initial: selection
+                                .initial()
+                                .into_iter()
+                                .map(|(key, n)| (key.clone(), n))
+                                .collect(),
+                            ranges: Self::eval_quantity_ranges(ctx, selection)?,
+                            min: selection.min(),
+                            max: selection.max(),
+                            total: Self::eval_total_range(ctx, selection)?,
+                        };
+                        EvaluatedLine::Selection(item_texts, texts, bounds)
+                    }
                     LineType::Eval(eval) => {
                         tracing::debug!("Evaluating Eval line: {}", eval.script);
                         EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
@@ -414,6 +440,69 @@ impl Runner {
     /// gives each param its value, in the order the node declares them. A call to a fixed node
     /// was checked when the dialogue was parsed; one to a template is checked here, once its
     /// target is known.
+    /// The range of each item of `selection`, in the order of the items, with every bound
+    /// written as an expression evaluated: the line's own `min` and `max` once, and each item's
+    /// once for it.
+    fn eval_quantity_ranges(
+        ctx: &mut BoaCtx,
+        selection: &Selection,
+    ) -> Result<Vec<QuantityRange>, Box<dyn std::error::Error>> {
+        let count = selection.texts.len();
+        let Some(quantity) = selection.quantity() else {
+            return Ok(vec![QuantityRange::SELECTED_OR_NOT; count]);
+        };
+        let line = quantity.line_bounds();
+        let line_min = eval_quantity_bound(ctx, &line.min, Bound::Min, "quantity.min")?;
+        let line_max = eval_quantity_bound(ctx, &line.max, Bound::Max, "quantity.max")?;
+
+        let mut ranges = Vec::with_capacity(count);
+        for key in selection.texts.keys() {
+            let item = quantity.item(key);
+            let min = match item.and_then(|item| item.min.as_ref()) {
+                Some(bound) => {
+                    let place = format!("quantity.items.{key}.min");
+                    eval_quantity_bound(ctx, bound, Bound::Min, &place)?
+                }
+                None => line_min,
+            };
+            let max = match item.and_then(|item| item.max.as_ref()) {
+                Some(bound) => {
+                    let place = format!("quantity.items.{key}.max");
+                    eval_quantity_bound(ctx, bound, Bound::Max, &place)?
+                }
+                None => line_max,
+            };
+            ranges.push(QuantityRange { min, max });
+        }
+        Ok(ranges)
+    }
+
+    /// The range of the sum of `selection`'s quantities, its expressions evaluated now.
+    fn eval_total_range(
+        ctx: &mut BoaCtx,
+        selection: &Selection,
+    ) -> Result<TotalRange, Box<dyn std::error::Error>> {
+        let Some(total) = selection.quantity().and_then(|q| q.total.as_ref()) else {
+            return Ok(TotalRange::UNBOUNDED);
+        };
+        let mut eval = |bound: Option<&QuantityBound>, place| {
+            bound
+                .map(|bound| eval_quantity_bound(ctx, bound, Bound::Total, place))
+                .transpose()
+        };
+        let min = eval(total.min.as_ref(), "quantity.total.min")?;
+        let max = eval(total.max.as_ref(), "quantity.total.max")?;
+        if let (Some(min), Some(max)) = (min, max)
+            && min > max
+        {
+            return Err(format!(
+                "selection quantity.total.min ({min}) must not be above quantity.total.max ({max})"
+            )
+            .into());
+        }
+        Ok(TotalRange { min, max })
+    }
+
     fn eval_call_args(
         ctx: &mut BoaCtx,
         node_key: &NodeKey,
@@ -485,9 +574,12 @@ impl Runner {
                 .ok_or("No confirm visiting state found"),
             LineType::Choice(_) => data
                 .visiting_state_mut::<ChoiceState>()
-                .map(|cs| cs.try_commit_fast_forward(elapsed))
-                .transpose()?
+                .map(|cs| cs.message_mut().commit_fast_forward(elapsed))
                 .ok_or("No choice visiting state found"),
+            LineType::Selection(_) => data
+                .visiting_state_mut::<SelectionState>()
+                .map(|ss| ss.message_mut().commit_fast_forward(elapsed))
+                .ok_or("No selection visiting state found"),
             _ => Err("Cannot commit fast forward on non-message line".into()),
         }?;
 
@@ -512,6 +604,61 @@ enum ContinueReason {
     ControlLine,
 }
 
+/// Which end of a range a quantity bound is: an item's `min` must not be above 0, nor its `max`
+/// below it, so that 0 is always in its range. The total's ends may be anywhere.
+#[derive(Clone, Copy)]
+enum Bound {
+    Min,
+    Max,
+    /// An end of `quantity.total`, which may be on either side of 0.
+    Total,
+}
+
+/// The value of a quantity bound, evaluating it if it is an expression. `place` names it in
+/// an error, as in `quantity.items.potion.min`.
+///
+/// A bound written as a number was checked when the dialogue was read; an expression is
+/// checked here, as an `exit` expression is: its value must be an integer within
+/// ±[`MAX_QUANTITY`], on the side of 0 its end allows.
+fn eval_quantity_bound(
+    ctx: &mut BoaCtx,
+    bound: &QuantityBound,
+    side: Bound,
+    place: &str,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let source = match bound {
+        QuantityBound::Value(value) => return Ok(*value),
+        QuantityBound::Expression(source) => source,
+    };
+    let value = ctx.eval_expression(source)?;
+    let quantity = value
+        .as_number()
+        .filter(|n| n.fract() == 0.0 && n.abs() <= MAX_QUANTITY as f64)
+        .map(|n| n as i64);
+    let (allowed, rule) = match side {
+        Bound::Min => (
+            quantity.is_some_and(|n| n <= 0),
+            "from -9007199254740991 to 0",
+        ),
+        Bound::Max => (
+            quantity.is_some_and(|n| n >= 0),
+            "from 0 to 9007199254740991",
+        ),
+        Bound::Total => (
+            quantity.is_some(),
+            "from -9007199254740991 to 9007199254740991",
+        ),
+    };
+    match quantity {
+        Some(n) if allowed => Ok(n),
+        _ => Err(format!(
+            "selection {place} must be an integer {rule}, but '{source}' evaluated to {}",
+            value.display()
+        )
+        .into()),
+    }
+}
+
 /// The exit code `value` names, if it is a number that is an integer from 0 to 255.
 ///
 /// Stricter than JavaScript's `ToUint8`, which wraps 300 to 44 and turns `undefined` or `NaN`
@@ -528,6 +675,14 @@ pub enum Action {
     Skip,
     Confirm(bool),
     Select(ChoiceKey),
+    /// Selects (`true`) or unselects (`false`) an item of a selection. Doing it again changes
+    /// nothing. Selecting gives quantity 1, unless the item already has a quantity.
+    SetSelected(ChoiceKey, bool),
+    /// Sets the quantity of an item of a selection; 0 unselects it. It is the quantity itself,
+    /// not a change to it, so doing it again changes nothing.
+    SetQuantity(ChoiceKey, i64),
+    /// Commits a selection's selected items, and advances.
+    Commit,
 }
 
 #[cfg(test)]
@@ -620,6 +775,352 @@ nodes:
             let ctx = DialogueCtx::builder().args(args).unwrap().build();
             let runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
             assert_eq!(runner.args_json(), "{}");
+        }
+    }
+
+    #[test]
+    fn test_fast_forward_is_released_on_a_choice_without_a_message() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - choice: [a, b]\n".parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+
+        assert!(
+            runner.dispatch(Action::ToggleFastForward),
+            "entering fast forward"
+        );
+        assert!(runner.store.data.borrow().state_machine.is_fast_forward());
+        assert!(
+            runner.dispatch(Action::ToggleFastForward),
+            "releasing fast forward"
+        );
+        assert!(!runner.store.data.borrow().state_machine.is_fast_forward());
+    }
+
+    #[test]
+    fn test_selection_is_selected_unselected_and_committed() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: pick
+    selection:
+      sword: Sword
+      shield: Shield
+      potion: Potion
+    options:
+      message:
+        texts: Pick up to two
+      initial: [potion]
+      min: 1
+      max: 2
+  - message: done
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let selected = |runner: &mut Runner| -> Vec<String> {
+            runner.update_view();
+            let view = runner.view.as_selection().expect("a selection is shown");
+            view.selected_keys().map(|key| key.to_string()).collect()
+        };
+
+        // The items wait for the message to be shown in full.
+        assert!(!runner.dispatch(Action::SetSelected(key("sword"), true)));
+        assert!(runner.dispatch(Action::Skip));
+        assert_eq!(selected(&mut runner), ["potion"]);
+        runner
+            .boa_ctx
+            .eval_for_assert(r#"assert_eq(lines.pick.selected, undefined, "not committed yet");"#);
+
+        assert!(runner.dispatch(Action::SetSelected(key("sword"), true)));
+        // `max` is 2.
+        assert!(!runner.dispatch(Action::SetSelected(key("shield"), true)));
+        assert!(!runner.dispatch(Action::SetSelected(key("axe"), true)));
+        // Not committed, so the line waits.
+        assert!(!runner.dispatch(Action::Advance));
+        assert!(runner.dispatch(Action::SetSelected(key("potion"), false)));
+        assert!(runner.dispatch(Action::SetSelected(key("potion"), false)));
+        assert!(runner.dispatch(Action::SetSelected(key("shield"), true)));
+        assert_eq!(selected(&mut runner), ["sword", "shield"]);
+        {
+            let view = runner.view.as_selection().unwrap();
+            assert!(view.can_commit());
+            assert!(!view.can_select_more());
+        }
+
+        assert!(runner.dispatch(Action::Commit));
+        runner.update_view();
+        assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(JSON.stringify(prev.selected), '["sword","shield"]', "committed keys");
+            assert_eq(prev.selected_at instanceof Date, true, "selected_at is a Date");
+            assert_eq(JSON.stringify(prev.quantities), '{"sword":1,"shield":1}', "each is 1");
+        "#,
+        );
+        assert!(!runner.dispatch(Action::Commit));
+    }
+
+    #[test]
+    fn test_selection_with_quantities_buys_and_sells() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: shop
+    selection:
+      potion: Potion
+      ether: Ether
+      elixir: Elixir
+    options:
+      quantity:
+        min: -20
+        max: 20
+        items:
+          ether: { min: 0, max: 5 }
+      initial: { potion: 3 }
+  - message: done
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+
+        runner.update_view();
+        {
+            let view = runner.view.as_selection().expect("a selection is shown");
+            let potion = view.item(&key("potion")).unwrap();
+            assert_eq!(potion.quantity(), 3);
+            assert_eq!((potion.min_quantity(), potion.max_quantity()), (-20, 20));
+            let ether = view.item(&key("ether")).unwrap();
+            assert_eq!((ether.min_quantity(), ether.max_quantity()), (0, 5));
+            assert!(!view.can_decrease(&key("ether")));
+            assert!(view.can_increase(&key("ether")));
+        }
+
+        assert!(runner.dispatch(Action::SetQuantity(key("potion"), -20)));
+        assert!(!runner.dispatch(Action::SetQuantity(key("potion"), -21)));
+        assert!(!runner.dispatch(Action::SetQuantity(key("ether"), -1)));
+        assert!(runner.dispatch(Action::SetQuantity(key("ether"), 5)));
+        assert!(runner.dispatch(Action::SetQuantity(key("ether"), 5)));
+        // Selecting an item that has a quantity keeps it.
+        assert!(runner.dispatch(Action::SetSelected(key("ether"), true)));
+        assert!(runner.dispatch(Action::SetSelected(key("elixir"), true)));
+        assert!(runner.dispatch(Action::SetQuantity(key("elixir"), 0)));
+
+        runner.update_view();
+        {
+            let view = runner.view.as_selection().unwrap();
+            assert!(!view.can_increase(&key("ether")));
+            assert!(!view.can_decrease(&key("potion")));
+        }
+        assert!(runner.dispatch(Action::Commit));
+        runner.update_view();
+        assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(JSON.stringify(prev.quantities), '{"potion":-20,"ether":5}', "quantities");
+            assert_eq(JSON.stringify(prev.selected), '["potion","ether"]', "selected keys");
+        "#,
+        );
+    }
+
+    #[test]
+    fn test_selection_commits_only_with_min_selected() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      min: 1\n  - if: 'prev.selected.includes(\"1\")'\n    message: b\n  - message: end\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+
+        runner.update_view();
+        assert!(!runner.view.as_selection().unwrap().can_commit());
+        assert!(!runner.dispatch(Action::Commit));
+        assert!(runner.dispatch(Action::SetSelected("1".parse().unwrap(), true)));
+        assert!(runner.dispatch(Action::Commit));
+        runner.update_view();
+        let message = runner.view.as_message().expect("a message is shown");
+        assert_eq!(message.text(), "b", "prev.selected has \"1\"");
+    }
+
+    #[test]
+    fn test_selection_total_and_valid_decide_the_commit() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'var gold = 100; var room = 4'
+  - selection:
+      potion: Potion
+      ether: Ether
+    options:
+      quantity:
+        min: -9
+        max: 9
+        total: { min: 1, max: room }
+      valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0)'
+  - message: done
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+
+        runner.update_view();
+        {
+            let view = runner.view.as_selection().expect("a selection is shown");
+            assert_eq!(view.total(), 0);
+            assert_eq!(
+                view.total_range(),
+                TotalRange {
+                    min: Some(1),
+                    max: Some(4)
+                }
+            );
+            // 0 is below the total's min, but it may move toward it.
+            assert!(!view.can_commit());
+            assert!(view.can_increase(&key("potion")));
+            assert!(!view.can_decrease(&key("potion")));
+        }
+        assert!(!runner.dispatch(Action::Commit));
+        // Over the total's max.
+        assert!(!runner.dispatch(Action::SetQuantity(key("potion"), 5)));
+        assert!(runner.dispatch(Action::SetQuantity(key("potion"), 4)));
+
+        // 4 potions cost 200: refused, and the selection stays open.
+        runner.update_view();
+        assert!(runner.view.as_selection().unwrap().can_commit());
+        assert!(runner.dispatch(Action::Commit));
+        runner.update_view();
+        {
+            let view = runner.view.as_selection().expect("still the selection");
+            assert!(view.is_rejected());
+            assert!(!view.is_committed());
+        }
+        runner
+            .boa_ctx
+            .eval_for_assert("assert_eq(self.selected, undefined, 'not committed');");
+
+        // Selling an ether makes room for one more potion, and pays for them.
+        assert!(runner.dispatch(Action::SetQuantity(key("ether"), -1)));
+        runner.update_view();
+        assert!(!runner.view.as_selection().unwrap().is_rejected());
+        assert!(runner.dispatch(Action::SetQuantity(key("potion"), 5)));
+        assert!(runner.dispatch(Action::Commit));
+        runner.update_view();
+        assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
+        runner.boa_ctx.eval_for_assert(
+            r#"assert_eq(JSON.stringify(prev.quantities), '{"potion":5,"ether":-1}', "quantities");"#,
+        );
+    }
+
+    #[test]
+    fn test_selection_valid_must_give_a_boolean_and_total_bounds_an_integer() {
+        let run = |options: &str| {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - selection: [a]\n    options:\n{options}\n  - message: done\n"
+            )
+            .parse()
+            .unwrap_or_else(|error| panic!("{options}: {error}"));
+            Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+        };
+
+        let mut runner = run("      valid: '1'").unwrap();
+        assert!(!runner.dispatch(Action::Commit));
+        runner.update_view();
+        let view = runner.view.as_selection().expect("still the selection");
+        assert!(!view.is_committed() && !view.is_rejected());
+
+        for (options, expected) in [
+            (
+                "      quantity:\n        total: { max: '0.5' }",
+                "selection quantity.total.max must be an integer from -9007199254740991 to 9007199254740991, but '0.5' evaluated to 0.5",
+            ),
+            (
+                "      quantity:\n        total: { min: '2', max: 1 }",
+                "selection quantity.total.min (2) must not be above quantity.total.max (1)",
+            ),
+        ] {
+            let error = run(options)
+                .err()
+                .unwrap_or_else(|| panic!("{options} should fail"))
+                .to_string();
+            assert!(error.contains(expected), "{options}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_selection_bounds_are_evaluated_each_visit() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'var stock = 2; var gold = 120'
+  - id: shop
+    selection:
+      potion: Potion
+      ether: Ether
+    options:
+      quantity:
+        min: -stock
+        max: 20
+        items:
+          ether: { min: 0, max: 'Math.floor(gold / 50)' }
+      initial: { potion: -3 }
+  - eval: 'stock = 5'
+  - goto: shop
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let range = |runner: &mut Runner, name: &str| {
+            runner.update_view();
+            let view = runner.view.as_selection().expect("a selection is shown");
+            let item = view.item(&key(name)).unwrap();
+            (item.min_quantity(), item.max_quantity(), item.quantity())
+        };
+
+        // -3 is brought within -stock.
+        assert_eq!(range(&mut runner, "potion"), (-2, 20, -2));
+        assert_eq!(range(&mut runner, "ether"), (0, 2, 0));
+        assert!(!runner.dispatch(Action::SetQuantity(key("ether"), 3)));
+        assert!(runner.dispatch(Action::Commit));
+
+        // Reached again, with more in stock.
+        assert_eq!(range(&mut runner, "potion"), (-5, 20, -3));
+        assert!(runner.dispatch(Action::SetQuantity(key("potion"), -5)));
+    }
+
+    #[test]
+    fn test_selection_bound_expressions_must_give_an_integer_on_their_side_of_0() {
+        for (bounds, expected) in [
+            (
+                "min: '1.5'",
+                "selection quantity.min must be an integer from -9007199254740991 to 0, but '1.5' evaluated to 1.5",
+            ),
+            (
+                "min: '1'",
+                "selection quantity.min must be an integer from -9007199254740991 to 0, but '1' evaluated to 1",
+            ),
+            (
+                "max: '-1'",
+                "selection quantity.max must be an integer from 0 to 9007199254740991, but '-1' evaluated to -1",
+            ),
+            ("max: 'undefined'", "but 'undefined' evaluated to undefined"),
+            ("max: '\"3\"'", "but '\"3\"' evaluated to \"3\""),
+            ("max: '2 ** 60'", "but '2 ** 60' evaluated to"),
+            (
+                "items:\n          b: { max: '-2' }",
+                "selection quantity.items.b.max must be an integer from 0 to",
+            ),
+        ] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - selection: [a]\n    options:\n      quantity:\n        {bounds}\n"
+            )
+            .replace("[a]", "{a: A, b: B}")
+            .parse()
+            .unwrap_or_else(|error| panic!("{bounds}: {error}"));
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .unwrap_or_else(|| panic!("{bounds} should fail"))
+                .to_string();
+            assert!(error.contains(expected), "{bounds}: {error}");
         }
     }
 

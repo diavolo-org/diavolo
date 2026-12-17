@@ -1,8 +1,10 @@
 mod choice_list;
 mod confirm_list;
+mod selection_list;
 
 pub use choice_list::{ChoiceItem, ChoiceList};
 pub use confirm_list::ConfirmList;
+pub use selection_list::{SelectionItem, SelectionList};
 
 use diavolo::Selectable;
 
@@ -25,6 +27,7 @@ impl SelectableList {
         match &self.r#type {
             ListType::Confirm(_) => 2,
             ListType::Choice(choice_list) => choice_list.items.len(),
+            ListType::Selection(selection_list) => selection_list.items.len(),
         }
     }
 
@@ -39,6 +42,20 @@ impl SelectableList {
             ListType::Choice(choice_list) => {
                 choice_list.items.iter().map(ChoiceItem::text).collect()
             }
+            ListType::Selection(selection_list) => selection_list
+                .items
+                .iter()
+                .map(SelectionItem::text)
+                .collect(),
+        }
+    }
+
+    /// Whether `other` is the same list, so that the cursor can stay where it is: the same
+    /// confirm or choice, or a selection of the same items, whatever their quantities.
+    pub(crate) fn is_same_list(&self, other: &Self) -> bool {
+        match (&self.r#type, &other.r#type) {
+            (ListType::Selection(a), ListType::Selection(b)) => a.has_same_items(b),
+            (a, b) => a == b,
         }
     }
 
@@ -91,6 +108,7 @@ impl From<Selectable<'_>> for SelectableList {
                 let choice_list = choices.into_iter().collect::<ChoiceList>();
                 Self::new(ListType::Choice(choice_list))
             }
+            Selectable::Selection(items) => Self::new(ListType::Selection(items.iter().collect())),
         }
     }
 }
@@ -99,6 +117,11 @@ impl From<Selectable<'_>> for SelectableList {
 pub enum ListType {
     Confirm(ConfirmList),
     Choice(ChoiceList),
+    /// A selection's items: [`Input::Confirm`](crate::Input::Confirm) toggles the one under the
+    /// cursor, [`Input::Increase`](crate::Input::Increase) and
+    /// [`Input::Decrease`](crate::Input::Decrease) change its quantity, and
+    /// [`Input::Commit`](crate::Input::Commit) commits.
+    Selection(SelectionList),
 }
 
 /// This struct is partially ported from [`ratatui::widgets::ListState`](https://docs.rs/ratatui/0.29.0/src/ratatui/widgets/list/state.rs.html#47-50)

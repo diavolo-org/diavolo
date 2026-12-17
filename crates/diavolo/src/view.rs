@@ -1,19 +1,21 @@
 mod choice;
 mod confirm;
 pub(crate) mod message;
+mod selection;
 
 use choice::ChoiceView;
 use confirm::ConfirmView;
 use message::{MessageLifecycle, MessageView};
+pub use selection::{SelectionItem, SelectionView};
 
 use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState};
+use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
 
 use dialogue::{
-    Choice, ChoiceKey, Confirm, LineType, Message, MessageKind, Nodes, TypingSpeedFactor,
+    Choice, ChoiceKey, Confirm, LineType, Message, MessageKind, Nodes, Selection, TypingSpeedFactor,
 };
 
 use std::borrow::Cow;
@@ -26,6 +28,7 @@ pub enum View<'a> {
     Message(MessageView<'a>),
     Confirm(ConfirmView<'a>),
     Choice(ChoiceView<'a>),
+    Selection(SelectionView<'a>),
 }
 
 impl<'a> View<'a> {
@@ -36,6 +39,7 @@ impl<'a> View<'a> {
             View::Message(mv) => View::Message(mv.into_owned()),
             View::Confirm(cv) => View::Confirm(cv.into_owned()),
             View::Choice(cv) => View::Choice(cv.into_owned()),
+            View::Selection(sv) => View::Selection(sv.into_owned()),
         }
     }
 }
@@ -59,6 +63,9 @@ impl View<'_> {
                     View::Confirm(Self::confirm_view(engine, data, confirm))
                 }
                 LineType::Choice(choice) => View::Choice(Self::choice_view(engine, data, choice)),
+                LineType::Selection(selection) => {
+                    View::Selection(Self::selection_view(engine, data, selection))
+                }
                 _ => todo!("Unimplemented line type"),
             }
         }
@@ -147,7 +154,7 @@ impl View<'_> {
         let cs = data.visiting_state_or_panic::<ChoiceState>();
 
         let choices = cs
-            .texts
+            .texts()
             .iter()
             .map(|(key, texts)| {
                 let text = texts.get(engine.config().language());
@@ -159,15 +166,11 @@ impl View<'_> {
             .as_ref()
             .and_then(|options| options.default.as_ref().map(|d| Cow::Borrowed(d)));
         let timeout = choice.options.as_ref().and_then(|options| options.timeout);
-        let selected = cs.selected.as_ref().map(|s| Cow::Borrowed(&s.choice_key));
+        let selected = cs.selected().map(|s| Cow::Borrowed(&s.choice_key));
 
         // The timeout counts from when the message completed, or from the visit without one.
         let remaining = timeout.map(|timeout| {
-            let started_at = cs
-                .message_state
-                .as_ref()
-                .and_then(|message_state| message_state.completed_at())
-                .unwrap_or(cs.visited_at());
+            let started_at = cs.message().completed_at().unwrap_or(cs.visited_at());
             timeout
                 .as_duration()
                 .saturating_sub(data.clock.now().since(started_at))
@@ -177,10 +180,46 @@ impl View<'_> {
             options
                 .message
                 .as_ref()
-                .map(|message| Self::message_view(engine, data, message, cs.message_state.as_ref()))
+                .map(|message| Self::message_view(engine, data, message, cs.message().state()))
         });
 
         ChoiceView::new(choices, default, timeout, remaining, selected, message)
+    }
+
+    fn selection_view<'a>(
+        engine: &'a Engine,
+        data: &'a Data,
+        selection: &'a Selection,
+    ) -> SelectionView<'a> {
+        let ss = data.visiting_state_or_panic::<SelectionState>();
+
+        let items = ss
+            .texts()
+            .iter()
+            .map(|(key, texts)| {
+                let text = texts.get(engine.config().language());
+                let range = ss.range(key).expect("every item has a range");
+                SelectionItem::new(
+                    Cow::Borrowed(key),
+                    Cow::Borrowed(text),
+                    ss.quantity(key),
+                    range,
+                )
+            })
+            .collect();
+        let message = selection
+            .message()
+            .map(|message| Self::message_view(engine, data, message, ss.message().state()));
+
+        SelectionView::new(
+            items,
+            ss.min(),
+            ss.max(),
+            ss.total_range(),
+            ss.committed().is_some(),
+            ss.is_rejected(),
+            message,
+        )
     }
 
     fn lifecycle(
@@ -238,15 +277,19 @@ impl View<'_> {
 pub enum Selectable<'a> {
     Confirm(Option<(&'a str, &'a str)>),
     Choice(Vec<(&'a ChoiceKey, &'a str)>),
+    /// A selection's items, with their quantities and ranges, while they can be changed.
+    Selection(&'a [SelectionItem<'a>]),
 }
 
 impl View<'static> {
-    /// The message shown, if any: a message's, a confirm's, or a choice's `options.message`.
+    /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
+    /// `options.message`.
     fn shown_message(&self) -> Option<&MessageView<'_>> {
         match &self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(&confirm_view.message_view),
             View::Choice(choice_view) => choice_view.message_view().as_ref(),
+            View::Selection(selection_view) => selection_view.message_view().as_ref(),
             _ => None,
         }
     }
@@ -276,6 +319,10 @@ impl View<'static> {
                 .message_view()
                 .as_ref()
                 .map(|message_view| message_view.visible_str()),
+            View::Selection(selection_view) => selection_view
+                .message_view()
+                .as_ref()
+                .map(|message_view| message_view.visible_str()),
             _ => None,
         }
     }
@@ -286,6 +333,10 @@ impl View<'static> {
             View::Confirm(confirm_view) => confirm_view
                 .is_available()
                 .then_some(Selectable::Confirm(confirm_view.responses())),
+            View::Selection(selection_view) => selection_view
+                .items_available()
+                .filter(|_| !selection_view.is_committed())
+                .map(Selectable::Selection),
             _ => None,
         }
     }
@@ -316,6 +367,7 @@ impl View<'static> {
         match &self {
             View::Message(_) | View::Confirm(_) => true,
             View::Choice(choice_view) => choice_view.has_message(),
+            View::Selection(selection_view) => selection_view.has_message(),
             _ => false,
         }
     }
@@ -328,6 +380,10 @@ impl View<'static> {
                 .message_view()
                 .as_ref()
                 .map_or(false, |message_view| message_view.is_finished()),
+            View::Selection(selection_view) => selection_view
+                .message_view()
+                .as_ref()
+                .is_some_and(|message_view| message_view.is_finished()),
             _ => false,
         }
     }
@@ -343,6 +399,12 @@ impl View<'static> {
     pub fn has_available_choice(&self) -> bool {
         matches!(self, View::Choice(choice) if choice.is_available())
     }
+
+    /// Whether a selection's items can be selected now: its message, if any, has completed,
+    /// and it has not been committed.
+    pub fn has_available_selection(&self) -> bool {
+        matches!(self, View::Selection(selection) if selection.is_available() && !selection.is_committed())
+    }
 }
 
 // These methods may not need.
@@ -355,6 +417,10 @@ impl View<'static> {
         matches!(self, View::Choice(_))
     }
 
+    pub fn is_selection(&self) -> bool {
+        matches!(self, View::Selection(_))
+    }
+
     pub fn is_terminated(&self) -> bool {
         matches!(self, View::Terminated(_))
     }
@@ -364,6 +430,14 @@ impl View<'static> {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(&confirm_view.message_view),
             View::Choice(choice_view) => choice_view.message_view().as_ref(),
+            View::Selection(selection_view) => selection_view.message_view().as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn as_selection(&self) -> Option<&SelectionView<'_>> {
+        match &self {
+            View::Selection(selection_view) => Some(selection_view),
             _ => None,
         }
     }

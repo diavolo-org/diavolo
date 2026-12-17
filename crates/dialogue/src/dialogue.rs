@@ -505,6 +505,37 @@ nodes:
     }
 
     #[test]
+    fn parse_selection_checks_initial_and_min_against_the_items() {
+        let raw_dialogue =
+            "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      initial: ['1', '2']\n";
+        let error = only_validation_error(raw_dialogue.parse());
+        assert_eq!(
+            error.to_string(),
+            "Selection initial '2' is not one of the selection keys at main[0] (line 3, column 5)"
+        );
+
+        let raw_dialogue = "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      min: 3\n";
+        let error = only_validation_error(raw_dialogue.parse());
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::SelectionMinAboveItems { min: 3, count: 2 }
+        ));
+
+        let raw_dialogue = "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      initial: ['1']\n      min: 2\n      max: 5\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_ok());
+
+        let raw_dialogue = "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      quantity:\n        items:\n          '2': { max: 3 }\n      initial: { '3': 0 }\n";
+        let error = raw_dialogue.parse::<Dialogue>().unwrap_err().to_string();
+        assert!(
+            error.contains("Selection initial '3' is not one of the selection keys")
+                && error.contains(
+                    "Selection quantity.items has '2', which is not one of the selection keys"
+                ),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn javascript_with_a_syntax_error_is_a_parse_error() {
         // Each broken line comes after `exit: 0`, so it would never be reached when run.
         for (lines, expected) in [

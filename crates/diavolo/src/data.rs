@@ -124,7 +124,7 @@ impl Data {
     }
 
     pub(crate) fn complete_message_or_panic(&mut self, view: &View) {
-        use super::line_state::{ChoiceState, MessageState};
+        use super::line_state::{ChoiceState, MessageState, SelectionState};
         let now = self.clock.now();
         match view {
             View::Message(_) => {
@@ -138,7 +138,15 @@ impl Data {
             }
             View::Choice(_) => {
                 self.visiting_state_mut_or_panic::<ChoiceState>()
-                    .complete_message_or_panic(now);
+                    .message_mut()
+                    .try_complete(now)
+                    .expect("The choice should have a message to complete");
+            }
+            View::Selection(_) => {
+                self.visiting_state_mut_or_panic::<SelectionState>()
+                    .message_mut()
+                    .try_complete(now)
+                    .expect("The selection should have a message to complete");
             }
             _ => panic!("No message to complete in the current view"),
         }

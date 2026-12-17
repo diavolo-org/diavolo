@@ -69,6 +69,12 @@ impl Serialize for Line {
                     map.serialize_entry("options", options)?;
                 }
             }
+            LineType::Selection(selection) => {
+                map.serialize_entry(key, &selection.texts)?;
+                if let Some(options) = &selection.options {
+                    map.serialize_entry("options", options)?;
+                }
+            }
             LineType::Eval(eval) => map.serialize_entry(key, eval)?,
             LineType::Goto(goto) => map.serialize_entry(key, goto)?,
             LineType::Call(call) => {
@@ -212,6 +218,10 @@ where
             texts: map.next_value()?,
             options: None,
         }),
+        LineKind::Selection => LineType::Selection(Selection {
+            texts: map.next_value()?,
+            options: None,
+        }),
         // A script is only a string: `eval: true` is most likely a mistake for a quoted
         // string, so say so rather than give serde's bare "invalid type".
         LineKind::Eval => {
@@ -336,6 +346,9 @@ impl<'de> DeserializeSeed<'de> for OptionsSeed<'_> {
             }
             LineType::Choice(choice) => {
                 choice.options = Some(strict::not_null(deserializer)?);
+            }
+            LineType::Selection(selection) => {
+                selection.options = Some(strict::not_null(deserializer)?);
             }
             other => check_options_allowed(other.kind())?,
         }
@@ -567,7 +580,7 @@ mod tests {
         for (yaml, expected) in [
             (
                 "id: a\n",
-                "one of 'message', 'confirm', 'choice', 'eval', 'goto', 'call', 'return' or 'exit' must be present",
+                "one of 'message', 'confirm', 'choice', 'selection', 'eval', 'goto', 'call', 'return' or 'exit' must be present",
             ),
             (
                 "eval: x\ngoto: 0\n",
@@ -585,11 +598,11 @@ mod tests {
             ),
             (
                 "eval: x\noptions: {}\n",
-                "'options' can only be used with 'message', 'confirm' or 'choice', not with 'eval'",
+                "'options' can only be used with 'message', 'confirm', 'choice' or 'selection', not with 'eval'",
             ),
             (
                 "options: {}\ngoto: 0\n",
-                "'options' can only be used with 'message', 'confirm' or 'choice', not with 'goto'",
+                "'options' can only be used with 'message', 'confirm', 'choice' or 'selection', not with 'goto'",
             ),
             ("eval: x\nwhen: y\n", "unexpected key: when"),
         ] {
@@ -735,5 +748,89 @@ options:
             Some(Duration::from_secs(10))
         );
         assert!(options.message.is_some());
+    }
+
+    #[test]
+    fn selection_round_trips() {
+        let yaml = r#"
+selection:
+  sword: Sword
+  shield: Shield
+options:
+  message:
+    texts: Pick.
+  initial:
+  - shield
+  min: 1
+  max: 2
+"#
+        .trim_start();
+        assert_round_trip(yaml);
+        // Options written before the kind's key are read the same.
+        let options_first = "options:\n  max: 1\nselection: [a, b]\n";
+        let LineType::Selection(selection) = parse(options_first).r#type else {
+            panic!("not a selection line");
+        };
+        assert_eq!((selection.min(), selection.max()), (0, 1));
+
+        let LineType::Selection(selection) = parse(yaml).r#type else {
+            panic!("not a selection line");
+        };
+        assert_eq!(selection.initial().len(), 1);
+        assert_eq!(selection.initial()[0].0.as_str(), "shield");
+        assert_eq!(selection.initial()[0].1, 1);
+        assert_eq!((selection.min(), selection.max()), (1, 2));
+        assert!(selection.message().is_some());
+
+        let LineType::Selection(selection) = parse("selection: [a, b, c]\n").r#type else {
+            panic!("not a selection line");
+        };
+        assert!(selection.initial().is_empty());
+        assert_eq!((selection.min(), selection.max()), (0, 3));
+        assert!(!selection.has_quantity());
+        let a = "0".parse().unwrap();
+        assert_eq!(
+            selection.quantity_bounds(&a),
+            QuantityBounds::SELECTED_OR_NOT
+        );
+    }
+
+    #[test]
+    fn selection_with_quantity_round_trips() {
+        let yaml = r#"
+selection:
+  potion: Potion
+  ether: Ether
+options:
+  quantity:
+    min: -20
+    max: 20
+    items:
+      ether:
+        min: 0
+        max: 5
+  initial:
+    potion: -3
+    ether: 0
+"#
+        .trim_start();
+        assert_round_trip(yaml);
+
+        let LineType::Selection(selection) = parse(yaml).r#type else {
+            panic!("not a selection line");
+        };
+        assert!(selection.has_quantity());
+        let potion = "potion".parse().unwrap();
+        let ether = "ether".parse().unwrap();
+        assert_eq!(
+            selection.quantity_bounds(&potion).fixed().unwrap(),
+            QuantityRange { min: -20, max: 20 }
+        );
+        assert_eq!(
+            selection.quantity_bounds(&ether).fixed().unwrap(),
+            QuantityRange { min: 0, max: 5 }
+        );
+        // A quantity of 0 selects nothing.
+        assert_eq!(selection.initial(), vec![(&potion, -3)]);
     }
 }

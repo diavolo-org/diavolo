@@ -21,6 +21,12 @@ pub enum ValidationErrorKind {
     SystemMessageWithOwner { owner: Owner },
     #[error("Choice default '{default}' is not one of the choice keys")]
     ChoiceDefaultNotFound { default: String },
+    #[error("Selection initial '{key}' is not one of the selection keys")]
+    SelectionInitialNotFound { key: String },
+    #[error("Selection quantity.items has '{key}', which is not one of the selection keys")]
+    SelectionQuantityItemNotFound { key: String },
+    #[error("Selection min {min} is above its {count} items, so it could never be committed")]
+    SelectionMinAboveItems { min: usize, count: usize },
     #[error("Duplicate line id '{id}' (first defined at {first})")]
     DuplicateLineId { id: String, first: LineLocation },
     #[error("goto target '{target}' is not a line of node '{node}'")]
@@ -186,7 +192,9 @@ impl<'a> IntoIterator for &'a ValidationErrors {
 
 impl Dialogue {
     /// Checks what the format alone cannot, in one pass over the lines: owners within
-    /// `actor.count`, choice defaults that are choice keys, line ids unique within their node
+    /// `actor.count`, choice defaults and selection initials and quantity items that are their
+    /// line's keys, selection
+    /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
     /// and fixed `call`s that give the called node's params their args.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
@@ -234,6 +242,34 @@ impl Dialogue {
                         {
                             report(ValidationErrorKind::ChoiceDefaultNotFound {
                                 default: default.to_string(),
+                            });
+                        }
+                    }
+                    // A selection's `options.initial` and `options.quantity.items` must be its
+                    // keys, and `options.min` must leave it possible to commit.
+                    LineType::Selection(selection) => {
+                        let options = selection.options.as_ref();
+                        let initial = options.into_iter().flat_map(|o| o.initial.quantities());
+                        for (key, _) in initial {
+                            if !selection.texts.contains_key(key) {
+                                report(ValidationErrorKind::SelectionInitialNotFound {
+                                    key: key.to_string(),
+                                });
+                            }
+                        }
+                        let quantity = selection.quantity();
+                        for key in quantity.into_iter().flat_map(|q| q.item_keys()) {
+                            if !selection.texts.contains_key(key) {
+                                report(ValidationErrorKind::SelectionQuantityItemNotFound {
+                                    key: key.to_string(),
+                                });
+                            }
+                        }
+                        let count = selection.texts.len();
+                        if selection.min() > count {
+                            report(ValidationErrorKind::SelectionMinAboveItems {
+                                min: selection.min(),
+                                count,
                             });
                         }
                     }

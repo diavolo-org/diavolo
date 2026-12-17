@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/dialogue.schema.json",
   "title": "diavolo dialogue",
-  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, goto and call targets, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
+  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
   "type": "object",
   "additionalProperties": false,
   "required": ["nodes"],
@@ -88,12 +88,13 @@
     },
 
     "line": {
-      "description": "A line has exactly one of: message, choice, confirm, eval, goto, call, return, exit.",
+      "description": "A line has exactly one of: message, choice, selection, confirm, eval, goto, call, return, exit.",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/messageLine" },
         { "$ref": "#/$defs/confirmLine" },
         { "$ref": "#/$defs/choiceLine" },
+        { "$ref": "#/$defs/selectionLine" },
         { "$ref": "#/$defs/evalLine" },
         { "$ref": "#/$defs/gotoLine" },
         { "$ref": "#/$defs/callLine" },
@@ -189,6 +190,17 @@
         "if": { "$ref": "#/$defs/lineIf" },
         "choice": { "$ref": "#/$defs/choiceTexts" },
         "options": { "$ref": "#/$defs/choiceOptions" }
+      }
+    },
+    "selectionLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selection"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "selection": { "$ref": "#/$defs/choiceTexts" },
+        "options": { "$ref": "#/$defs/selectionOptions" }
       }
     },
     "evalLine": {
@@ -385,14 +397,7 @@
       "properties": {
         "message": {
           "description": "A message shown with the choices. Its text goes under `texts`.",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["texts"],
-          "properties": {
-            "texts": { "$ref": "#/$defs/texts" },
-            "owner": { "$ref": "#/$defs/owner" },
-            "options": { "$ref": "#/$defs/messageOptions" }
-          }
+          "$ref": "#/$defs/optionsMessage"
         },
         "default": {
           "description": "Choice key selected when the timeout expires. Must be one of the choice keys (a string, also for list choices, e.g. '1').",
@@ -404,6 +409,124 @@
           "minimum": 0,
           "exclusiveMaximum": 18446744073709551616
         }
+      }
+    },
+
+    "selectionOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "description": "A message shown with the items. Its text goes under `texts`.",
+          "$ref": "#/$defs/optionsMessage"
+        },
+        "quantity": {
+          "description": "Lets each item take a quantity in a range, not only 0 or 1. 0 leaves an item unselected, so every range must include it.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "description": "The least quantity of every item (default 0).",
+              "$ref": "#/$defs/quantityMin"
+            },
+            "max": {
+              "description": "The most quantity of every item (default 1).",
+              "$ref": "#/$defs/quantityMax"
+            },
+            "items": {
+              "description": "The range of some items, by key, in place of `min` and `max`. A bound an item leaves out is the line's. Each key must be one of the selection keys.",
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/choiceKey" },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "min": { "$ref": "#/$defs/quantityMin" },
+                  "max": { "$ref": "#/$defs/quantityMax" }
+                }
+              }
+            },
+            "total": {
+              "description": "The range of the sum of every item's quantity, negative ones included. Unlike an item's range it need not include 0. Where both ends are numbers, `min` must not be above `max`.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min": { "$ref": "#/$defs/quantityBound" },
+                "max": { "$ref": "#/$defs/quantityBound" }
+              }
+            }
+          }
+        },
+        "initial": {
+          "description": "What is selected when the line is reached: a list of keys without `quantity`, a map of key to quantity with it. Each key must be one of the selection keys, each quantity in its item's range, and no more than `max` items selected.",
+          "oneOf": [
+            {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/choiceKey" }
+            },
+            {
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/choiceKey" },
+              "additionalProperties": { "$ref": "#/$defs/quantity" }
+            }
+          ]
+        },
+        "min": {
+          "description": "How many items must be selected to commit. Not above `max`, nor above the number of items.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max": {
+          "description": "How many items may be selected at once.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "valid": {
+          "description": "JavaScript expression evaluated when the player commits, with the quantities about to be committed as `self.selected` and `self.quantities`: false refuses the commit, true lets it through. Any other value is an error.",
+          "$ref": "#/$defs/jsCode"
+        }
+      }
+    },
+
+    "quantity": {
+      "description": "A quantity of a selection item: an integer that JavaScript holds exactly.",
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+
+    "quantityBound": {
+      "description": "A quantity, or a JavaScript expression evaluated when the line is reached, whose value must be one.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity" },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+    "quantityMin": {
+      "description": "The least quantity of an item: a number not above 0, or a JavaScript expression evaluated when the line is reached, whose value must be such an integer.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity", "maximum": 0 },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+    "quantityMax": {
+      "description": "The most quantity of an item: a number not below 0, or a JavaScript expression evaluated when the line is reached, whose value must be such an integer.",
+      "oneOf": [
+        { "$ref": "#/$defs/quantity", "minimum": 0 },
+        { "$ref": "#/$defs/jsCode" }
+      ]
+    },
+
+    "optionsMessage": {
+      "description": "A message written in a line's `options`: its text goes under `texts`, and it accepts `owner` and the same `options` as a message line.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texts"],
+      "properties": {
+        "texts": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/messageOptions" }
       }
     }
   }

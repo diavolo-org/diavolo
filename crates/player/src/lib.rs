@@ -13,7 +13,7 @@ pub use diavolo::dialogue::{
 pub use diavolo::language_tags;
 pub use diavolo::{
     ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, InvalidConfigValue,
-    TypingConfig, View,
+    SelectionView, TotalRange, TypingConfig, View,
 };
 
 use diavolo::{DialogueCtx, Runner};
@@ -305,7 +305,7 @@ impl Player {
                         // The view also changes while the list stays the same (e.g. every tick
                         // of a choice's countdown); keep the cursor where the user left it.
                         self.selectable_list = match (self.selectable_list.take(), next) {
-                            (Some(old), Some(mut next)) if old.r#type == next.r#type => {
+                            (Some(old), Some(mut next)) if old.is_same_list(&next) => {
                                 next.state = old.state;
                                 Some(next)
                             }
@@ -348,6 +348,36 @@ impl Player {
                 tracing::trace!("Ignoring {input:?} without a choice/confirm list");
                 None
             }
+            Input::Increase | Input::Decrease | Input::Commit => {
+                let Some(ListType::Selection(selection_list)) =
+                    self.selectable_list.as_ref().map(|list| &list.r#type)
+                else {
+                    tracing::trace!("Ignoring {input:?} without a selection");
+                    return None;
+                };
+                let ra = match input {
+                    Input::Commit => RunnerAction::Commit,
+                    _ => {
+                        let selected = self
+                            .selectable_list
+                            .as_ref()
+                            .and_then(SelectableList::selected);
+                        let Some(item) = selected.and_then(|idx| selection_list.item(idx)) else {
+                            return None;
+                        };
+                        let step = if matches!(input, Input::Increase) {
+                            1
+                        } else {
+                            -1
+                        };
+                        RunnerAction::SetQuantity(
+                            item.key.clone(),
+                            item.quantity().saturating_add(step),
+                        )
+                    }
+                };
+                self.dispatch_action(ra)
+            }
             Input::ToggleFastForward | Input::Skip | Input::Advance | Input::Confirm => {
                 let ra = match input {
                     Input::ToggleFastForward => RunnerAction::ToggleFastForward,
@@ -371,26 +401,48 @@ impl Player {
                                     let key = choice_list.selected_key(selected_idx);
                                     RunnerAction::Select(key.clone())
                                 }
+                                ListType::Selection(selection_list) => {
+                                    let item = selection_list
+                                        .item(selected_idx)
+                                        .expect("the cursor is on an item");
+                                    RunnerAction::SetQuantity(
+                                        item.key.clone(),
+                                        item.toggled_quantity(),
+                                    )
+                                }
                             }
                         })
                         .expect("selectable_list must be present when confirming selectable"),
                     _ => unreachable!(),
                 };
-                let moves_on = !matches!(ra, RunnerAction::Skip | RunnerAction::ToggleFastForward);
-                let dispatched = self
-                    .runner
-                    .as_mut()
-                    .expect("runner must be present when dispatching action")
-                    .dispatch(ra);
-                // The next line may be another choice that has already expired (e.g. with a
-                // zero timeout), which never shows a view that has not; report it again.
-                if dispatched && moves_on {
-                    self.timeout_reported = false;
-                }
-                // Show the action's effect without letting time pass.
-                dispatched.then_some(Input::Tick(Duration::ZERO))
+                self.dispatch_action(ra)
             }
         }
+    }
+
+    /// Dispatches `ra` to the runner, and returns the tick that shows its effect, if it was
+    /// accepted.
+    fn dispatch_action(&mut self, ra: diavolo::Action) -> Option<Input> {
+        use diavolo::Action as RunnerAction;
+        let moves_on = !matches!(
+            ra,
+            RunnerAction::Skip
+                | RunnerAction::ToggleFastForward
+                | RunnerAction::SetQuantity(..)
+                | RunnerAction::SetSelected(..)
+        );
+        let dispatched = self
+            .runner
+            .as_mut()
+            .expect("runner must be present when dispatching action")
+            .dispatch(ra);
+        // The next line may be another choice that has already expired (e.g. with a
+        // zero timeout), which never shows a view that has not; report it again.
+        if dispatched && moves_on {
+            self.timeout_reported = false;
+        }
+        // Show the action's effect without letting time pass.
+        dispatched.then_some(Input::Tick(Duration::ZERO))
     }
 }
 
@@ -425,14 +477,27 @@ pub enum Input {
     ///
     /// Ignored when there is no list or no item at the index.
     Hover(usize),
-    /// Confirms the item under the cursor of the choice/confirm list.
+    /// Confirms the item under the cursor of the choice/confirm list. On a selection, toggles
+    /// the item under the cursor: selects it with quantity 1 (-1 for an item that can only go
+    /// below 0), or unselects it.
     Confirm,
     /// Moves the cursor to the item at this index and confirms it (e.g. a click or a tap on
     /// the item): [`Input::Hover`] followed by [`Input::Confirm`].
     ///
     /// Ignored when there is no list or no item at the index. Indexes follow the list's
-    /// order, as in [`SelectableList::texts`]; for a confirm, 0 is yes and 1 is no.
+    /// order, as in [`SelectableList::texts`]; for a confirm, 0 is yes and 1 is no. For a
+    /// selection, confirming toggles the item rather than picking it.
     Select(usize),
+    /// Raises the quantity of the selection item under the cursor by one. Ignored without a
+    /// selection, or where the item's range, `max` or the total do not allow it.
+    Increase,
+    /// Lowers the quantity of the selection item under the cursor by one; down to 0 unselects
+    /// it, and below 0 is allowed where its range is (e.g. selling).
+    Decrease,
+    /// Commits the selection, which moves on. Ignored without a selection, or while `min` or
+    /// the total are not met. Where `options.valid` refuses it, the selection stays and
+    /// [`SelectionView::is_rejected`](diavolo::SelectionView::is_rejected) says so.
+    Commit,
 }
 
 /// Direction of [`Input::MoveCursor`], in the order of the list's items.
@@ -610,6 +675,89 @@ nodes:
             Input::Tick(FRAME),
             Input::Confirm,
         ]
+    }
+
+    const SHOP: &str = r#"
+nodes:
+  main:
+  - selection:
+      potion: Potion
+      ether: Ether
+      junk: Junk
+    options:
+      quantity:
+        max: 3
+        items:
+          junk: { min: -2, max: 0 }
+        total: { max: 3 }
+  - exit: '(prev.quantities.potion ?? 0) * 10 + (prev.quantities.junk ?? 0) + 2'
+"#;
+
+    fn quantities(player: &Player) -> Vec<i64> {
+        match player.selectable_list().map(|list| &list.r#type) {
+            Some(ListType::Selection(list)) => {
+                list.items.iter().map(|item| item.quantity()).collect()
+            }
+            other => panic!("not a selection: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn selection_items_are_toggled_changed_and_committed() {
+        let (mut player, session) = Player::new();
+        let id = run(
+            &mut player,
+            RawDialogueData::new(SHOP),
+            vec![Input::Tick(FRAME)],
+        );
+        assert_eq!(quantities(&player), [0, 0, 0]);
+        // Confirm selects the item under the cursor.
+        player.dispatch(Input::Confirm);
+        assert_eq!(quantities(&player), [1, 0, 0]);
+
+        player.dispatch(Input::Increase);
+        player.dispatch(Input::MoveCursor(Direction::Next));
+        // The cursor stays on its item while the quantities change.
+        player.dispatch(Input::Increase);
+        assert_eq!(player.selectable_list().unwrap().selected(), Some(1));
+        assert_eq!(quantities(&player), [2, 1, 0]);
+        // The total is at its max.
+        player.dispatch(Input::Increase);
+        assert_eq!(quantities(&player), [2, 1, 0]);
+        player.dispatch(Input::Confirm);
+        assert_eq!(quantities(&player), [2, 0, 0]);
+
+        // An item that only goes below 0 toggles to -1.
+        player.dispatch(Input::Select(2));
+        player.dispatch(Input::Decrease);
+        assert_eq!(quantities(&player), [2, 0, -2]);
+        player.dispatch(Input::Decrease);
+        assert_eq!(quantities(&player), [2, 0, -2]);
+
+        player.dispatch(Input::Commit);
+        assert!(player.selectable_list().is_none());
+        assert_eq!(*view(&player), View::Terminated(20));
+        assert_eq!(
+            events_except_view(&session),
+            [started(id), finished(id, 20)]
+        );
+    }
+
+    #[test]
+    fn selection_inputs_are_ignored_elsewhere() {
+        let (mut player, _session) = Player::new();
+        run(
+            &mut player,
+            RawDialogueData::new(CHOICE),
+            vec![Input::Tick(FRAME)],
+        );
+        for input in [Input::Increase, Input::Decrease, Input::Commit] {
+            player.dispatch(input);
+        }
+        assert!(matches!(
+            player.selectable_list().map(|list| &list.r#type),
+            Some(ListType::Choice(_))
+        ));
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
     ArgChange, ArgValue, ChoiceKey, Direction, EndReason, Input, ListType, PlayId, RawDialogueData,
-    RestartArgs, SelectableList, View,
+    RestartArgs, SelectableList, SelectionView, TotalRange, View,
 };
 
 pub mod prelude {
@@ -269,7 +269,8 @@ impl DialogueView {
     ///
     /// 文字送り中なら全文表示 ([`Input::Skip`])、選択肢・確認が出ていればカーソル位置で決定
     /// ([`Input::Confirm`])、それ以外は次へ ([`Input::Advance`])。会話が無い・終わっている
-    /// ときは `None`。
+    /// ときは `None`。複数選択 (selection) では、カーソル位置の項目の選択・解除
+    /// ([`Input::Confirm`]) になる。確定は [`Input::Commit`] を別に送る。
     pub fn accept_input(&self) -> Option<Input> {
         if self.selectable_list.is_some() {
             return Some(Input::Confirm);
@@ -282,8 +283,22 @@ impl DialogueView {
                 .message_view()
                 .as_ref()
                 .is_some_and(|message| !message.is_completed()),
+            // 項目を選べるようになるまでは、メッセージの文字送りと同じ。
+            View::Selection(selection) => selection
+                .message_view()
+                .as_ref()
+                .is_some_and(|message| !message.is_completed()),
         };
         Some(if typing { Input::Skip } else { Input::Advance })
+    }
+
+    /// 複数選択 (selection) の項目を変えられる状態か。このときだけ [`Input::Increase`] /
+    /// [`Input::Decrease`] / [`Input::Commit`] が意味を持つ。
+    pub fn is_selecting(&self) -> bool {
+        matches!(
+            self.selectable_list.as_ref().map(|list| &list.r#type),
+            Some(ListType::Selection(_))
+        )
     }
 }
 

@@ -6,6 +6,8 @@
 //!
 //! - Enter / Space / 画面のクリック: 文字送りを飛ばす・次へ・決定
 //! - 上下キー / マウスオーバー: 選択肢のカーソル移動、クリック: その選択肢に決定
+//! - まとめ買い (複数選択): Enter で項目の選択・解除、左右キーで数の増減、Tab で確定。
+//!   所持金が足りなければ確定できず、その旨を出す
 //! - Ctrl (押している間): 早送り
 //! - P: ポーズ切り替え (`Time<Virtual>` を止める。会話もゲームと一緒に止まる)、R: 最初から (今の所持金で) やり直し
 //! - 選択肢を 15 秒放っておくと既定の選択肢 (Leave) で進み、`DialogueChoiceTimedOut` を受けて
@@ -269,9 +271,18 @@ fn draw_choices(
         return;
     }
     let selectable = view.selectable_list.as_ref();
-    let texts: Vec<String> = selectable
-        .map(|list| list.texts().into_iter().map(str::to_owned).collect())
-        .unwrap_or_default();
+    // 複数選択では、選んだ項目に数を添える。
+    let texts: Vec<String> = match selectable.map(|list| &list.r#type) {
+        Some(ListType::Selection(selection)) => (selection.items.iter())
+            .map(|item| match item.quantity() {
+                0 => item.text().to_owned(),
+                n => format!("{}  x{n}", item.text()),
+            })
+            .collect(),
+        _ => selectable
+            .map(|list| list.texts().into_iter().map(str::to_owned).collect())
+            .unwrap_or_default(),
+    };
     let selected = selectable.and_then(SelectableList::selected);
 
     if *shown != texts {
@@ -331,6 +342,21 @@ fn draw_status(view: Res<DialogueView>, mut status: Single<&mut Text, With<Statu
             (Some(View::Choice(choice)), Some(Input::Confirm)) if choice.has_timeout() => {
                 let seconds = choice.remaining_time().as_secs_f32().ceil();
                 format!("Choose one ({seconds:.0}s left, then the default is picked)")
+            }
+            (Some(View::Selection(selection)), Some(Input::Confirm)) => {
+                let total = selection.total();
+                if selection.is_rejected() {
+                    format!("You can't afford that ({total} items). Change the amounts.")
+                } else {
+                    format!(
+                        "{total} items. Enter: pick, Left/Right: amount, Tab: buy{}",
+                        if selection.can_commit() {
+                            ""
+                        } else {
+                            " (pick 1 to 6)"
+                        }
+                    )
+                }
             }
             (_, Some(Input::Confirm)) => "Choose one".to_owned(),
             (_, Some(Input::Advance)) => "Click or press Enter to continue".to_owned(),

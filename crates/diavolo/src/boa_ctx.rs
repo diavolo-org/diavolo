@@ -437,6 +437,40 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
+                            // Only once committed: the keys selected while waiting are not the
+                            // line's answer yet.
+                            VisitingCounting::Selection(state) => {
+                                if let Some(committed) = state.committed(frame) {
+                                    let keys = committed
+                                        .keys()
+                                        .map(|key| JsValue::from(js_string!(key.as_str())));
+                                    let value = JsArray::from_iter(keys, context);
+                                    line_obj.set(js_string!("selected"), value, true, context)?;
+
+                                    // Only the selected items, in the order of the items.
+                                    let quantities =
+                                        JsObject::with_object_proto(context.intrinsics());
+                                    for (key, quantity) in &committed.items {
+                                        // A quantity is within ±2^53 - 1, so this is exact.
+                                        let value = JsValue::from(*quantity as f64);
+                                        quantities.set(
+                                            js_string!(key.as_str()),
+                                            value,
+                                            true,
+                                            context,
+                                        )?;
+                                    }
+                                    let key = js_string!("quantities");
+                                    line_obj.set(key, quantities, true, context)?;
+
+                                    let key = js_string!("selected_at");
+                                    let value = Self::create_date(
+                                        data.clock.to_system_time(committed.committed_at),
+                                        context,
+                                    )?;
+                                    line_obj.set(key, value, true, context)?;
+                                }
+                            }
                             VisitingCounting::Eval(_state) => {}
                             VisitingCounting::Goto(state) => {
                                 // As written in a dialogue file: a number for an index, a

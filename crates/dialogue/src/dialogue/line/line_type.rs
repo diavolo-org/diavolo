@@ -6,6 +6,7 @@ mod exit;
 mod goto;
 mod message;
 mod r#return;
+mod selection;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{
@@ -21,6 +22,10 @@ pub use message::{
     FontProperties, Listeners, Message, MessageKind, MessageOptions, Owner, TypingSpeedFactor,
 };
 pub use r#return::Return;
+pub use selection::{
+    ItemQuantity, MAX_QUANTITY, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
+    Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, TotalQuantity,
+};
 
 use std::fmt;
 
@@ -32,6 +37,7 @@ pub enum LineType {
     Message(Message),
     Confirm(Confirm),
     Choice(Choice),
+    Selection(Selection),
     // TODO: Add an `Input` line type (not yet designed).
     Eval(Eval),
     // TODO: Add `Event` and `Use` line types (not yet designed).
@@ -47,6 +53,7 @@ impl LineType {
             LineType::Message(_) => LineKind::Message,
             LineType::Confirm(_) => LineKind::Confirm,
             LineType::Choice(_) => LineKind::Choice,
+            LineType::Selection(_) => LineKind::Selection,
             LineType::Eval(_) => LineKind::Eval,
             LineType::Goto(_) => LineKind::Goto,
             LineType::Call(_) => LineKind::Call,
@@ -55,13 +62,15 @@ impl LineType {
         }
     }
 
-    /// The message the line shows: a `message`'s, a `confirm`'s, or a `choice`'s
-    /// `options.message`. `None` for a choice without one and for the other kinds.
+    /// The message the line shows: a `message`'s, a `confirm`'s, or a `choice`'s or a
+    /// `selection`'s `options.message`. `None` for a choice or a selection without one and for
+    /// the other kinds.
     pub fn message(&self) -> Option<&Message> {
         match self {
             LineType::Message(message) => Some(message),
             LineType::Confirm(confirm) => Some(&confirm.message),
             LineType::Choice(choice) => choice.message(),
+            LineType::Selection(selection) => selection.message(),
             _ => None,
         }
     }
@@ -76,6 +85,7 @@ pub enum LineKind {
     Message,
     Confirm,
     Choice,
+    Selection,
     Eval,
     Goto,
     Call,
@@ -85,10 +95,11 @@ pub enum LineKind {
 
 impl LineKind {
     /// Every kind, in the order error messages list them.
-    pub const ALL: [LineKind; 8] = [
+    pub const ALL: [LineKind; 9] = [
         LineKind::Message,
         LineKind::Confirm,
         LineKind::Choice,
+        LineKind::Selection,
         LineKind::Eval,
         LineKind::Goto,
         LineKind::Call,
@@ -102,6 +113,7 @@ impl LineKind {
             LineKind::Message => "message",
             LineKind::Confirm => "confirm",
             LineKind::Choice => "choice",
+            LineKind::Selection => "selection",
             LineKind::Eval => "eval",
             LineKind::Goto => "goto",
             LineKind::Call => "call",
@@ -124,7 +136,7 @@ impl LineKind {
     pub const fn allows_options(self) -> bool {
         matches!(
             self,
-            LineKind::Message | LineKind::Confirm | LineKind::Choice
+            LineKind::Message | LineKind::Confirm | LineKind::Choice | LineKind::Selection
         )
     }
 }

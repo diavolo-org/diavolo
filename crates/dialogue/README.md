@@ -152,6 +152,7 @@ Every line has exactly one of these keys, which decides its type:
 |---|---|---|
 | `message` | Shows a message. | `owner`, `options` |
 | `choice` | Shows choices and waits for a selection. | `options` |
+| `selection` | Shows items to select any number of, and waits for them to be committed. | `options` |
 | `confirm` | Asks a yes/no question. | `owner`, `options` |
 | `eval` | Runs a JavaScript statement. | |
 | `goto` | Jumps to a line in the current node. | |
@@ -283,6 +284,93 @@ A choice key is always a string, also in expressions. For a list choice, compare
 
 The selected key is available as `lines.<id>.selected`.
 
+### `selection`
+
+Items are written as a [`choice`](#choice)'s are, with the same keys. The player selects and unselects items, as many as `options.max` at once, then commits once at least `options.min` are selected.
+
+```yaml
+- selection:
+    sword: 剣
+    shield: 盾
+    potion: 薬
+  options:
+    message:
+      texts: 持っていく物を二つまで選んでください
+    initial: [potion]
+    min: 1
+    max: 2
+```
+
+| Key | Description |
+|---|---|
+| `options.message` | A message shown with the items, as a choice's. The items can be selected once it has been shown in full. |
+| `options.quantity` | Lets each item take a quantity, not only be selected or not (see below). |
+| `options.initial` | What is selected when the line is reached: a list of keys, or with `quantity` a map of key to quantity. Each key must be one of the keys, written once, and no more than `max` selected. |
+| `options.min` | How many items must be selected to commit (default 0). Not above `max`, nor above the number of items. |
+| `options.max` | How many items may be selected at once (default: every item). At least 1. |
+
+The committed keys are available as `lines.<id>.selected`, an array in the order the items are written (`["sword", "potion"]`), so `lines.<id>.selected.includes("sword")` tells whether one was committed.
+
+#### Why a selection is a line
+
+Choosing what to take on a journey, whom to bring along, which evidence to present, or what to buy and sell in a shop is a dialogue too. The game puts a question, the player answers, and the answer decides what happens next. Only the type of the answer changes:
+
+| Line | Answer |
+|---|---|
+| `confirm` | yes or no |
+| `choice` | one key |
+| `selection` | a quantity for each key |
+
+Games usually build these as screens of their own, apart from the dialogue, for they need their own layout and their own data. Yet to the player, the shopkeeper's greeting, the purchase and "not enough gold" are one conversation. A selection line keeps them together, and splits the work this way:
+
+- **The dialogue decides what is asked**: the items, how many of each may be taken (`quantity`), how many in all (`min`, `max`, `quantity.total`), and which answers are refused (`valid`). The runner keeps the state and enforces these rules, so every host gets them right the same way.
+- **The game carries the answer out, and draws it**: a commit only records the answer, as `lines.<id>.selected` and `lines.<id>.quantities`. Changing the inventory or the gold is up to later lines (`eval`) or the host. How the items look (a list, a grid, icons, prices) is up to the host too, which reads them from the view.
+
+#### Quantities
+
+Each item of a selection has a quantity: an integer, 0 when it is not selected. Without `options.quantity` it is 0 or 1. With it, it is any integer in the item's range, negative ones included: a shop can let the player buy (`20`) or sell (`-20`) in one line.
+
+```yaml
+- selection:
+    potion: ポーション
+    ether: エーテル
+  options:
+    quantity:
+      min: -inventory.potion        # sell as many as the player has
+      max: 20
+      items:
+        ether: { min: 0, max: 'Math.floor(gold / 50)' }
+    initial: { potion: 3 }
+```
+
+| Key | Description |
+|---|---|
+| `options.quantity.min` | The least quantity of every item (default 0). Not above 0. |
+| `options.quantity.max` | The most quantity of every item (default 1). Not below 0. |
+| `options.quantity.items` | The range of some items, by key, with `min` and `max`; a bound left out is the line's. |
+| `options.quantity.total` | The range of the sum of every item's quantity, negative ones included, with `min` and `max` (each optional, unbounded where left out). |
+
+Every range includes 0, which leaves an item unselected, and lies within ±9007199254740991 (`Number.MAX_SAFE_INTEGER`). `options.min` and `options.max` count the items selected, whatever their quantities.
+
+A bound written as a string is a JavaScript [expression](#expressions), evaluated each time the line is reached, once for the line's own `min` and `max` and once for each item's: a shop's range can follow what the player has. Its value must be an integer within that range, `min` not above 0 and `max` not below it, or reaching the line is an error. A quantity in `initial` is checked against the bounds written as numbers when the dialogue is read; against one written as an expression, it is brought within the range when the line is reached (an initial `potion: -3` with `min: -inventory.potion` starts at `-1` when the player has one).
+
+`options.quantity.total` bounds the sum of the quantities: buying 5 and selling 3 sums to 2. Unlike an item's range it need not include 0 (`min: 1` makes the player take something), and its ends may be expressions too. The player cannot change a quantity so that the sum moves further outside the range, or jumps over it to the other side, and cannot commit until it is within. A sum outside from the start (e.g. with `min: 1` and nothing selected) may only move toward it.
+
+`options.valid` is a JavaScript expression evaluated when the player commits, after `min`, `max` and `total` are met, for what they cannot say, such as a price: in it, `self.selected` and `self.quantities` are what is about to be committed. `false` refuses the commit and the selection stays open (the host can tell the player why); `true` commits. Any other value is an error.
+
+```yaml
+- selection:
+    potion: ポーション (50G)
+    ether: エーテル (200G)
+  options:
+    quantity:
+      max: 9
+      total: { max: bag.room }
+    valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0)'
+```
+
+The committed quantities are available as `lines.<id>.quantities`, an object of key to quantity holding only the selected items, in the order they are written (`{"potion": -3}`). `selected` holds the same keys.
+
 ### `confirm`
 
 ```yaml
@@ -407,6 +495,9 @@ Each line object has:
 | `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
 | `selected` | `choice` | Selected choice key, a string (`"0"` for the first item of a list choice). |
 | `selected_at` | `choice` | `Date` of the selection. |
+| `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |
+| `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
+| `selected_at` | `selection` | `Date` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |

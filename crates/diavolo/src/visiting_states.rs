@@ -1,6 +1,7 @@
 use super::clock::Timestamp;
 use super::line_state::call::Returned;
 use super::line_state::choice::Selected;
+use super::line_state::selection::Committed;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::state_machine::call_stack::{CallParams, FrameId};
@@ -69,16 +70,22 @@ impl VisitingStates {
             }
             VisitingCounting::Choice(states) => {
                 let (choice_texts, texts) = evaluated_line.into_choice_or_panic();
-                let state = match texts {
-                    Some(texts) => ChoiceState::new_with_message(
-                        choice_texts,
-                        initial_fast_forward,
-                        texts,
-                        now,
-                    ),
-                    None => ChoiceState::new(choice_texts, now),
-                };
-                states.push(frame, state)
+                states.push(frame, ChoiceState::new(
+                    initial_fast_forward,
+                    choice_texts,
+                    texts,
+                    now,
+                ))
+            }
+            VisitingCounting::Selection(states) => {
+                let (item_texts, texts, bounds) = evaluated_line.into_selection_or_panic();
+                states.push(frame, SelectionState::new(
+                    initial_fast_forward,
+                    item_texts,
+                    texts,
+                    bounds,
+                    now,
+                ))
             }
             VisitingCounting::Eval(states) => {
                 states.push(frame, EvalState::new(evaluated_line.into_eval_or_panic(), now))
@@ -208,6 +215,7 @@ impl DerefMut for LineVisits {
 pub(crate) enum VisitingCounting {
     Message(LineStates<MessageState>),
     Choice(LineStates<ChoiceState>),
+    Selection(LineStates<SelectionState>),
     Confirm(LineStates<ConfirmState>),
     Eval(LineStates<EvalState>),
     Goto(LineStates<GotoState>),
@@ -222,6 +230,7 @@ impl VisitingCounting {
             VisitingCounting::Message(s) => !s.is_empty(),
             VisitingCounting::Confirm(s) => !s.is_empty(),
             VisitingCounting::Choice(s) => !s.is_empty(),
+            VisitingCounting::Selection(s) => !s.is_empty(),
             VisitingCounting::Eval(s) => !s.is_empty(),
             VisitingCounting::Goto(s) => !s.is_empty(),
             VisitingCounting::Call(s) => !s.is_empty(),
@@ -235,6 +244,7 @@ impl VisitingCounting {
             VisitingCounting::Message(s) => s.len(),
             VisitingCounting::Confirm(s) => s.len(),
             VisitingCounting::Choice(s) => s.len(),
+            VisitingCounting::Selection(s) => s.len(),
             VisitingCounting::Eval(s) => s.len(),
             VisitingCounting::Goto(s) => s.len(),
             VisitingCounting::Call(s) => s.len(),
@@ -250,6 +260,7 @@ impl VisitingCounting {
             VisitingCounting::Message(s) => s.count_in(frame),
             VisitingCounting::Confirm(s) => s.count_in(frame),
             VisitingCounting::Choice(s) => s.count_in(frame),
+            VisitingCounting::Selection(s) => s.count_in(frame),
             VisitingCounting::Eval(s) => s.count_in(frame),
             VisitingCounting::Goto(s) => s.count_in(frame),
             VisitingCounting::Call(s) => s.count_in(frame),
@@ -265,6 +276,7 @@ impl From<&LineType> for VisitingCounting {
             LineType::Message(_) => VisitingCounting::Message(MessageStates::default()),
             LineType::Confirm(_) => VisitingCounting::Confirm(ConfirmStates::default()),
             LineType::Choice(_) => VisitingCounting::Choice(ChoiceStates::default()),
+            LineType::Selection(_) => VisitingCounting::Selection(SelectionStates::default()),
             LineType::Eval(_) => VisitingCounting::Eval(EvalStates::default()),
             LineType::Goto(_) => VisitingCounting::Goto(GotoStates::default()),
             LineType::Call(_) => VisitingCounting::Call(CallStates::default()),
@@ -342,6 +354,7 @@ impl<T: LineState> LineStates<T> {
 type MessageStates = LineStates<MessageState>;
 type ConfirmStates = LineStates<ConfirmState>;
 type ChoiceStates = LineStates<ChoiceState>;
+type SelectionStates = LineStates<SelectionState>;
 type EvalStates = LineStates<EvalState>;
 type GotoStates = LineStates<GotoState>;
 type CallStates = LineStates<CallState>;
@@ -357,7 +370,13 @@ impl ConfirmStates {
 
 impl ChoiceStates {
     pub(crate) fn selected(&self, frame: FrameId) -> Option<&Selected> {
-        self.latest(frame).and_then(|s| s.selected.as_ref())
+        self.latest(frame).and_then(|s| s.selected())
+    }
+}
+
+impl SelectionStates {
+    pub(crate) fn committed(&self, frame: FrameId) -> Option<&Committed> {
+        self.latest(frame).and_then(|s| s.committed())
     }
 }
 

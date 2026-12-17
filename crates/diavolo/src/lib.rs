@@ -31,5 +31,6 @@ pub use dialogue_ctx::{
 };
 pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
+pub use line_state::TotalRange;
 pub use runner::{Action, Runner};
-pub use view::{Selectable, View};
+pub use view::{Selectable, SelectionItem, SelectionView, View};

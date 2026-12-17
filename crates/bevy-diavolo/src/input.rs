@@ -31,13 +31,21 @@ pub struct DialogueBindings {
     /// `false` の間は入力を読まない (メニューを開いている間など)。
     pub enabled: bool,
     /// 決定。表示中のものに応じて、文字送り中なら全文表示 ([`Input::Skip`])、
-    /// 選択肢・確認ならカーソル位置で決定 ([`Input::Confirm`])、それ以外は次へ
-    /// ([`Input::Advance`]) になる。
+    /// 選択肢・確認ならカーソル位置で決定 ([`Input::Confirm`])、複数選択ならカーソル位置の
+    /// 項目の選択・解除、それ以外は次へ ([`Input::Advance`]) になる。
     pub accept: Binding,
     /// カーソルを前の項目へ。
     pub previous: Binding,
     /// カーソルを次の項目へ。
     pub next: Binding,
+    /// 複数選択 (selection) で、カーソル位置の項目の数を 1 増やす。複数選択の表示中は、
+    /// ここに割り当てたボタンを [`DialogueBindings::next`] としては読まない。
+    pub increase: Binding,
+    /// 複数選択で、カーソル位置の項目の数を 1 減らす。複数選択の表示中は、ここに割り当てた
+    /// ボタンを [`DialogueBindings::previous`] としては読まない。
+    pub decrease: Binding,
+    /// 複数選択を確定する ([`Input::Commit`])。
+    pub commit: Binding,
     /// 早送り。[`DialogueBindings::fast_forward_mode`] で押している間か切り替えかを選ぶ。
     pub fast_forward: Binding,
     pub fast_forward_mode: FastForwardMode,
@@ -58,6 +66,15 @@ impl Default for DialogueBindings {
             next: Binding::default()
                 .keys([KeyCode::ArrowDown, KeyCode::ArrowRight])
                 .gamepad_buttons([GamepadButton::DPadDown, GamepadButton::DPadRight]),
+            increase: Binding::default()
+                .keys([KeyCode::ArrowRight])
+                .gamepad_buttons([GamepadButton::DPadRight]),
+            decrease: Binding::default()
+                .keys([KeyCode::ArrowLeft])
+                .gamepad_buttons([GamepadButton::DPadLeft]),
+            commit: Binding::default()
+                .keys([KeyCode::Tab])
+                .gamepad_buttons([GamepadButton::Start]),
             fast_forward: Binding::default()
                 .keys([KeyCode::ControlLeft, KeyCode::ControlRight])
                 .gamepad_buttons([GamepadButton::RightTrigger]),
@@ -74,6 +91,9 @@ impl DialogueBindings {
             accept: Binding::default(),
             previous: Binding::default(),
             next: Binding::default(),
+            increase: Binding::default(),
+            decrease: Binding::default(),
+            commit: Binding::default(),
             fast_forward: Binding::default(),
             fast_forward_mode: FastForwardMode::Hold,
         }
@@ -113,6 +133,24 @@ impl Binding {
     pub fn gamepad_buttons(mut self, buttons: impl IntoIterator<Item = GamepadButton>) -> Self {
         self.gamepad_buttons.extend(buttons);
         self
+    }
+
+    /// `self` から `other` にもあるボタンを除いたもの。
+    fn without(&self, other: &Binding) -> Binding {
+        Binding {
+            keys: (self.keys.iter())
+                .filter(|key| !other.keys.contains(key))
+                .copied()
+                .collect(),
+            mouse_buttons: (self.mouse_buttons.iter())
+                .filter(|button| !other.mouse_buttons.contains(button))
+                .copied()
+                .collect(),
+            gamepad_buttons: (self.gamepad_buttons.iter())
+                .filter(|button| !other.gamepad_buttons.contains(button))
+                .copied()
+                .collect(),
+        }
     }
 }
 
@@ -196,11 +234,34 @@ fn read_input(
         }
     }
 
-    if buttons.just_pressed(&bindings.previous) {
+    // 複数選択では、増減に割り当てたボタン (既定では左右) を増減に使い、カーソル移動には使わない。
+    let selecting = view.is_selecting();
+    let (previous, next) = if selecting {
+        let adjust = |binding: &Binding| {
+            binding
+                .without(&bindings.increase)
+                .without(&bindings.decrease)
+        };
+        (adjust(&bindings.previous), adjust(&bindings.next))
+    } else {
+        (bindings.previous.clone(), bindings.next.clone())
+    };
+    if buttons.just_pressed(&previous) {
         commands.write(Input::MoveCursor(Direction::Previous).into());
     }
-    if buttons.just_pressed(&bindings.next) {
+    if buttons.just_pressed(&next) {
         commands.write(Input::MoveCursor(Direction::Next).into());
+    }
+    if selecting {
+        if buttons.just_pressed(&bindings.decrease) {
+            commands.write(Input::Decrease.into());
+        }
+        if buttons.just_pressed(&bindings.increase) {
+            commands.write(Input::Increase.into());
+        }
+        if buttons.just_pressed(&bindings.commit) {
+            commands.write(Input::Commit.into());
+        }
     }
     if buttons.just_pressed(&bindings.accept)
         && let Some(input) = view.accept_input()

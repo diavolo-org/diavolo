@@ -180,6 +180,40 @@ fn valid_cases_are_accepted() {
         ),
         ("choice float timeout", in_main("- choice: [a]\n  options:\n    timeout: 2.5")),
         ("choice large timeout", in_main("- choice: [a]\n  options:\n    timeout: 1e19")),
+        ("selection list", in_main("- selection: [a, b]")),
+        (
+            "selection options",
+            in_main_2actors(
+                "- selection:\n    sword: Sword\n    shield: Shield\n  options:\n    message:\n      texts: Pick\n      owner: 0\n    initial: [shield]\n    min: 1\n    max: 2",
+            ),
+        ),
+        ("selection min 0", in_main("- selection: [a]\n  options:\n    min: 0")),
+        (
+            "selection quantity",
+            in_main(
+                "- selection:\n    potion: Potion\n    ether: Ether\n  options:\n    quantity:\n      min: -20\n      max: 20\n      items:\n        ether: { min: 0, max: 5 }\n    initial: { potion: -3, ether: 0 }",
+            ),
+        ),
+        (
+            "selection quantity expressions",
+            in_main(
+                "- selection: [a, b]\n  options:\n    quantity:\n      min: '-inventory.potion'\n      max: 20\n      items:\n        '1': { max: 'Math.floor(gold / 50)' }\n    initial: { '0': 3 }",
+            ),
+        ),
+        (
+            "selection total and valid",
+            in_main(
+                "- selection: [a, b]\n  options:\n    quantity:\n      min: -9\n      max: 9\n      total: { min: -3, max: 'bag.room' }\n    valid: 'gold >= 50 * (self.quantities[\"0\"] ?? 0)'",
+            ),
+        ),
+        (
+            "selection total without 0",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      total: { min: 1, max: 1 }"),
+        ),
+        (
+            "selection quantity bounds left out",
+            in_main("- selection: [a]\n  options:\n    quantity: {}"),
+        ),
         ("eval", in_main("- eval: score += 1")),
         ("goto number", in_main("- goto: 0")),
         ("goto id", in_main("- id: top\n  goto: top")),
@@ -471,6 +505,83 @@ fn invalid_cases_are_rejected() {
             in_main("- confirm: OK?\n  options:\n    response: Y"),
         ),
         ("choice empty list", in_main("- choice: []")),
+        ("selection empty list", in_main("- selection: []")),
+        (
+            "selection quantity min above 0",
+            in_main("- selection: [a]\n  options:\n    quantity: { min: 1, max: 9 }"),
+        ),
+        (
+            "selection quantity max below 0",
+            in_main("- selection: [a]\n  options:\n    quantity: { min: -9, max: -1 }"),
+        ),
+        (
+            "selection quantity item min above 0",
+            in_main(
+                "- selection: [a]\n  options:\n    quantity:\n      items:\n        '0': { min: 1 }",
+            ),
+        ),
+        (
+            "selection quantity too large",
+            in_main("- selection: [a]\n  options:\n    quantity: { max: 9007199254740992 }"),
+        ),
+        (
+            "selection quantity empty expression",
+            in_main("- selection: [a]\n  options:\n    quantity: { max: '' }"),
+        ),
+        (
+            "selection quantity float",
+            in_main("- selection: [a]\n  options:\n    quantity: { max: 1.5 }"),
+        ),
+        (
+            "selection total float",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      total: { max: 2.5 }"),
+        ),
+        (
+            "selection total unknown key",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      total: { each: 1 }"),
+        ),
+        (
+            "selection valid not a string",
+            in_main("- selection: [a]\n  options:\n    valid: true"),
+        ),
+        (
+            "selection valid empty",
+            in_main("- selection: [a]\n  options:\n    valid: ' '"),
+        ),
+        (
+            "selection quantity unknown key",
+            in_main("- selection: [a]\n  options:\n    quantity: { step: 1 }"),
+        ),
+        (
+            "selection initial quantity string",
+            in_main(
+                "- selection: [a]\n  options:\n    quantity: { max: 9 }\n    initial: { '0': '2' }",
+            ),
+        ),
+        (
+            "selection with owner",
+            in_main("- selection: [a]\n  owner: 0"),
+        ),
+        (
+            "selection initial twice",
+            in_main("- selection: [a, b]\n  options:\n    initial: ['0', '0']"),
+        ),
+        (
+            "selection max 0",
+            in_main("- selection: [a]\n  options:\n    max: 0"),
+        ),
+        (
+            "selection min negative",
+            in_main("- selection: [a]\n  options:\n    min: -1"),
+        ),
+        (
+            "selection initial not a list",
+            in_main("- selection: [a]\n  options:\n    initial: '0'"),
+        ),
+        (
+            "selection with default",
+            in_main("- selection: [a]\n  options:\n    default: '0'"),
+        ),
         ("choice empty map", in_main("- choice: {}")),
         ("choice string", in_main("- choice: a")),
         ("choice item number", in_main("- choice: [1]")),
@@ -797,6 +908,44 @@ fn semantic_rules_are_parser_only() {
             "choice default not a key",
             in_main("- choice: [a, b]\n  options:\n    default: c"),
         ),
+        (
+            "selection initial not a key",
+            in_main("- selection: [a, b]\n  options:\n    initial: [c]"),
+        ),
+        (
+            "selection min above max",
+            in_main("- selection: [a, b]\n  options:\n    min: 2\n    max: 1"),
+        ),
+        (
+            "selection min above the items",
+            in_main("- selection: [a, b]\n  options:\n    min: 3"),
+        ),
+        (
+            "selection total min above max",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      total: { min: 3, max: 2 }"),
+        ),
+        (
+            "selection initial quantities without quantity",
+            in_main("- selection: [a, b]\n  options:\n    initial: { '0': 1 }"),
+        ),
+        (
+            "selection initial keys with quantity",
+            in_main("- selection: [a, b]\n  options:\n    quantity: { max: 9 }\n    initial: ['0']"),
+        ),
+        (
+            "selection initial quantity out of range",
+            in_main("- selection: [a, b]\n  options:\n    quantity: { max: 9 }\n    initial: { '0': 10 }"),
+        ),
+        (
+            "selection quantity item not a key",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      items:\n        b: { max: 2 }"),
+        ),
+        (
+            "selection initial above max",
+            in_main("- selection: [a, b]\n  options:\n    initial: ['0', '1']\n    max: 1"),
+        ),
+        // JSON Schema's `integer` takes 1.0, as JSON does not tell it from 1.
+        ("selection min with a decimal point", in_main("- selection: [a]\n  options:\n    min: 1.0")),
         (
             "duplicate line id",
             in_main("- id: a\n  eval: x\n- id: a\n  eval: y"),

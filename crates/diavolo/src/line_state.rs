@@ -4,6 +4,7 @@ pub(crate) mod confirm;
 pub(crate) mod eval;
 pub(crate) mod goto;
 pub(crate) mod message;
+pub(crate) mod optional_message;
 pub(crate) mod r#return;
 pub(crate) mod selection;
 
@@ -14,6 +15,8 @@ pub(crate) use eval::EvalState;
 pub(crate) use goto::GotoState;
 pub(crate) use message::MessageState;
 pub(crate) use r#return::ReturnState;
+pub(crate) use selection::SelectionState;
+pub use selection::TotalRange;
 
 use crate::visiting_states::{LineStates, VisitingCounting};
 

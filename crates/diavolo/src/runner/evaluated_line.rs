@@ -1,4 +1,5 @@
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+use crate::line_state::selection::SelectionBounds;
 use crate::state_machine::call_stack::CallParams;
 use boa_engine::JsValue;
 use dialogue::{GotoTarget, NodeKey};
@@ -6,6 +7,12 @@ use dialogue::{GotoTarget, NodeKey};
 pub(crate) enum EvaluatedLine {
     Message(EvaluatedTexts),
     Choice(EvaluatedChoiceTexts, Option<EvaluatedTexts>),
+    /// A selection's items and message, and its bounds as written.
+    Selection(
+        EvaluatedChoiceTexts,
+        Option<EvaluatedTexts>,
+        SelectionBounds,
+    ),
     Confirm(EvaluatedTexts, Option<EvaluatedResponse>),
     Eval(JsValue),
     /// The target after evaluation, and the index it resolved to in the current node.
@@ -27,6 +34,19 @@ impl EvaluatedLine {
         match self {
             EvaluatedLine::Choice(choice_texts, texts) => (choice_texts, texts),
             _ => panic!("Called into_choice on non-Choice EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_selection_or_panic(
+        self,
+    ) -> (
+        EvaluatedChoiceTexts,
+        Option<EvaluatedTexts>,
+        SelectionBounds,
+    ) {
+        match self {
+            EvaluatedLine::Selection(texts, message, bounds) => (texts, message, bounds),
+            _ => panic!("Called into_selection on non-Selection EvaluatedLine"),
         }
     }
 

@@ -11,8 +11,10 @@ pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLO
 pub use dialogue::line::{
     Call, CallArgs, CallTarget, Choice, ChoiceKey, ChoiceOptions, ChoiceTexts, Confirm,
     ConfirmOptions, ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval, Exit,
-    ExitValue, FontProperties, Goto, GotoTarget, GotoValue, Listeners, Message, MessageKind,
-    MessageOptions, Owner, ParseChoiceKeyError, ParseGotoTargetError, Return, Timeout,
+    ExitValue, FontProperties, Goto, GotoTarget, GotoValue, ItemQuantity, Listeners, MAX_QUANTITY,
+    Message, MessageKind, MessageOptions, Owner, ParseChoiceKeyError, ParseGotoTargetError,
+    QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return, Selection,
+    SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout, TotalQuantity,
     TypingSpeedFactor,
 };
 pub use dialogue::line::{

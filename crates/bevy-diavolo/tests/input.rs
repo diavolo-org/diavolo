@@ -34,6 +34,18 @@ nodes:
   - exit: 2
 "#;
 
+const SHOP: &str = r#"
+nodes:
+  main:
+  - selection:
+      potion: Potion
+      ether: Ether
+    options:
+      quantity:
+        max: 9
+  - exit: '(prev.quantities.potion ?? 0) * 10 + (prev.quantities.ether ?? 0)'
+"#;
+
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -135,6 +147,26 @@ fn arrows_move_the_cursor_and_accept_confirms() {
 
     tap(&mut app, KeyCode::Space);
     assert_eq!(exit_code(&mut app), Some(1));
+}
+
+#[test]
+fn selection_is_toggled_adjusted_with_left_and_right_and_committed() {
+    let mut app = app();
+    play(&mut app, SHOP);
+    tap(&mut app, KeyCode::Enter); // potion を 1 に
+    tap(&mut app, KeyCode::ArrowRight); // カーソルは動かず 2 に
+    tap(&mut app, KeyCode::ArrowRight);
+    tap(&mut app, KeyCode::ArrowLeft);
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::ArrowRight); // ether を 1 に
+    tap(&mut app, KeyCode::ArrowRight);
+    let view = app.world().resource::<DialogueView>();
+    assert!(view.is_selecting());
+    assert_eq!(view.selectable_list.as_ref().unwrap().selected(), Some(1));
+    assert_eq!(exit_code(&mut app), None);
+
+    tap(&mut app, KeyCode::Tab);
+    assert_eq!(exit_code(&mut app), Some(22));
 }
 
 #[test]
