@@ -63,6 +63,17 @@ impl PathError {
         }
     }
 
+    /// The error, inside the value at `path`.
+    pub(crate) fn under(mut self, path: &[Step]) -> Self {
+        self.path.insert_str(0, &path_string(path));
+        self
+    }
+
+    /// The error at the value at `path` itself.
+    pub(crate) fn at_path(path: &[Step], error: ValueError) -> Self {
+        Self::at(error).under(path)
+    }
+
     /// The error, inside the element `index` of a list.
     fn in_element(mut self, index: usize) -> Self {
         self.path.insert_str(0, &format!("[{index}]"));
@@ -86,7 +97,69 @@ impl fmt::Display for PathError {
     }
 }
 
+/// One step from a list, a map or a record to a value in it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Step {
+    /// The value of a key of a map, or of a field of a record.
+    Key(String),
+    /// The element at an index of a list.
+    Index(usize),
+}
+
+/// Written as in a [`PathError`]'s path: `.key`, `[2]`.
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::Key(key) => write!(f, ".{key}"),
+            Step::Index(index) => write!(f, "[{index}]"),
+        }
+    }
+}
+
+/// A path of steps written as in a [`PathError`]: `[2].reward`, empty for none.
+pub(crate) fn path_string(path: &[Step]) -> String {
+    path.iter().map(ToString::to_string).collect()
+}
+
+/// The type of the value at `path` in a value of type `ty`, `None` if the path does not fit
+/// the type (a key into a list, a field a record does not declare).
+pub(crate) fn type_at<'t>(
+    ty: &'t ParamType,
+    path: &[Step],
+    types: &'t Types,
+) -> Option<&'t ParamType> {
+    let Some((step, rest)) = path.split_first() else {
+        return Some(ty);
+    };
+    let inner = match (ty, step) {
+        (ParamType::List(inner), Step::Index(_)) | (ParamType::Map(inner), Step::Key(_)) => inner,
+        (ParamType::Record(name), Step::Key(field)) => &types.get(name)?.get(field)?.ty,
+        _ => return None,
+    };
+    type_at(inner, rest, types)
+}
+
 impl ArgValue {
+    /// The value at `path` in this one, if it has one there.
+    pub(crate) fn at(&self, path: &[Step]) -> Option<&ArgValue> {
+        path.iter()
+            .try_fold(self, |value, step| match (value, step) {
+                (ArgValue::List(values), Step::Index(index)) => values.get(*index),
+                (ArgValue::Object(values), Step::Key(key)) => values.get(key),
+                _ => None,
+            })
+    }
+
+    /// [`ArgValue::at`], to change it.
+    pub(crate) fn at_mut(&mut self, path: &[Step]) -> Option<&mut ArgValue> {
+        path.iter()
+            .try_fold(self, |value, step| match (value, step) {
+                (ArgValue::List(values), Step::Index(index)) => values.get_mut(*index),
+                (ArgValue::Object(values), Step::Key(key)) => values.get_mut(key),
+                _ => None,
+            })
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             ArgValue::String(s) => Some(s),
@@ -232,20 +305,22 @@ impl ArgValue {
         types: &Types,
         context: &mut Context,
     ) -> JsResult<Result<ArgValue, PathError>> {
+        let is_array = is_array(value, context)?;
         let mismatch = || {
             Ok(Err(PathError::at(ValueError::Type {
                 expected: expected(ty).to_owned(),
-                got: describe_js(value),
+                got: describe_js(value, is_array),
             })))
         };
         let object = value.as_object();
         match (ty, object) {
-            (ParamType::List(inner), Some(object)) if object.is_array() => {
-                let array = JsArray::from_object(object.clone())?;
-                let length = array.length(context)?;
-                let mut values = Vec::with_capacity(length as usize);
+            (ParamType::List(inner), Some(object)) if is_array => {
+                // Read through `get`, not as a `JsArray`: it may be a proxy of a list arg.
+                let length = object.get(js_string!("length"), context)?;
+                let length = length.to_length(context)?;
+                let mut values = Vec::with_capacity(length.min(1024) as usize);
                 for index in 0..length {
-                    let element = array.get(index, context)?;
+                    let element = object.get(index, context)?;
                     match Self::from_js(&element, inner, types, context)? {
                         Ok(value) => values.push(value),
                         Err(error) => return Ok(Err(error.in_element(index as usize))),
@@ -253,7 +328,7 @@ impl ArgValue {
                 }
                 Ok(Ok(ArgValue::List(values)))
             }
-            (ParamType::Map(inner), Some(object)) if !object.is_array() => {
+            (ParamType::Map(inner), Some(object)) if !is_array => {
                 let mut map = IndexMap::new();
                 for (key, value) in own_entries(&object, context)? {
                     if let Err(error) = check_key(&key) {
@@ -268,7 +343,7 @@ impl ArgValue {
                 }
                 Ok(Ok(ArgValue::Object(map)))
             }
-            (ParamType::Record(name), Some(object)) if !object.is_array() => {
+            (ParamType::Record(name), Some(object)) if !is_array => {
                 let record = types
                     .get(name)
                     .expect("a dialogue declares its record types");
@@ -434,12 +509,36 @@ fn describe_json(value: &serde_json::Value) -> String {
 }
 
 /// A JS value in an error message: its type, an array told apart from other objects.
-fn describe_js(value: &JsValue) -> String {
-    match value.as_object() {
-        Some(object) if object.is_array() => "array".to_owned(),
-        _ if value.is_null() => "null".to_owned(),
-        _ => value.type_of().to_string(),
+fn describe_js(value: &JsValue, is_array: bool) -> String {
+    if is_array {
+        "array".to_owned()
+    } else if value.is_null() {
+        "null".to_owned()
+    } else {
+        value.type_of().to_string()
     }
+}
+
+/// Whether a JS value is an array, as `Array.isArray` says: a proxy of an array (such as a list
+/// arg's) is one too.
+pub(crate) fn is_array(value: &JsValue, context: &mut Context) -> JsResult<bool> {
+    let Some(object) = value.as_object() else {
+        return Ok(false);
+    };
+    if object.is_array() {
+        return Ok(true);
+    }
+    let is_array = context
+        .intrinsics()
+        .constructors()
+        .array()
+        .constructor()
+        .get(js_string!("isArray"), context)?;
+    let is_array = is_array
+        .as_callable()
+        .expect("Array.isArray is a function")
+        .call(&JsValue::undefined(), std::slice::from_ref(value), context)?;
+    Ok(is_array.to_boolean())
 }
 
 /// How a value of `ty` is described in error messages ("expects a safe integer").

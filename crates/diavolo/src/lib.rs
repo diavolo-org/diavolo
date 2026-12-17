@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod arg_proxy;
 mod arg_value;
 mod args_state;
 mod boa_ctx;

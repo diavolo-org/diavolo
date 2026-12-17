@@ -62,7 +62,7 @@
     "u8": { "type": "integer", "minimum": 0, "maximum": 255 },
 
     "paramVar": {
-      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. A `mut` list, map or record is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
+      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. A `mut` map or record can be written into; a list is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
       "type": "string",
       "pattern": "^(mut )?((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
     },

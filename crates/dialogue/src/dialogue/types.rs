@@ -94,6 +94,11 @@ impl RecordType {
         self.0.get(name)
     }
 
+    /// The position of the field named `name` among the fields, counted from 0.
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.0.get_index_of(name)
+    }
+
     /// The fields, in the order they are written.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&FieldName, &Field)> {
         self.0.iter()

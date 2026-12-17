@@ -153,14 +153,30 @@ An error says where in the value it is, as in ``arg 'quests' at [2].reward expec
 
 A record type must be declared, and must not contain itself, through its fields or theirs (`children: list<Tree>` in `Tree`). Neither may a field be `mut`: `mut` is written on a param, for the whole of its value.
 
-In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). They are frozen, down to their values: writing into one (`quests[0].reward = 5`, `bag.potion = 1`) has no effect, as assigning an immutable param has none. A `mut` one is changed by assigning a whole new value, which is then checked:
+In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). Reading a param twice gives the same object.
+
+A param that is not `mut` is frozen, down to its values: writing into it (`bag.potion = 1`) has no effect, as assigning it has none.
+
+A `mut` one can be written into, and each write is checked against its type, as an assignment of the whole param is:
 
 ```yaml
-- eval: quests = [...quests, { id: "new", reward: 10 }]
-- eval: bag = { ...bag, potion: (bag.potion ?? 0) + 1 }
+- eval: inventory.potion -= 1
+- eval: player.bag.ether = 3
+- eval: player.quests[0].reward = 20
+- eval: delete inventory.herb
 ```
 
-Reading a param twice gives the same object until it changes. The host is told of a change with the whole new value.
+- A key of a map can be set or `delete`d. A field of a record can be set, and `delete`d only if it is optional.
+- A list is changed only by assigning a whole new value to the param, or to the field or key that holds it: writing an element or the `length` of a list, `push` and `splice` included, throws. A map or a record in a list can be written into.
+- `Object.defineProperty`, `Object.freeze` and `Object.setPrototypeOf` throw: a value is changed only by assignment.
+- A write that does not fit the type throws, and changes nothing.
+
+```yaml
+- eval: player.quests = [...player.quests, { id: "new", reward: 10 }]
+- eval: quests = quests.filter(q => q.id !== "done")
+```
+
+An object read from a `mut` param always shows the param's current value there, even after the param is assigned a new value. The host is told of a change with the whole new value of the param, even when only one of its values was written.
 
 ### Node params
 

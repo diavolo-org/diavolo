@@ -7,7 +7,8 @@
 //! setter just records the change, and the host collects it afterwards with
 //! [`ArgsState::take_changes`] (exposed as `Runner::take_arg_changes`).
 
-use super::arg_value::{ArgValue, PathError};
+use super::arg_proxy::arg_proxy;
+use super::arg_value::{ArgValue, PathError, Step, path_string, type_at};
 use super::data::Data;
 use dialogue::{ParamType, ParamVar, Types};
 
@@ -207,6 +208,60 @@ impl ArgsState {
         Ok(())
     }
 
+    /// The value at `path` in the arg `key`, if it has one there.
+    pub(crate) fn value_at(&self, key: &str, path: &[Step]) -> Option<&ArgValue> {
+        self.get(key)?.at(path)
+    }
+
+    /// Sets the value of `name` in the map or record at `path` in the `mut` arg `key` to `new`,
+    /// or removes it for `None`, and records the change of the arg. `new` is already checked
+    /// against its type, and only an optional field of a record is removed.
+    ///
+    /// Fails if the arg has no map or record at `path` any more (it was assigned another value
+    /// since the path was read).
+    pub(crate) fn set_in(
+        &mut self,
+        key: &str,
+        path: &[Step],
+        name: &str,
+        new: Option<ArgValue>,
+    ) -> Result<(), String> {
+        let slot = self.slots.get_mut(key).expect("only args are changed");
+        let record = match type_at(slot.var.param_type(), path, &self.types) {
+            Some(ParamType::Record(record)) => self.types.get(record),
+            _ => None,
+        };
+        let gone = || format!("arg '{key}' has no value at {} any more", path_string(path));
+        let Some(ArgValue::Object(values)) = slot.value.at(path) else {
+            return Err(gone());
+        };
+        if values.get(name) == new.as_ref() {
+            return Ok(());
+        }
+        // The value before the first change since the last `take_changes`.
+        let old = (!self.pending.contains_key(key)).then(|| slot.value.clone());
+        let Some(ArgValue::Object(values)) = slot.value.at_mut(path) else {
+            return Err(gone());
+        };
+        match new {
+            Some(new) => {
+                values.insert(name.to_owned(), new);
+                // A record's fields stay in the order its type declares them.
+                if let Some(record) = record {
+                    values.sort_by_cached_key(|field, _| record.index_of(field));
+                }
+            }
+            None => {
+                values.shift_remove(name);
+            }
+        }
+        slot.revision += 1;
+        if let Some(old) = old {
+            self.pending.insert(key.to_owned(), old);
+        }
+        Ok(())
+    }
+
     /// Assigns a value from JS, already checked against the arg's declared type by
     /// [`js_to_arg`].
     fn set_from_js(&mut self, key: &str, new: ArgValue) {
@@ -252,38 +307,27 @@ impl ArgsState {
     ) -> JsResult<()> {
         let data_for_getter = data.clone();
         let key_for_getter = key.to_owned();
-        // The copy given to JS last, and the revision of the value it copies.
-        let cache = JsObject::with_null_proto();
-        // SAFETY: the closure captures only `Rc<RefCell<Data>>` and `String`. Arg values are
-        // stored as `ArgValue`, so no GC-managed value is captured; the cached copy is a
-        // traced capture.
-        let getter = unsafe {
-            NativeFunction::from_closure_with_captures(
-                move |_this, _args, cache: &JsObject, context| {
-                    let (value, revision) = {
-                        let data = data_for_getter.borrow();
-                        let Some(slot) = data.args.slots.get(&key_for_getter) else {
-                            return Ok(JsValue::undefined());
-                        };
-                        if !slot.value.is_compound() {
-                            let value = slot.value.clone();
-                            drop(data);
-                            return value.to_js(context);
-                        }
-                        let revision = slot.revision as f64;
-                        if cache.get(js_string!("revision"), context)?.as_number() == Some(revision)
-                        {
-                            return cache.get(js_string!("value"), context);
-                        }
-                        (slot.value.clone(), revision)
-                    };
-                    let value = value.to_js(context)?;
-                    cache.set(js_string!("revision"), revision, true, context)?;
-                    cache.set(js_string!("value"), value.clone(), true, context)?;
-                    Ok(value)
-                },
-                cache,
-            )
+        // A `mut` list, map or record is a proxy of the arg, which can be written into (see
+        // `arg_proxy`); any other value is copied.
+        let getter = if var.is_mutable() && !var.param_type().is_scalar() {
+            let proxies = JsObject::with_null_proto();
+            let proxy = arg_proxy(
+                data.clone(),
+                key,
+                var.param_type(),
+                types.clone(),
+                &proxies,
+                context,
+            )?;
+            // SAFETY: the closure captures nothing; the proxy is a traced capture.
+            unsafe {
+                NativeFunction::from_closure_with_captures(
+                    |_this, _args, proxy: &JsObject, _context| Ok(proxy.clone().into()),
+                    proxy,
+                )
+            }
+        } else {
+            Self::copying_getter(data_for_getter, key_for_getter)
         };
 
         let mut descriptor = PropertyDescriptor::builder()
@@ -316,6 +360,48 @@ impl ArgsState {
             .global_object()
             .define_property_or_throw(js_string!(key), descriptor, context)?;
         Ok(())
+    }
+
+    /// The getter of an arg given to JS as a copy: a scalar, or a list, a map or a record that
+    /// is not `mut`, frozen (see [`ArgValue::to_js`]). The copy is kept until the value changes,
+    /// so that reading the arg twice gives the same object.
+    fn copying_getter(
+        data_for_getter: Rc<RefCell<Data>>,
+        key_for_getter: String,
+    ) -> NativeFunction {
+        // The copy given to JS last, and the revision of the value it copies.
+        let cache = JsObject::with_null_proto();
+        // SAFETY: the closure captures only `Rc<RefCell<Data>>` and `String`. Arg values are
+        // stored as `ArgValue`, so no GC-managed value is captured; the cached copy is a
+        // traced capture.
+        unsafe {
+            NativeFunction::from_closure_with_captures(
+                move |_this, _args, cache: &JsObject, context| {
+                    let (value, revision) = {
+                        let data = data_for_getter.borrow();
+                        let Some(slot) = data.args.slots.get(&key_for_getter) else {
+                            return Ok(JsValue::undefined());
+                        };
+                        if !slot.value.is_compound() {
+                            let value = slot.value.clone();
+                            drop(data);
+                            return value.to_js(context);
+                        }
+                        let revision = slot.revision as f64;
+                        if cache.get(js_string!("revision"), context)?.as_number() == Some(revision)
+                        {
+                            return cache.get(js_string!("value"), context);
+                        }
+                        (slot.value.clone(), revision)
+                    };
+                    let value = value.to_js(context)?;
+                    cache.set(js_string!("revision"), revision, true, context)?;
+                    cache.set(js_string!("value"), value.clone(), true, context)?;
+                    Ok(value)
+                },
+                cache,
+            )
+        }
     }
 }
 
@@ -624,6 +710,57 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "arg 'n' expects a safe integer, got 9007199254740992"
+        );
+    }
+
+    #[test]
+    fn changes_in_place_are_coalesced_like_assignments() {
+        let dialogue: dialogue::Dialogue =
+            "types:\n  Item:\n    n: integer\n    note?: string\nparams:\n  bag: mut map<Item>\nnodes:\n  main: []\n"
+                .parse()
+                .unwrap();
+        let types = Rc::new(dialogue.types().clone());
+        let mut state = ArgsState::from_host(
+            dialogue.params(),
+            types,
+            &json!({"bag": {"potion": {"n": 1}}}),
+        )
+        .unwrap();
+        let potion = [Step::Key("potion".into())];
+        let original = state.get("bag").cloned().unwrap();
+
+        state.set_in("bag", &potion, "n", Some(2.into())).unwrap();
+        state.set_in("bag", &potion, "n", Some(1.into())).unwrap();
+        assert!(state.take_changes().is_empty(), "set back to its value");
+
+        state
+            .set_in("bag", &potion, "note", Some("new".into()))
+            .unwrap();
+        state.set_in("bag", &potion, "n", Some(3.into())).unwrap();
+        state.set_in("bag", &[], "potion", None).unwrap();
+        state
+            .set_in(
+                "bag",
+                &[],
+                "potion",
+                Some(original.at(&potion).unwrap().clone()),
+            )
+            .unwrap();
+        state
+            .set_in("bag", &potion, "note", Some("x".into()))
+            .unwrap();
+        let changes = state.take_changes();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].old, original);
+        // Fields stay in the order their type declares them.
+        assert_eq!(
+            changes[0].new.to_string(),
+            r#"{"potion":{"n":1,"note":"x"}}"#
+        );
+
+        assert_eq!(
+            state.set_in("bag", &[Step::Key("ether".into())], "n", Some(1.into())),
+            Err("arg 'bag' has no value at .ether any more".into())
         );
     }
 

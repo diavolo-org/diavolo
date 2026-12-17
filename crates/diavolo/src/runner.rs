@@ -633,7 +633,7 @@ nodes:
     }
 
     #[test]
-    fn test_compound_args_are_frozen_and_reassigned_whole() {
+    fn test_mut_maps_and_records_are_written_into() {
         let mut runner = runner_with_args(
             r#"
 types:
@@ -641,79 +641,116 @@ types:
     id: string
     reward: integer
     due?: integer
+  Player:
+    name: string
+    bag: map<integer>
+    quests: list<Quest>
 params:
-  quests: mut list<Quest>
-  bag: map<integer>
+  player: mut Player
+  fixed: map<integer>
 nodes:
   main:
   - eval: |
-      globalThis.same = quests === quests;
-      quests[0].reward = 999;
-      bag.potion = 0;
-      quests = [...quests, { id: "b", reward: 5 }];
+      globalThis.same = player === player && player.bag === player.bag;
+      globalThis.bag = player.bag;
+      player.bag.potion -= 1;
+      player.bag.ether = 3;
+      delete player.bag.herb;
+      player.quests[0].due = 5;
+      player.quests[0].reward = 20;
+      fixed.potion = 0;
   - call: show
     args:
-      quest: quests[1]
+      quest: player.quests[0]
   - confirm: OK?
   show:
     params:
       quest: Quest
     lines:
-    - eval: globalThis.shown = params.quest.reward
+    - eval: globalThis.shown = JSON.stringify(params.quest)
 "#,
-            r#"{"quests": [{"reward": 10, "id": "a"}], "bag": {"potion": 2}}"#,
+            r#"{"player": {"name": "a", "bag": {"potion": 2, "herb": 1}, "quests": [{"id": "q", "reward": 10}]}, "fixed": {"potion": 2}}"#,
         )
         .unwrap();
 
         runner.boa_ctx.eval_for_assert(
             r#"
-            assert(same, "reading an arg twice gives the same object");
-            assert(Object.isFrozen(quests) && Object.isFrozen(quests[0]), "frozen");
-            assert_eq(Object.getPrototypeOf(bag), null, "no prototype");
-            assert_eq(bag.potion, 2, "writing in place is ignored");
-            assert_eq(quests[0].reward, 10, "writing in place is ignored");
-            assert_eq(quests.length, 2, "reassigned");
-            assert_eq(quests[1].due, undefined, "an optional field left out is absent");
-            assert_eq(shown, 5, "a record param");
+            function throws(f, text) {
+                try { f(); } catch (e) { return e instanceof TypeError && e.message.includes(text); }
+                return false;
+            }
+            assert(same, "reading a value twice gives the same object");
+            assert_eq(Object.keys(player.bag).join(), "potion,ether", "keys");
+            assert_eq(bag.potion, 1, "a proxy read before shows the current value");
+            assert_eq(JSON.stringify(player.quests), '[{"id":"q","reward":20,"due":5}]', "fields in declared order");
+            assert_eq(shown, '{"id":"q","reward":20,"due":5}', "a proxy given as a call arg");
+            assert(Array.isArray(player.quests), "a list is an array");
+            assert_eq(player.quests.map(q => q.id).join(), "q", "array methods");
+            assert_eq([...player.quests].length, 1, "iterable");
+            assert_eq(Object.getPrototypeOf(player), null, "no prototype");
+            assert_eq("ether" in player.bag, true, "in");
+            assert_eq(fixed.potion, 2, "an immutable map is not written into");
+            assert(Object.isFrozen(fixed), "an immutable map is frozen");
+
+            assert(throws(() => player.quests.push({ id: "x", reward: 1 }),
+                "arg 'player' at .quests cannot be changed by writing into a list"), "push");
+            assert(throws(() => { player.quests[0] = { id: "x", reward: 1 }; }, "writing into a list"), "index");
+            assert(throws(() => { player.quests.length = 0; }, "writing into a list"), "length");
+            assert(throws(() => { player.bag.potion = "1"; },
+                "arg 'player' at .bag.potion expects a safe integer, got string"), "type");
+            assert(throws(() => { player.bag["a b"] = 1; }, "at .bag has a key that is no name"), "key");
+            assert(throws(() => { player.level = 1; },
+                "arg 'player' has field 'level', which type Player does not declare"), "field");
+            assert(throws(() => { delete player.name; }, "lacks field 'name' of type Player"), "delete");
+            assert(throws(() => Object.freeze(player.bag), "cannot be changed by defining"), "freeze");
+            assert_eq(player.bag.potion, 1, "a refused write changes nothing");
             "#,
         );
-        let quests = |json: &str| {
+
+        let player = |json: &str| {
             let value: serde_json::Value = serde_json::from_str(json).unwrap();
             let types = runner_types();
-            ArgValue::from_json(&value, &"list<Quest>".parse().unwrap(), &types).unwrap()
+            ArgValue::from_json(&value, &"Player".parse().unwrap(), &types).unwrap()
         };
         assert_eq!(
             runner.take_arg_changes(),
             vec![ArgChange {
-                key: "quests".into(),
-                old: quests(r#"[{"id": "a", "reward": 10}]"#),
-                new: quests(r#"[{"id": "a", "reward": 10}, {"id": "b", "reward": 5}]"#),
+                key: "player".into(),
+                old: player(
+                    r#"{"name": "a", "bag": {"potion": 2, "herb": 1}, "quests": [{"id": "q", "reward": 10}]}"#
+                ),
+                new: player(
+                    r#"{"name": "a", "bag": {"potion": 1, "ether": 3}, "quests": [{"id": "q", "reward": 20, "due": 5}]}"#
+                ),
             }]
+        );
+
+        // Assigning the whole arg keeps its proxy, which shows the new value.
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            const before = player;
+            player = { ...player, name: "b", quests: [] };
+            assert(before === player, "the same proxy");
+            assert_eq(before.name, "b", "it shows the new value");
+            assert_eq(before.bag.potion, 1, "the map was copied");
+            "#,
         );
         assert_eq!(
             runner.args_json(),
-            r#"{"quests":[{"id":"a","reward":10},{"id":"b","reward":5}],"bag":{"potion":2}}"#
+            r#"{"player":{"name":"b","bag":{"potion":1,"ether":3},"quests":[]},"fixed":{"potion":2}}"#
         );
-
-        runner.set_args(r#"{"bag": {"ether": 1}}"#).unwrap();
+        runner
+            .set_args(r#"{"player": {"name": "c", "bag": {}, "quests": []}}"#)
+            .unwrap();
         runner
             .boa_ctx
-            .eval_for_assert(r#"assert_eq(JSON.stringify(bag), '{"ether":1}', "host value");"#);
-        assert!(runner.take_arg_changes().is_empty());
-
-        let error = runner
-            .set_args(r#"{"quests": [{"id": 1, "reward": 1}]}"#)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "arg 'quests' at [0].id expects a string, got 1"
-        );
+            .eval_for_assert(r#"assert_eq(JSON.stringify(player.bag), "{}", "the host's value");"#);
     }
 
-    /// The types of [`test_compound_args_are_frozen_and_reassigned_whole`].
+    /// The types of [`test_mut_maps_and_records_are_written_into`].
     fn runner_types() -> dialogue::Types {
         let dialogue: Dialogue =
-            "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: integer\nnodes:\n  main: []\n"
+            "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: integer\n  Player:\n    name: string\n    bag: map<integer>\n    quests: list<Quest>\nnodes:\n  main: []\n"
                 .parse()
                 .unwrap();
         dialogue.types().clone()
