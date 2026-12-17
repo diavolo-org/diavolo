@@ -6,6 +6,7 @@ mod selection;
 pub use choice::{ChoiceItem, ChoiceView};
 pub use confirm::{ConfirmResponses, ConfirmView};
 use message::{MessageLifecycle, MessageView};
+use selection::SelectionStatus;
 pub use selection::{SelectionItem, SelectionView};
 
 use super::clock::Timestamp;
@@ -214,15 +215,15 @@ impl View<'_> {
             .message()
             .map(|message| Self::message_view(engine, data, message, ss.message().state()));
 
-        SelectionView::new(
-            items,
-            ss.min(),
-            ss.max(),
-            ss.total_range(),
-            ss.committed().is_some(),
-            ss.is_rejected(),
-            message,
-        )
+        let status = if ss.committed().is_some() {
+            SelectionStatus::Committed
+        } else if ss.is_rejected() {
+            SelectionStatus::Rejected
+        } else {
+            SelectionStatus::Open
+        };
+
+        SelectionView::new(items, ss.limits(), status, message)
     }
 
     /// How far the message has gone at `now`: the characters typed so far, or when it
@@ -358,9 +359,8 @@ impl View<'_> {
                 .can_answer()
                 .then_some(Selectable::Confirm(confirm_view.responses())),
             View::Selection(selection_view) => selection_view
-                .items_available()
-                .filter(|_| !selection_view.is_committed())
-                .map(Selectable::Selection),
+                .can_edit()
+                .then_some(Selectable::Selection(selection_view.items())),
             _ => None,
         }
     }
@@ -407,7 +407,7 @@ impl View<'_> {
     /// Whether a selection's items can be selected now: its message, if any, has completed,
     /// and it has not been committed.
     pub fn has_available_selection(&self) -> bool {
-        matches!(self, View::Selection(selection) if selection.is_available() && !selection.is_committed())
+        matches!(self, View::Selection(selection) if selection.can_edit())
     }
 }
 

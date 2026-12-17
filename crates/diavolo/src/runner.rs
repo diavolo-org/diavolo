@@ -953,9 +953,9 @@ nodes:
             let view = runner.view.as_selection().expect("a selection is shown");
             let potion = view.item(&key("potion")).unwrap();
             assert_eq!(potion.quantity(), 3);
-            assert_eq!((potion.min_quantity(), potion.max_quantity()), (-20, 20));
+            assert_eq!((potion.range().min, potion.range().max), (-20, 20));
             let ether = view.item(&key("ether")).unwrap();
-            assert_eq!((ether.min_quantity(), ether.max_quantity()), (0, 5));
+            assert_eq!((ether.range().min, ether.range().max), (0, 5));
             assert!(!view.can_decrease(&key("ether")));
             assert!(view.can_increase(&key("ether")));
         }
@@ -1227,7 +1227,7 @@ nodes:
             view.items()
                 .iter()
                 .map(|item| {
-                    let range = (item.min_quantity(), item.max_quantity());
+                    let range = (item.range().min, item.range().max);
                     (
                         item.key().to_string(),
                         item.text().to_owned(),
@@ -1383,7 +1383,7 @@ nodes:
             runner.update_view();
             let view = runner.view.as_selection().expect("a selection is shown");
             let item = view.item(&key(name)).unwrap();
-            (item.min_quantity(), item.max_quantity(), item.quantity())
+            (item.range().min, item.range().max, item.quantity())
         };
 
         // -3 is brought within -stock.

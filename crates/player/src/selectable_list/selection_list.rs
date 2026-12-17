@@ -39,8 +39,8 @@ where
                 key: item.key().clone(),
                 text: item.text().to_owned(),
                 quantity: item.quantity(),
-                min_quantity: item.min_quantity(),
-                max_quantity: item.max_quantity(),
+                min_quantity: item.range().min,
+                max_quantity: item.range().max,
             })
             .collect();
         Self { items }

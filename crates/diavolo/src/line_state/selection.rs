@@ -90,6 +90,81 @@ impl std::fmt::Display for TotalRange {
     }
 }
 
+/// How many items a selection may have selected and what its quantities may sum to: the rules
+/// a change or a commit is checked against, by the state when it is made and by the view to
+/// tell whether it can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SelectionLimits {
+    /// How many items must be selected to commit.
+    pub min: usize,
+    /// How many items may be selected at once.
+    pub max: usize,
+    /// The range of the sum of the quantities.
+    pub total: TotalRange,
+}
+
+impl SelectionLimits {
+    /// Whether the item `key`, in `range` and at `current`, may be given `quantity`, with
+    /// `selected_count` items selected and the quantities summing to `total`.
+    ///
+    /// `quantity` must be in `range`. Setting the quantity it has then succeeds. Otherwise
+    /// selecting one more item must not go beyond `max`, and the total must not move further
+    /// outside its range: one outside it (e.g. from initial quantities) may move toward it.
+    pub(crate) fn check_set_quantity(
+        &self,
+        key: &ItemKey,
+        range: QuantityRange,
+        current: i64,
+        quantity: i64,
+        selected_count: usize,
+        total: i64,
+    ) -> Result<(), SelectionError> {
+        if !range.contains(quantity) {
+            return Err(SelectionError::OutOfRange {
+                key: key.clone(),
+                quantity,
+                range,
+            });
+        }
+        if current == quantity {
+            return Ok(());
+        }
+        if current == 0 && selected_count >= self.max {
+            return Err(SelectionError::MaxReached { max: self.max });
+        }
+        let next = total.saturating_sub(current).saturating_add(quantity);
+        if !self.total.allows_move(total, next) {
+            return Err(SelectionError::TotalOutOfRange {
+                total: next,
+                range: self.total,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether `selected_count` items, with quantities summing to `total`, may be committed:
+    /// at least `min` are selected and the total is within its range.
+    pub(crate) fn check_commit(
+        &self,
+        selected_count: usize,
+        total: i64,
+    ) -> Result<(), SelectionError> {
+        if selected_count < self.min {
+            return Err(SelectionError::TooFew {
+                count: selected_count,
+                min: self.min,
+            });
+        }
+        if !self.total.contains(total) {
+            return Err(SelectionError::TotalOutOfRange {
+                total,
+                range: self.total,
+            });
+        }
+        Ok(())
+    }
+}
+
 impl SelectionState {
     /// A visit at `now`, with the quantities of `bounds.initial` and the selection's message if
     /// it has one. `initial_fast_forward` only matters for the message.
@@ -139,19 +214,13 @@ impl SelectionState {
         &self.texts
     }
 
-    /// How many items must be selected to commit.
-    pub(crate) fn min(&self) -> usize {
-        self.min
-    }
-
-    /// How many items may be selected at once.
-    pub(crate) fn max(&self) -> usize {
-        self.max
-    }
-
-    /// The range of the sum of the quantities.
-    pub(crate) fn total_range(&self) -> TotalRange {
-        self.total
+    /// The rules a change or a commit is checked against.
+    pub(crate) fn limits(&self) -> SelectionLimits {
+        SelectionLimits {
+            min: self.min,
+            max: self.max,
+            total: self.total,
+        }
     }
 
     /// The sum of the quantities now, negative ones included.
@@ -221,30 +290,17 @@ impl SelectionState {
         let index = self
             .position(key)
             .ok_or_else(|| SelectionError::UnknownKey(key.clone()))?;
-        let range = self.ranges[index];
-        if !range.contains(quantity) {
-            return Err(SelectionError::OutOfRange {
-                key: key.clone(),
-                quantity,
-                range,
-            });
-        }
         let current = self.quantities[index];
+        self.limits().check_set_quantity(
+            key,
+            self.ranges[index],
+            current,
+            quantity,
+            self.selected_count(),
+            self.total(),
+        )?;
         if current == quantity {
             return Ok(());
-        }
-        if current == 0 && self.selected_count() >= self.max {
-            return Err(SelectionError::MaxReached { max: self.max });
-        }
-        // A total outside its range may move toward it (e.g. from initial quantities), but
-        // never further out.
-        let total = self.total();
-        let next = total.saturating_sub(current).saturating_add(quantity);
-        if !self.total.allows_move(total, next) {
-            return Err(SelectionError::TotalOutOfRange {
-                total: next,
-                range: self.total,
-            });
         }
         self.quantities[index] = quantity;
         self.rejected = false;
@@ -269,20 +325,8 @@ impl SelectionState {
         if self.committed.is_some() {
             return Err(SelectionError::AlreadyCommitted);
         }
-        let count = self.selected_count();
-        if count < self.min {
-            return Err(SelectionError::TooFew {
-                count,
-                min: self.min,
-            });
-        }
-        let total = self.total();
-        if !self.total.contains(total) {
-            return Err(SelectionError::TotalOutOfRange {
-                total,
-                range: self.total,
-            });
-        }
+        self.limits()
+            .check_commit(self.selected_count(), self.total())?;
         self.rejected = false;
         self.committed = Some(Committed {
             committed_at: now,
@@ -539,7 +583,7 @@ mod tests {
         };
         assert_eq!(state.total(), 8);
         // Outside from the start: committing fails, moving toward the range does not.
-        let range = state.total_range();
+        let range = state.limits().total;
         let out = |total| SelectionError::TotalOutOfRange { total, range };
         assert_eq!(state.commit(timestamp_at(2)), Err(out(8)));
         assert_eq!(state.set_quantity(&key("b"), 1), Err(out(9)));
