@@ -8,7 +8,7 @@
 //! [`BoaCtx`]: super::BoaCtx
 //! [`Texts`]: dialogue::Texts
 
-use dialogue::{ChoiceKey, LangMap};
+use dialogue::{ItemKey, LangMap};
 use language_tags::LanguageTag;
 
 /// [`Texts`](dialogue::Texts) once evaluated. Made by
@@ -41,14 +41,14 @@ pub(crate) struct EvaluatedResponse {
 /// A choice's texts once evaluated, in the order they were written. Made by
 /// [`BoaCtx::eval_choice_texts`](super::BoaCtx::eval_choice_texts).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EvaluatedChoiceTexts(Vec<(ChoiceKey, EvaluatedTexts)>);
+pub(crate) struct EvaluatedChoiceTexts(Vec<(ItemKey, EvaluatedTexts)>);
 
 impl EvaluatedChoiceTexts {
-    pub(crate) fn new(texts: Vec<(ChoiceKey, EvaluatedTexts)>) -> Self {
+    pub(crate) fn new(texts: Vec<(ItemKey, EvaluatedTexts)>) -> Self {
         Self(texts)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&ChoiceKey, &EvaluatedTexts)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&ItemKey, &EvaluatedTexts)> {
         self.0.iter().map(|(key, texts)| (key, texts))
     }
 }

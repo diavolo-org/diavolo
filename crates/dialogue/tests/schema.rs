@@ -171,10 +171,10 @@ fn valid_cases_are_accepted() {
         ("choice list", in_main("- choice: [a, b]")),
         ("choice map", in_main("- choice:\n    foo: Foo\n    bar:\n      en: Bar")),
         (
-            "choice keys with _ and digits",
+            "item keys with _ and digits",
             in_main("- choice:\n    buy_item: Buy\n    _2: 買う\n  options:\n    default: buy_item"),
         ),
-        ("choice key index", in_main("- choice:\n    '0': a\n    '12': b")),
+        ("item key index", in_main("- choice:\n    '0': a\n    '12': b")),
         ("node name with _ and digits", "nodes:\n  main: []\n  buy_potion2: []\n".into()),
         (
             "choice options",
@@ -290,15 +290,12 @@ fn invalid_cases_are_rejected() {
             in_main("- id: 購入確認\n  goto: 購入確認"),
         ),
         (
-            "choice key with space",
+            "item key with space",
             in_main("- choice:\n    buy item: Buy"),
         ),
+        ("item key in Japanese", in_main("- choice:\n    買う: 買う")),
         (
-            "choice key in Japanese",
-            in_main("- choice:\n    買う: 買う"),
-        ),
-        (
-            "choice key with leading zero",
+            "item key with leading zero",
             in_main("- choice:\n    '01': a"),
         ),
         (
@@ -622,19 +619,16 @@ fn invalid_cases_are_rejected() {
         ("choice empty map", in_main("- choice: {}")),
         ("choice empty expression", in_main("- choice: ' '")),
         ("choice item number", in_main("- choice: [1]")),
-        ("choice key empty", in_main("- choice:\n    '': Foo")),
+        ("item key empty", in_main("- choice:\n    '': Foo")),
         (
-            "choice key leading space",
+            "item key leading space",
             in_main("- choice:\n    ' foo': Foo"),
         ),
         (
-            "choice key trailing space",
+            "item key trailing space",
             in_main("- choice:\n    'foo ': Foo"),
         ),
-        (
-            "choice key newline",
-            in_main("- choice:\n    \"a\\nb\": Foo"),
-        ),
+        ("item key newline", in_main("- choice:\n    \"a\\nb\": Foo")),
         (
             "choice default leading space",
             in_main("- choice:\n    foo: Foo\n  options:\n    default: ' foo'"),
@@ -1048,7 +1042,7 @@ fn semantic_rules_are_parser_only() {
             "nodes:\n  main: []\n  a: []\n  a: []\n".into(),
         ),
         (
-            "duplicate choice key",
+            "duplicate item key",
             in_main("- choice:\n    a: x\n    a: y"),
         ),
         (

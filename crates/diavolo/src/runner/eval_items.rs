@@ -3,7 +3,7 @@
 use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{JsObject, JsString, JsValue};
-use dialogue::{Choice, ChoiceKey, JsExpression, LangMap};
+use dialogue::{Choice, ItemKey, JsExpression, LangMap};
 use language_tags::LanguageTag;
 use std::collections::HashMap;
 use std::error::Error;
@@ -13,7 +13,7 @@ use std::error::Error;
 pub(super) struct ItemObject {
     /// Its index in the array.
     pub(super) index: u64,
-    pub(super) key: ChoiceKey,
+    pub(super) key: ItemKey,
     pub(super) text: EvaluatedTexts,
     pub(super) object: JsObject,
 }
@@ -56,7 +56,7 @@ pub(super) fn read_items(
         .collect();
 
     let mut items: Vec<ItemObject> = Vec::new();
-    let mut first_index: HashMap<ChoiceKey, u64> = HashMap::new();
+    let mut first_index: HashMap<ItemKey, u64> = HashMap::new();
     for index in 0..length {
         let value = array.get(index, ctx).map_err(|error| error.to_string())?;
         let item = read_item(ctx, &value, index, &properties)
@@ -106,7 +106,7 @@ fn read_item(
         .as_string()
         .ok_or_else(|| format!("key must be a string, but it is {}", key_value.display()))?
         .to_std_string_escaped();
-    let key: ChoiceKey = key
+    let key: ItemKey = key
         .parse()
         .map_err(|error| format!("key '{key}' is not a valid key: {error}"))?;
 

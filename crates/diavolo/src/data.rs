@@ -5,11 +5,10 @@ use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::state_machine::StateMachine;
 use super::state_machine::call_stack::{CallParams, CallSite};
-use super::view::View;
 use super::visiting_states::{LineVisits, VisitingStates};
 
 use boa_engine::JsValue;
-use dialogue::{NodeKey, Nodes};
+use dialogue::{LineType, NodeKey, Nodes};
 
 #[derive(Debug, Default)]
 pub(crate) struct Data {
@@ -123,32 +122,23 @@ impl Data {
             .expect("Line visits should exist for the current node key")
     }
 
-    pub(crate) fn complete_message_or_panic(&mut self, view: &View) {
-        use super::line_state::{ChoiceState, MessageState, SelectionState};
-        let now = self.clock.now();
-        match view {
-            View::Message(_) => {
-                self.visiting_state_mut_or_panic::<MessageState>()
-                    .complete(now);
-            }
-            View::Confirm(_) => {
-                self.visiting_state_mut_or_panic::<ConfirmState>()
-                    .message_state
-                    .complete(now);
-            }
-            View::Choice(_) => {
-                self.visiting_state_mut_or_panic::<ChoiceState>()
-                    .message_mut()
-                    .try_complete(now)
-                    .expect("The choice should have a message to complete");
-            }
-            View::Selection(_) => {
-                self.visiting_state_mut_or_panic::<SelectionState>()
-                    .message_mut()
-                    .try_complete(now)
-                    .expect("The selection should have a message to complete");
-            }
-            _ => panic!("No message to complete in the current view"),
+    /// The state of the current line's message, if it shows one: a message's, a confirm's, or
+    /// a choice's or a selection's `options.message`.
+    pub(crate) fn current_message_state_mut(&mut self, nodes: &Nodes) -> Option<&mut MessageState> {
+        match self.state_machine.current_line_type(nodes)? {
+            LineType::Message(_) => self.visiting_state_mut::<MessageState>(),
+            LineType::Confirm(_) => self
+                .visiting_state_mut::<ConfirmState>()
+                .map(|cs| &mut cs.message_state),
+            LineType::Choice(_) => self
+                .visiting_state_mut::<ChoiceState>()?
+                .message_mut()
+                .state_mut(),
+            LineType::Selection(_) => self
+                .visiting_state_mut::<SelectionState>()?
+                .message_mut()
+                .state_mut(),
+            _ => None,
         }
     }
 

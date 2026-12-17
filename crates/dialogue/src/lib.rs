@@ -9,11 +9,11 @@ pub use dialogue::hidden_char::{HiddenChar, find_hidden_in_name};
 pub use dialogue::ident::{Ident, ParseIdentError};
 pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLOBALS};
 pub use dialogue::line::{
-    Call, CallArgs, CallTarget, Choice, ChoiceItems, ChoiceKey, ChoiceOptions, ChoiceTexts,
-    Confirm, ConfirmOptions, ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval,
-    Exit, ExitValue, FontProperties, Goto, GotoTarget, GotoValue, ItemQuantity, Listeners,
-    MAX_QUANTITY, Message, MessageKind, MessageOptions, Owner, ParseChoiceKeyError,
-    ParseGotoTargetError, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return,
+    Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Confirm, ConfirmOptions,
+    ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval, Exit, ExitValue,
+    FontProperties, Goto, GotoTarget, GotoValue, ItemKey, ItemQuantity, Items, Listeners,
+    MAX_QUANTITY, Message, MessageKind, MessageOptions, Owner, ParseGotoTargetError,
+    ParseItemKeyError, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return,
     Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout, TotalQuantity,
     TypingSpeedFactor,
 };

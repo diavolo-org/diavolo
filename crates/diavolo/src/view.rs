@@ -3,7 +3,7 @@ mod confirm;
 pub(crate) mod message;
 mod selection;
 
-use choice::ChoiceView;
+pub use choice::{ChoiceItem, ChoiceView};
 use confirm::ConfirmView;
 use message::{MessageLifecycle, MessageView};
 pub use selection::{SelectionItem, SelectionView};
@@ -15,10 +15,11 @@ use super::engine::Engine;
 use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
 
 use dialogue::{
-    Choice, ChoiceKey, Confirm, LineType, Message, MessageKind, Nodes, Selection, TypingSpeedFactor,
+    Choice, Confirm, ItemKey, LineType, Message, MessageKind, Nodes, Selection, TypingSpeedFactor,
 };
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 #[derive(Debug, Default, PartialEq, Clone)]
 pub enum View<'a> {
@@ -115,7 +116,7 @@ impl View<'_> {
             .and_then(|opts| opts.speed)
             .unwrap_or_default();
 
-        let visible_chars_count = Self::visible_chars_count(
+        let lifecycle = Self::lifecycle(
             line_speed_factor,
             data.clock.now(),
             state_machine.fast_forward,
@@ -124,8 +125,6 @@ impl View<'_> {
             text,
             config.language(),
         );
-
-        let lifecycle = Self::lifecycle(text, visible_chars_count, message_state);
 
         MessageView::new(actor, message.kind(), text, &message_state.texts, lifecycle)
     }
@@ -152,38 +151,42 @@ impl View<'_> {
 
     fn choice_view<'a>(engine: &'a Engine, data: &'a Data, choice: &'a Choice) -> ChoiceView<'a> {
         let cs = data.visiting_state_or_panic::<ChoiceState>();
+        let options = choice.options.as_ref();
 
-        let choices = cs
+        let items = cs
             .texts()
             .iter()
             .map(|(key, texts)| {
                 let text = texts.get(engine.config().language());
-                (Cow::Borrowed(key), Cow::Borrowed(text))
+                ChoiceItem::new(Cow::Borrowed(key), Cow::Borrowed(text))
             })
             .collect::<Vec<_>>();
-        let default = choice
-            .options
-            .as_ref()
-            .and_then(|options| options.default.as_ref().map(|d| Cow::Borrowed(d)));
-        let timeout = choice.options.as_ref().and_then(|options| options.timeout);
+        let default = options.and_then(|options| options.default.as_ref().map(Cow::Borrowed));
         let selected = cs.selected().map(|s| Cow::Borrowed(&s.choice_key));
 
-        // The timeout counts from when the message completed, or from the visit without one.
-        let remaining = timeout.map(|timeout| {
-            let started_at = cs.message().completed_at().unwrap_or(cs.visited_at());
-            timeout
-                .as_duration()
-                .saturating_sub(data.clock.now().since(started_at))
-        });
-
-        let message = choice.options.as_ref().and_then(|options| {
+        let message = options.and_then(|options| {
             options
                 .message
                 .as_ref()
                 .map(|message| Self::message_view(engine, data, message, cs.message().state()))
         });
 
-        ChoiceView::new(choices, default, timeout, remaining, selected, message)
+        // The timeout counts from when the message completed, or from the visit without one.
+        // While the message is still typing, none of it has passed. The message view works
+        // out when it typed out, which the state records only on the next action.
+        let started_at = match &message {
+            None => Some(cs.visited_at()),
+            Some(message) => message.completed_at(),
+        };
+        let remaining = options.and_then(|options| options.timeout).map(|timeout| {
+            let timeout = timeout.as_duration();
+            match started_at {
+                Some(started_at) => timeout.saturating_sub(data.clock.now().since(started_at)),
+                None => timeout,
+            }
+        });
+
+        ChoiceView::new(items, default, remaining, selected, message)
     }
 
     fn selection_view<'a>(
@@ -222,21 +225,12 @@ impl View<'_> {
         )
     }
 
+    /// How far the message has gone at `now`: the characters typed so far, or when it
+    /// completed, by a skip or by typing its whole text out.
+    ///
+    /// When it typed out is worked out from the typing speed, not stamped when it is first
+    /// seen, so it does not depend on how often the host updates the view.
     fn lifecycle(
-        text: &str,
-        visible_chars_count: usize,
-        message_state: &MessageState,
-    ) -> MessageLifecycle {
-        match text.char_indices().nth(visible_chars_count) {
-            Some(_) => MessageLifecycle::Typing(visible_chars_count),
-            None => match message_state.completed_at() {
-                None => MessageLifecycle::Finished,
-                Some(completed_at) => MessageLifecycle::Completed(completed_at),
-            },
-        }
-    }
-
-    fn visible_chars_count(
         line_speed_factor: TypingSpeedFactor,
         now: Timestamp,
         fast_forward: Option<Timestamp>,
@@ -244,52 +238,83 @@ impl View<'_> {
         typing: &super::engine::config::TypingConfig,
         text: &str,
         language_tag: &language_tags::LanguageTag,
-    ) -> usize {
+    ) -> MessageLifecycle {
         use std::ops::{Add, AddAssign};
 
-        if message_state.is_completed() {
-            return usize::MAX;
+        if let Some(completed_at) = message_state.completed_at() {
+            return MessageLifecycle::Completed(completed_at);
         }
 
-        let mut total_fast_forward = message_state.total_fast_forward;
+        let visited_at = message_state.visited_at();
+        let factor = typing.fast_forward_factor();
+        let start_delay = (!message_state.initial_fast_forward)
+            .then(|| typing.start_delay())
+            .unwrap_or_default();
+        let chars_per_second = typing.chars_per_second(text, language_tag, *line_speed_factor);
 
+        let mut total_fast_forward = message_state.total_fast_forward;
         if let Some(start) = fast_forward {
             total_fast_forward.add_assign(now.since(start));
         }
 
         let effective_elapsed = now
-            .since(message_state.visited_at())
+            .since(visited_at)
             // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
             // `fast_forward_factor - 1` more times here.
-            .add(total_fast_forward.mul_f32(typing.fast_forward_factor() - 1.0))
-            .saturating_sub(
-                (!message_state.initial_fast_forward)
-                    .then(|| typing.start_delay())
-                    .unwrap_or_default(),
-            );
+            .add(total_fast_forward.mul_f32(factor - 1.0))
+            .saturating_sub(start_delay);
 
-        effective_elapsed
-            .mul_f32(typing.chars_per_second(text, language_tag, *line_speed_factor))
-            .as_secs() as usize
+        let visible_chars_count = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
+
+        let chars_count = text.chars().count();
+        if visible_chars_count < chars_count {
+            return MessageLifecycle::Typing(visible_chars_count);
+        }
+        if chars_count == 0 {
+            return MessageLifecycle::Completed(visited_at);
+        }
+
+        // The typing time the whole text takes, counted like `effective_elapsed` before the
+        // start delay is taken off.
+        let needed = start_delay.as_secs_f64() + chars_count as f64 / chars_per_second as f64;
+        let factor = factor as f64;
+        // Fast forward committed to the message has been taken into account by now: it is only
+        // committed after the message has been completed if it typed out (see
+        // `Runner::settle_message`), so the message typed out after it was.
+        let committed = message_state.total_fast_forward.as_secs_f64() * (factor - 1.0);
+        let typed_at = |since_visit: f64| {
+            Duration::try_from_secs_f64(since_visit.max(0.0))
+                .map_or(now, |since_visit| visited_at.after(since_visit))
+        };
+        let completed_at = match fast_forward {
+            // Typed out in fast forward: from its start, the typing goes `factor` times as fast.
+            Some(start) if start.since(visited_at).as_secs_f64() + committed < needed => {
+                let at_start = start.since(visited_at).as_secs_f64() + committed;
+                typed_at(start.since(visited_at).as_secs_f64() + (needed - at_start) / factor)
+            }
+            _ => typed_at(needed - committed),
+        };
+
+        MessageLifecycle::Completed(completed_at.clamp(visited_at, now))
     }
 }
 
 pub enum Selectable<'a> {
     Confirm(Option<(&'a str, &'a str)>),
-    Choice(Vec<(&'a ChoiceKey, &'a str)>),
+    Choice(Vec<(&'a ItemKey, &'a str)>),
     /// A selection's items, with their quantities and ranges, while they can be changed.
     Selection(&'a [SelectionItem<'a>]),
 }
 
-impl View<'static> {
+impl View<'_> {
     /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
     /// `options.message`.
-    fn shown_message(&self) -> Option<&MessageView<'_>> {
+    pub(crate) fn shown_message(&self) -> Option<&MessageView<'_>> {
         match &self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(&confirm_view.message_view),
-            View::Choice(choice_view) => choice_view.message_view().as_ref(),
-            View::Selection(selection_view) => selection_view.message_view().as_ref(),
+            View::Choice(choice_view) => choice_view.message_view(),
+            View::Selection(selection_view) => selection_view.message_view(),
             _ => None,
         }
     }
@@ -317,11 +342,9 @@ impl View<'static> {
             View::Confirm(confirm_view) => Some(confirm_view.visible_str()),
             View::Choice(choice_view) => choice_view
                 .message_view()
-                .as_ref()
                 .map(|message_view| message_view.visible_str()),
             View::Selection(selection_view) => selection_view
                 .message_view()
-                .as_ref()
                 .map(|message_view| message_view.visible_str()),
             _ => None,
         }
@@ -351,12 +374,12 @@ impl View<'static> {
         }
     }
 
-    pub fn choices(&self) -> Option<Vec<(&ChoiceKey, &str)>> {
+    pub fn choices(&self) -> Option<Vec<(&ItemKey, &str)>> {
         match &self {
-            View::Choice(choice_view) => choice_view.choices_available().map(|choices| {
-                choices
-                    .into_iter()
-                    .map(|(k, v)| (k.as_ref(), v.as_ref()))
+            View::Choice(choice_view) => choice_view.items_available().map(|items| {
+                items
+                    .iter()
+                    .map(|item| (item.key(), item.text()))
                     .collect()
             }),
             _ => None,
@@ -368,22 +391,6 @@ impl View<'static> {
             View::Message(_) | View::Confirm(_) => true,
             View::Choice(choice_view) => choice_view.has_message(),
             View::Selection(selection_view) => selection_view.has_message(),
-            _ => false,
-        }
-    }
-
-    pub fn has_message_finished(&self) -> bool {
-        match &self {
-            View::Message(message_view) => message_view.is_finished(),
-            View::Confirm(confirm_view) => confirm_view.is_finished(),
-            View::Choice(choice_view) => choice_view
-                .message_view()
-                .as_ref()
-                .map_or(false, |message_view| message_view.is_finished()),
-            View::Selection(selection_view) => selection_view
-                .message_view()
-                .as_ref()
-                .is_some_and(|message_view| message_view.is_finished()),
             _ => false,
         }
     }
@@ -429,8 +436,8 @@ impl View<'static> {
         match &self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(&confirm_view.message_view),
-            View::Choice(choice_view) => choice_view.message_view().as_ref(),
-            View::Selection(selection_view) => selection_view.message_view().as_ref(),
+            View::Choice(choice_view) => choice_view.message_view(),
+            View::Selection(selection_view) => selection_view.message_view(),
             _ => None,
         }
     }

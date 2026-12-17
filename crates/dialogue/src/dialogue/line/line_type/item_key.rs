@@ -4,7 +4,8 @@ use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
-/// The key of a choice, a key of the `choice` map in a dialogue file.
+/// The key of an item of a choice or a selection, a key of the `choice` or `selection` map in a
+/// dialogue file.
 ///
 /// A choice written as a sequence gets the keys `"0"`, `"1"`, ... in order. A key is always a
 /// string, also in the dialogue's JavaScript context: there `prev.selected` of a sequence choice
@@ -20,7 +21,7 @@ use std::str::FromStr;
 /// It hashes, compares and orders as its string, so a map keyed by it can be looked up with a
 /// `&str`.
 #[derive(Debug, Clone)]
-pub struct ChoiceKey(Repr);
+pub struct ItemKey(Repr);
 
 #[derive(Debug, Clone)]
 enum Repr {
@@ -30,23 +31,23 @@ enum Repr {
     Index(String),
 }
 
-/// Why a string cannot be a [`ChoiceKey`].
+/// Why a string cannot be a [`ItemKey`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ParseChoiceKeyError {
-    #[error("choice key must not be empty")]
+pub enum ParseItemKeyError {
+    #[error("item key must not be empty")]
     Empty,
     #[error(
-        "choice key {0:?} is neither an identifier nor an index: {rule}, \
+        "item key {0:?} is neither an identifier nor an index: {rule}, \
          or be an index such as `0` or `12`",
         rule = IDENT_RULE
     )]
     Invalid(String),
 }
 
-impl ChoiceKey {
+impl ItemKey {
     /// The key of the `index`-th item of a choice written as a sequence.
     pub(crate) fn from_index(index: usize) -> Self {
-        ChoiceKey(Repr::Index(index.to_string()))
+        ItemKey(Repr::Index(index.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -70,24 +71,24 @@ impl ChoiceKey {
     }
 }
 
-impl TryFrom<String> for ChoiceKey {
-    type Error = ParseChoiceKeyError;
+impl TryFrom<String> for ItemKey {
+    type Error = ParseItemKeyError;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         if is_index(&s) {
-            return Ok(ChoiceKey(Repr::Index(s)));
+            return Ok(ItemKey(Repr::Index(s)));
         }
         match Ident::try_from(s) {
-            Ok(ident) => Ok(ChoiceKey(Repr::Ident(ident))),
-            Err(ParseIdentError::Empty) => Err(ParseChoiceKeyError::Empty),
-            Err(ParseIdentError::NotIdentifier(s)) => Err(ParseChoiceKeyError::Invalid(s)),
+            Ok(ident) => Ok(ItemKey(Repr::Ident(ident))),
+            Err(ParseIdentError::Empty) => Err(ParseItemKeyError::Empty),
+            Err(ParseIdentError::NotIdentifier(s)) => Err(ParseItemKeyError::Invalid(s)),
         }
     }
 }
 
-impl From<Ident> for ChoiceKey {
+impl From<Ident> for ItemKey {
     fn from(ident: Ident) -> Self {
-        ChoiceKey(Repr::Ident(ident))
+        ItemKey(Repr::Ident(ident))
     }
 }
 
@@ -96,15 +97,15 @@ fn is_index(s: &str) -> bool {
     s == "0" || (!s.starts_with('0') && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
-impl FromStr for ChoiceKey {
-    type Err = ParseChoiceKeyError;
+impl FromStr for ItemKey {
+    type Err = ParseItemKeyError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         s.to_owned().try_into()
     }
 }
 
-impl Serialize for ChoiceKey {
+impl Serialize for ItemKey {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -113,7 +114,7 @@ impl Serialize for ChoiceKey {
     }
 }
 
-impl<'de> Deserialize<'de> for ChoiceKey {
+impl<'de> Deserialize<'de> for ItemKey {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -124,61 +125,61 @@ impl<'de> Deserialize<'de> for ChoiceKey {
     }
 }
 
-impl std::fmt::Display for ChoiceKey {
+impl std::fmt::Display for ItemKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.pad(self.as_str())
     }
 }
 
 // An ident and an index never have the same string, so comparing the strings is enough.
-impl PartialEq for ChoiceKey {
+impl PartialEq for ItemKey {
     fn eq(&self, other: &Self) -> bool {
         self.as_str() == other.as_str()
     }
 }
 
-impl Eq for ChoiceKey {}
+impl Eq for ItemKey {}
 
 /// Hashes as its string, as `Borrow<str>` requires.
-impl Hash for ChoiceKey {
+impl Hash for ItemKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
     }
 }
 
-impl PartialOrd for ChoiceKey {
+impl PartialOrd for ItemKey {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for ChoiceKey {
+impl Ord for ItemKey {
     fn cmp(&self, other: &Self) -> Ordering {
         self.as_str().cmp(other.as_str())
     }
 }
 
-impl PartialEq<str> for ChoiceKey {
+impl PartialEq<str> for ItemKey {
     fn eq(&self, other: &str) -> bool {
         self.as_str() == other
     }
 }
 
-impl PartialEq<&str> for ChoiceKey {
+impl PartialEq<&str> for ItemKey {
     fn eq(&self, other: &&str) -> bool {
         self.as_str() == *other
     }
 }
 
-/// Lets a map keyed by `ChoiceKey` be looked up with a `&str`. `ChoiceKey` hashes and compares
+/// Lets a map keyed by `ItemKey` be looked up with a `&str`. `ItemKey` hashes and compares
 /// as its string, as `Borrow` requires.
-impl std::borrow::Borrow<str> for ChoiceKey {
+impl std::borrow::Borrow<str> for ItemKey {
     fn borrow(&self) -> &str {
         self.as_str()
     }
 }
 
-impl AsRef<str> for ChoiceKey {
+impl AsRef<str> for ItemKey {
     fn as_ref(&self) -> &str {
         self.as_str()
     }
@@ -191,21 +192,21 @@ mod tests {
     #[test]
     fn keys_are_accepted() {
         for key in ["0", "12", "yes", "buy_item", "_", "Yes2", "next", "default"] {
-            let choice_key: ChoiceKey = key.parse().unwrap_or_else(|e| panic!("{key:?}: {e}"));
-            assert_eq!(choice_key.as_str(), key);
+            let item_key: ItemKey = key.parse().unwrap_or_else(|e| panic!("{key:?}: {e}"));
+            assert_eq!(item_key.as_str(), key);
         }
     }
 
     #[test]
     fn invalid_keys_are_rejected() {
-        assert_eq!("".parse::<ChoiceKey>(), Err(ParseChoiceKeyError::Empty));
+        assert_eq!("".parse::<ItemKey>(), Err(ParseItemKeyError::Empty));
         for key in [
             " a", "a ", "a\n", "buy item", "買う", "a-b", "a.b", "$a", "😀", "01", "00", "1a",
             "-1", "１",
         ] {
             assert_eq!(
-                key.parse::<ChoiceKey>(),
-                Err(ParseChoiceKeyError::Invalid(key.to_owned())),
+                key.parse::<ItemKey>(),
+                Err(ParseItemKeyError::Invalid(key.to_owned())),
                 "{key:?}"
             );
         }
@@ -214,63 +215,63 @@ mod tests {
     #[test]
     fn from_index() {
         for index in [0, 3, 12] {
-            let key = ChoiceKey::from_index(index);
-            assert_eq!(key.as_str().parse::<ChoiceKey>(), Ok(key.clone()));
+            let key = ItemKey::from_index(index);
+            assert_eq!(key.as_str().parse::<ItemKey>(), Ok(key.clone()));
         }
-        assert_eq!(ChoiceKey::from_index(3), "3");
-        assert!(ChoiceKey::from_index(3).is_index());
-        assert_eq!(ChoiceKey::from_index(3).as_ident(), None);
+        assert_eq!(ItemKey::from_index(3), "3");
+        assert!(ItemKey::from_index(3).is_index());
+        assert_eq!(ItemKey::from_index(3).as_ident(), None);
     }
 
     #[test]
     fn behaves_as_its_string() {
-        let choice_key: ChoiceKey = "yes".parse().unwrap();
-        assert_eq!(choice_key.to_string(), "yes");
-        assert_eq!(choice_key, *"yes");
-        assert_eq!(choice_key, "yes");
-        assert_ne!(choice_key, "no");
+        let item_key: ItemKey = "yes".parse().unwrap();
+        assert_eq!(item_key.to_string(), "yes");
+        assert_eq!(item_key, *"yes");
+        assert_eq!(item_key, "yes");
+        assert_ne!(item_key, "no");
 
-        let map: indexmap::IndexMap<ChoiceKey, u8> = [(choice_key, 1)].into_iter().collect();
+        let map: indexmap::IndexMap<ItemKey, u8> = [(item_key, 1)].into_iter().collect();
         assert_eq!(map.get("yes"), Some(&1));
         assert_eq!(map.get("no"), None);
     }
 
     #[test]
     fn ordered_as_its_string() {
-        let mut keys: Vec<ChoiceKey> = ["b", "a", "c"].iter().map(|k| k.parse().unwrap()).collect();
+        let mut keys: Vec<ItemKey> = ["b", "a", "c"].iter().map(|k| k.parse().unwrap()).collect();
         keys.sort();
         assert_eq!(keys, ["a", "b", "c"]);
     }
 
     #[test]
     fn deserializing_checks_the_key() {
-        let choice_key: ChoiceKey = serde_yaml::from_str("yes").unwrap();
-        assert_eq!(choice_key, "yes");
-        assert_eq!(serde_yaml::to_string(&choice_key).unwrap(), "yes\n");
+        let item_key: ItemKey = serde_yaml::from_str("yes").unwrap();
+        assert_eq!(item_key, "yes");
+        assert_eq!(serde_yaml::to_string(&item_key).unwrap(), "yes\n");
 
         for (yaml, expected) in [
             ("''", "must not be empty"),
             ("' yes'", "is neither an identifier nor an index"),
             ("buy-item", "is neither an identifier nor an index"),
         ] {
-            let error = serde_yaml::from_str::<ChoiceKey>(yaml).unwrap_err();
+            let error = serde_yaml::from_str::<ItemKey>(yaml).unwrap_err();
             assert!(error.to_string().contains(expected), "{yaml}: {error}");
         }
     }
 
     #[test]
     fn named_keys_are_idents() {
-        let key: ChoiceKey = "yes".parse().unwrap();
+        let key: ItemKey = "yes".parse().unwrap();
         assert!(!key.is_index());
         assert_eq!(key.as_ident().map(Ident::as_str), Some("yes"));
         let ident: Ident = "no".parse().unwrap();
-        assert_eq!(ChoiceKey::from(ident), "no");
+        assert_eq!(ItemKey::from(ident), "no");
     }
 
     #[test]
     fn hashes_as_its_string() {
         use std::collections::HashSet;
-        let keys: HashSet<ChoiceKey> = [ChoiceKey::from_index(0), "yes".parse().unwrap()].into();
+        let keys: HashSet<ItemKey> = [ItemKey::from_index(0), "yes".parse().unwrap()].into();
         assert!(keys.contains("0"));
         assert!(keys.contains("yes"));
         assert!(!keys.contains("no"));

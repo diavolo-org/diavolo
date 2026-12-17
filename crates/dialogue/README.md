@@ -105,7 +105,7 @@ nodes:
 
 ## Names
 
-Node names, line ids, choice keys and param names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `購入` are not. Choice keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
+Node names, line ids, item keys and param names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
 
 Unknown top-level keys are rejected.
 
@@ -305,20 +305,20 @@ The host decides how each is shown (e.g. a name box for an actor, none for narra
 
 ### `choice`
 
-Choices are a map of choice key to text, or a list (keys become `"0"`, `"1"`, …). It must not be empty, and the same key must not appear twice.
+Choices are a map of item key to text, or a list (keys become `"0"`, `"1"`, …). It must not be empty, and the same key must not appear twice.
 
-A choice key follows the rule for [names](#names), or is an index without leading zeros (`"0"`, `"12"`) as the keys of a list choice are.
+An item key follows the rule for [names](#names), or is an index without leading zeros (`"0"`, `"12"`) as the keys of a list choice are.
 
-A choice key is always a string, also in expressions. For a list choice, compare `lines.<id>.selected` with `"0"`, `"1"`, …, not with numbers: `lines.choice_a.selected === "0"` is `true`, `lines.choice_a.selected === 0` is `false`. In the same way, `options.default` of a list choice is written `'1'`, not `1`.
+An item key is always a string, also in expressions. For a list choice, compare `lines.<id>.selected` with `"0"`, `"1"`, …, not with numbers: `lines.choice_a.selected === "0"` is `true`, `lines.choice_a.selected === 0` is `false`. In the same way, `options.default` of a list choice is written `'1'`, not `1`.
 
 ```yaml
 - choice:
-    tokyo: 東京
-    kyoto: 京都
+    tokyo: Tokyo
+    kyoto: Kyoto
   options:
     message:
       owner: 0
-      texts: 日本の首都は？
+      texts: What is the capital of Japan?
       options:
         speed: 1.0
     default: tokyo
@@ -334,8 +334,8 @@ A choice key is always a string, also in expressions. For a list choice, compare
 | Key | Description |
 |---|---|
 | `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
-| `options.default` | Choice key selected when the timeout expires. Must be one of the choice keys. |
-| `options.timeout` | Seconds (a non-negative number). |
+| `options.default` | Item key selected when the timeout expires. Must be one of the item keys. |
+| `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. |
 
 The selected key is available as `lines.<id>.selected`.
 
@@ -359,12 +359,12 @@ Items are written as a [`choice`](#choice)'s are, with the same keys, or given b
 
 ```yaml
 - selection:
-    sword: 剣
-    shield: 盾
-    potion: 薬
+    sword: Sword
+    shield: Shield
+    potion: Medicine
   options:
     message:
-      texts: 持っていく物を二つまで選んでください
+      texts: Choose up to two things to take with you.
     initial: [potion]
     min: 1
     max: 2
@@ -401,8 +401,8 @@ Each item of a selection has a quantity: an integer, 0 when it is not selected. 
 
 ```yaml
 - selection:
-    potion: ポーション
-    ether: エーテル
+    potion: Potion
+    ether: Ether
   options:
     quantity:
       min: -inventory.potion        # sell as many as the player has
@@ -429,8 +429,8 @@ A bound written as a string is a JavaScript [expression](#expressions), evaluate
 
 ```yaml
 - selection:
-    potion: ポーション (50G)
-    ether: エーテル (200G)
+    potion: Potion (50G)
+    ether: Ether (200G)
   options:
     quantity:
       max: 9
@@ -587,7 +587,7 @@ Each line object has:
 | `visited_count` | all | Number of visits. |
 | `visited_in_call` / `visited_count_in_call` | all | The same, counting only the current call's own visits: not those of an earlier call of the node, nor of its nested calls when it calls itself. |
 | `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
-| `selected` | `choice` | Selected choice key, a string (`"0"` for the first item of a list choice). |
+| `selected` | `choice` | Selected item key, a string (`"0"` for the first item of a list choice). |
 | `selected_at` | `choice` | `Date` of the selection. |
 | `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |
 | `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
@@ -608,7 +608,7 @@ Properties that have no value yet (e.g. `selected` before a selection) are `unde
 Parsing fails when:
 
 - `nodes.main` is missing or takes params, or a node name is written twice.
-- A node name, line id, choice key or param name does not follow the rule for [names](#names).
+- A node name, line id, item key or param name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
 - `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `confirm`.
@@ -618,7 +618,7 @@ Parsing fails when:
 - `args` is used with a line other than `call`.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its choice keys.
+- A choice's `options.default` is not one of its item keys.
 - Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
 - `options.timeout` is negative or too large.
 - A `goto` value is neither an index, a line id nor a template.
@@ -650,9 +650,9 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its choice keys.
+- A choice's `options.default` is not one of its item keys.
 - Two lines in the same node have the same `id`.
-- A key is written twice in the same map (a param, an arg, a node, a choice key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
+- A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
 - A `goto` with a fixed index or id names no line of its node.
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).

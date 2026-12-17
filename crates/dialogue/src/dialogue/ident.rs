@@ -1,4 +1,4 @@
-//! The one rule for the names a dialogue file gives: node names, line ids, choice keys and
+//! The one rule for the names a dialogue file gives: node names, line ids, item keys and
 //! param names.
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub(crate) const IDENT_RULE: &str =
 /// checks this.
 ///
 /// It is the common part of [`NodeKey`](crate::NodeKey), [`LineId`](crate::LineId),
-/// [`ChoiceKey`](crate::ChoiceKey) and [`ParamName`](crate::ParamName), which wrap it and add
+/// [`ItemKey`](crate::ItemKey) and [`ParamName`](crate::ParamName), which wrap it and add
 /// their own rules where they need them. Such a name is also a JavaScript identifier, so it
 /// can be used as `lines.<id>` or as a variable; whether it is free to use as a variable (not
 /// a reserved word or a global) is checked only where it is one, by `ParamName`.

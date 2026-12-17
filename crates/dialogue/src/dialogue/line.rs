@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn keys_written_twice_inside_a_value_are_rejected() {
         for (yaml, expected) in [
-            ("choice:\n  a: x\n  a: y\n", "duplicate choice key: a"),
+            ("choice:\n  a: x\n  a: y\n", "duplicate item key: a"),
             (
                 "message:\n  en: a\n  en: b\n",
                 "language `en` is given twice",
@@ -808,7 +808,7 @@ options:
         let LineType::Choice(choice) = parse(yaml).r#type else {
             panic!("not a choice line");
         };
-        assert!(matches!(choice.items, ChoiceItems::Expression(_)));
+        assert!(matches!(choice.items, Items::Expression(_)));
         let error = serde_yaml::from_str::<Line>("choice: 3")
             .unwrap_err()
             .to_string();
@@ -831,7 +831,7 @@ options:
         let LineType::Selection(selection) = parse(yaml).r#type else {
             panic!("not a selection line");
         };
-        assert!(matches!(selection.items, ChoiceItems::Expression(_)));
+        assert!(matches!(selection.items, Items::Expression(_)));
         assert!(selection.items.fixed().is_none());
         // The count is known only once it is evaluated.
         assert_eq!((selection.min(), selection.max()), (1, None));

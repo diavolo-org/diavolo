@@ -2,7 +2,7 @@ use super::impl_line_state;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
 use crate::clock::Timestamp;
-use dialogue::{ChoiceKey, QuantityRange};
+use dialogue::{ItemKey, QuantityRange};
 
 impl_line_state!(SelectionState, Selection);
 
@@ -34,7 +34,7 @@ pub(crate) struct SelectionState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SelectionBounds {
     /// The quantity each item starts with that is not 0.
-    pub initial: Vec<(ChoiceKey, i64)>,
+    pub initial: Vec<(ItemKey, i64)>,
     /// The range of each item, in the order of the items.
     pub ranges: Vec<QuantityRange>,
     pub min: usize,
@@ -175,22 +175,22 @@ impl SelectionState {
     }
 
     /// The quantity of the item `key` now: 0 if it is not selected, or not an item.
-    pub(crate) fn quantity(&self, key: &ChoiceKey) -> i64 {
+    pub(crate) fn quantity(&self, key: &ItemKey) -> i64 {
         self.position(key).map_or(0, |index| self.quantities[index])
     }
 
     /// The range of the item `key`, if it is one.
-    pub(crate) fn range(&self, key: &ChoiceKey) -> Option<QuantityRange> {
+    pub(crate) fn range(&self, key: &ItemKey) -> Option<QuantityRange> {
         self.position(key).map(|index| self.ranges[index])
     }
 
     /// Whether the item `key` is selected now: its quantity is not 0.
-    pub(crate) fn is_selected(&self, key: &ChoiceKey) -> bool {
+    pub(crate) fn is_selected(&self, key: &ItemKey) -> bool {
         self.quantity(key) != 0
     }
 
     /// The keys selected now, with their quantities, in the order of the items.
-    pub(crate) fn selected(&self) -> impl Iterator<Item = (&ChoiceKey, i64)> {
+    pub(crate) fn selected(&self) -> impl Iterator<Item = (&ItemKey, i64)> {
         self.texts
             .iter()
             .zip(&self.quantities)
@@ -212,7 +212,7 @@ impl SelectionState {
     /// changes nothing and succeeds, so a host that sends it twice does not count it twice.
     pub(crate) fn set_quantity(
         &mut self,
-        key: &ChoiceKey,
+        key: &ItemKey,
         quantity: i64,
     ) -> Result<(), SelectionError> {
         if self.committed.is_some() {
@@ -255,7 +255,7 @@ impl SelectionState {
     /// already has a quantity keeps it, so doing it again changes nothing and succeeds.
     pub(crate) fn set_selected(
         &mut self,
-        key: &ChoiceKey,
+        key: &ItemKey,
         selected: bool,
     ) -> Result<(), SelectionError> {
         if selected && self.is_selected(key) && self.committed.is_none() {
@@ -304,7 +304,7 @@ impl SelectionState {
         quantities.iter().fold(0, |sum, n| sum.saturating_add(*n))
     }
 
-    fn position(&self, key: &ChoiceKey) -> Option<usize> {
+    fn position(&self, key: &ItemKey) -> Option<usize> {
         self.texts.iter().position(|(item, _)| item == key)
     }
 }
@@ -314,12 +314,12 @@ impl SelectionState {
 pub(crate) struct Committed {
     pub committed_at: Timestamp,
     /// The items selected, with their quantities (never 0), in the order of the items.
-    pub items: Vec<(ChoiceKey, i64)>,
+    pub items: Vec<(ItemKey, i64)>,
 }
 
 impl Committed {
     /// The keys selected, in the order of the items.
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &ChoiceKey> {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &ItemKey> {
         self.items.iter().map(|(key, _)| key)
     }
 }
@@ -329,10 +329,10 @@ impl Committed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SelectionError {
     /// The key is not one of the items.
-    UnknownKey(ChoiceKey),
+    UnknownKey(ItemKey),
     /// The quantity is outside the item's range.
     OutOfRange {
-        key: ChoiceKey,
+        key: ItemKey,
         quantity: i64,
         range: QuantityRange,
     },
@@ -387,11 +387,11 @@ mod tests {
         clock.now()
     }
 
-    fn key(name: &str) -> ChoiceKey {
+    fn key(name: &str) -> ItemKey {
         name.parse().unwrap()
     }
 
-    fn keys(names: &[&str]) -> Vec<ChoiceKey> {
+    fn keys(names: &[&str]) -> Vec<ItemKey> {
         names.iter().map(|name| key(name)).collect()
     }
 

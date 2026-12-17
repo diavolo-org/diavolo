@@ -2,7 +2,7 @@ use super::super::line_state::{ChoiceState, ConfirmState, MessageState, Selectio
 use super::super::view::View;
 use super::Runner;
 
-use dialogue::{ChoiceKey, LineType};
+use dialogue::{ItemKey, LineType};
 
 impl Runner {
     pub(super) fn handle_advance(self: &mut Self) -> Result<(), Box<dyn std::error::Error>> {
@@ -74,7 +74,12 @@ impl Runner {
             state_machine.fast_forward.replace(now);
         } else {
             tracing::debug!("Release fast forward");
-            Self::try_commit_fast_forward(&mut data, &self.dialogue.nodes(), false)?;
+            Self::try_commit_fast_forward(
+                &self.store.engine,
+                &mut data,
+                &self.dialogue.nodes(),
+                false,
+            )?;
         }
 
         Ok(())
@@ -138,7 +143,7 @@ impl Runner {
 
     pub(super) fn handle_select(
         self: &mut Self,
-        choice_key: &ChoiceKey,
+        choice_key: &ItemKey,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Choice selected: {:?}", choice_key);
         let mut data = self.store.data.borrow_mut();
@@ -170,7 +175,7 @@ impl Runner {
 
     pub(super) fn handle_set_selected(
         self: &mut Self,
-        key: &ChoiceKey,
+        key: &ItemKey,
         selected: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Selection item {:?} set to {}", key, selected);
@@ -194,7 +199,7 @@ impl Runner {
 
     pub(super) fn handle_set_quantity(
         self: &mut Self,
-        key: &ChoiceKey,
+        key: &ItemKey,
         quantity: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
         tracing::debug!("Selection item {:?} set to quantity {}", key, quantity);

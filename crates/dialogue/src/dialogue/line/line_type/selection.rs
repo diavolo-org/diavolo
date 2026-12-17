@@ -1,5 +1,5 @@
 use super::super::JsExpression;
-use super::{ChoiceItems, ChoiceKey, ChoiceTexts, Message};
+use super::{ChoiceTexts, ItemKey, Items, Message};
 use crate::dialogue::de::strict;
 
 use indexmap::IndexMap;
@@ -36,12 +36,12 @@ pub const MAX_QUANTITY: i64 = (1 << 53) - 1;
 /// ```
 ///
 /// Its items are written as a choice's are: in the file, or as a JavaScript expression that
-/// gives them when the line is reached (see [`ChoiceItems`]). It is read and written by
+/// gives them when the line is reached (see [`Items`]). It is read and written by
 /// [`Line`](crate::Line), which picks the line type by its `selection` key, as for a choice.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Selection {
     /// The items, written under `selection`.
-    pub items: ChoiceItems,
+    pub items: Items,
     /// The `options` of the line, `None` when it was not written.
     pub options: Option<SelectionOptions>,
 }
@@ -66,7 +66,7 @@ impl Selection {
 
     /// The quantity each item starts with that is not 0, from `options.initial`, in the order
     /// written there: 1 for each key of a list.
-    pub fn initial(&self) -> Vec<(&ChoiceKey, i64)> {
+    pub fn initial(&self) -> Vec<(&ItemKey, i64)> {
         match self.options.as_ref().map(|opts| &opts.initial) {
             None => Vec::new(),
             Some(initial) => initial.quantities().filter(|(_, n)| *n != 0).collect(),
@@ -75,7 +75,7 @@ impl Selection {
 
     /// The bounds of the quantities `key` may have, as written: 0 to 1 without
     /// `options.quantity`.
-    pub fn quantity_bounds(&self, key: &ChoiceKey) -> QuantityBounds {
+    pub fn quantity_bounds(&self, key: &ItemKey) -> QuantityBounds {
         self.quantity()
             .map_or(QuantityBounds::SELECTED_OR_NOT, |quantity| {
                 quantity.bounds(key)
@@ -275,7 +275,7 @@ pub struct QuantityOptions {
         deserialize_with = "strict::some",
         skip_serializing_if = "Option::is_none"
     )]
-    pub items: Option<IndexMap<ChoiceKey, ItemQuantity>>,
+    pub items: Option<IndexMap<ItemKey, ItemQuantity>>,
     /// The range of the sum of every item's quantity, negative ones included: buying 5 and
     /// selling 3 sums to 2. Unbounded where not written.
     #[serde(
@@ -335,12 +335,12 @@ impl QuantityOptions {
     }
 
     /// The bounds of `key` written under `items`, if any: each is `None` where it is the line's.
-    pub fn item(&self, key: &ChoiceKey) -> Option<&ItemQuantity> {
+    pub fn item(&self, key: &ItemKey) -> Option<&ItemQuantity> {
         self.items.as_ref().and_then(|items| items.get(key))
     }
 
     /// The bounds of `key`: its own from `items`, else the line's.
-    pub fn bounds(&self, key: &ChoiceKey) -> QuantityBounds {
+    pub fn bounds(&self, key: &ItemKey) -> QuantityBounds {
         let line = self.line_bounds();
         let item = self.item(key);
         QuantityBounds {
@@ -350,12 +350,12 @@ impl QuantityOptions {
     }
 
     /// The keys written under `items`.
-    pub fn item_keys(&self) -> impl Iterator<Item = &ChoiceKey> {
+    pub fn item_keys(&self) -> impl Iterator<Item = &ItemKey> {
         self.items.iter().flat_map(|items| items.keys())
     }
 
     /// Every range these options can give: the line's, and each item's.
-    fn all_bounds(&self) -> impl Iterator<Item = (Option<&ChoiceKey>, QuantityBounds)> {
+    fn all_bounds(&self) -> impl Iterator<Item = (Option<&ItemKey>, QuantityBounds)> {
         std::iter::once((None, self.line_bounds()))
             .chain(self.item_keys().map(|key| (Some(key), self.bounds(key))))
     }
@@ -369,9 +369,9 @@ pub enum SelectionInitial {
     #[default]
     None,
     /// Keys selected, each with quantity 1.
-    Keys(Vec<ChoiceKey>),
+    Keys(Vec<ItemKey>),
     /// The quantity of each key. Only with `options.quantity`.
-    Quantities(IndexMap<ChoiceKey, i64>),
+    Quantities(IndexMap<ItemKey, i64>),
 }
 
 impl SelectionInitial {
@@ -380,7 +380,7 @@ impl SelectionInitial {
     }
 
     /// Each key written, with its quantity: 1 for each key of a list.
-    pub fn quantities(&self) -> Box<dyn Iterator<Item = (&ChoiceKey, i64)> + '_> {
+    pub fn quantities(&self) -> Box<dyn Iterator<Item = (&ItemKey, i64)> + '_> {
         match self {
             Self::None => Box::new(std::iter::empty()),
             Self::Keys(keys) => Box::new(keys.iter().map(|key| (key, 1))),
@@ -481,7 +481,7 @@ pub enum SelectionOptionsError {
     /// `min` is above `max`, so the selection could never be committed.
     MinAboveMax { min: usize, max: usize },
     /// A key is written twice in `initial`.
-    DuplicateInitial(ChoiceKey),
+    DuplicateInitial(ItemKey),
     /// `initial` selects more keys than `max` allows.
     TooManyInitial { count: usize, max: usize },
     /// `initial` is a map of quantities, but there is no `quantity`.
@@ -491,7 +491,7 @@ pub enum SelectionOptionsError {
     /// A quantity range leaves out 0, which an unselected item has: its `min` is above 0 or
     /// its `max` below it. `key` is `None` for the line's own `quantity.min` and `quantity.max`.
     RangeWithoutZero {
-        key: Option<ChoiceKey>,
+        key: Option<ItemKey>,
         bounds: QuantityBounds,
     },
     /// A quantity in `initial` is beyond what JavaScript holds exactly.
@@ -499,7 +499,7 @@ pub enum SelectionOptionsError {
     /// A quantity in `initial` is outside its item's range, as far as the ends written as
     /// numbers tell.
     InitialOutOfRange {
-        key: ChoiceKey,
+        key: ItemKey,
         quantity: i64,
         bounds: QuantityBounds,
     },
@@ -664,7 +664,7 @@ mod tests {
         serde_yaml::from_str(yaml).map_err(|error| error.to_string())
     }
 
-    fn key(name: &str) -> ChoiceKey {
+    fn key(name: &str) -> ItemKey {
         name.parse().unwrap()
     }
 

@@ -1,5 +1,5 @@
 use crate::line_state::TotalRange;
-use dialogue::{ChoiceKey, QuantityRange};
+use dialogue::{ItemKey, QuantityRange};
 
 use super::message::MessageView;
 
@@ -21,7 +21,7 @@ pub struct SelectionView<'a> {
 /// it may take (0 to 1 for a selection without `options.quantity`).
 #[derive(Debug, PartialEq, Clone)]
 pub struct SelectionItem<'a> {
-    key: Cow<'a, ChoiceKey>,
+    key: Cow<'a, ItemKey>,
     text: Cow<'a, str>,
     quantity: i64,
     range: QuantityRange,
@@ -29,7 +29,7 @@ pub struct SelectionItem<'a> {
 
 impl<'a> SelectionItem<'a> {
     pub fn new(
-        key: Cow<'a, ChoiceKey>,
+        key: Cow<'a, ItemKey>,
         text: Cow<'a, str>,
         quantity: i64,
         range: QuantityRange,
@@ -42,7 +42,7 @@ impl<'a> SelectionItem<'a> {
         }
     }
 
-    pub fn key(&self) -> &ChoiceKey {
+    pub fn key(&self) -> &ItemKey {
         &self.key
     }
 
@@ -130,7 +130,7 @@ impl SelectionView<'_> {
     }
 
     /// The keys selected now, in the order of the items.
-    pub fn selected_keys(&self) -> impl Iterator<Item = &ChoiceKey> {
+    pub fn selected_keys(&self) -> impl Iterator<Item = &ItemKey> {
         self.items
             .iter()
             .filter(|item| item.is_selected())
@@ -142,14 +142,14 @@ impl SelectionView<'_> {
     }
 
     /// The item `key`, if it is one.
-    pub fn item(&self, key: &ChoiceKey) -> Option<&SelectionItem<'_>> {
+    pub fn item(&self, key: &ItemKey) -> Option<&SelectionItem<'_>> {
         self.items.iter().find(|item| *item.key == *key)
     }
 
     /// Whether the item `key` can be given `quantity` now: the items are available and not
     /// committed, `quantity` is in its range, selecting it would not go beyond `max`, and the
     /// total would not move further outside its range.
-    pub fn can_set_quantity(&self, key: &ChoiceKey, quantity: i64) -> bool {
+    pub fn can_set_quantity(&self, key: &ItemKey, quantity: i64) -> bool {
         let Some(item) = self.item(key) else {
             return false;
         };
@@ -185,13 +185,13 @@ impl SelectionView<'_> {
     }
 
     /// Whether the quantity of `key` can go up by one now.
-    pub fn can_increase(&self, key: &ChoiceKey) -> bool {
+    pub fn can_increase(&self, key: &ItemKey) -> bool {
         self.item(key)
             .is_some_and(|item| self.can_set_quantity(key, item.quantity.saturating_add(1)))
     }
 
     /// Whether the quantity of `key` can go down by one now.
-    pub fn can_decrease(&self, key: &ChoiceKey) -> bool {
+    pub fn can_decrease(&self, key: &ItemKey) -> bool {
         self.item(key)
             .is_some_and(|item| self.can_set_quantity(key, item.quantity.saturating_sub(1)))
     }
@@ -232,8 +232,8 @@ impl SelectionView<'_> {
             && self.total.contains(self.total())
     }
 
-    pub fn message_view(&self) -> &Option<MessageView<'_>> {
-        &self.message_view
+    pub fn message_view(&self) -> Option<&MessageView<'_>> {
+        self.message_view.as_ref()
     }
 
     pub fn has_message(&self) -> bool {

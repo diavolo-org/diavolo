@@ -22,6 +22,11 @@ impl Timestamp {
     pub fn since(self, earlier: Timestamp) -> Duration {
         self.0.saturating_sub(earlier.0)
     }
+
+    /// The time `duration` after `self`.
+    pub(crate) fn after(self, duration: Duration) -> Timestamp {
+        Timestamp(self.0.saturating_add(duration))
+    }
 }
 
 /// The clock of one dialogue, owned by its [`Data`](crate::Data).

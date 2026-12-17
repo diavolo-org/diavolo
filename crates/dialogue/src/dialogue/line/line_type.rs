@@ -4,20 +4,21 @@ mod confirm;
 mod eval;
 mod exit;
 mod goto;
+mod item_key;
+mod items;
 mod message;
 mod r#return;
 mod selection;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
-pub use choice::{
-    Choice, ChoiceItems, ChoiceKey, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError,
-    ParseChoiceKeyError, Timeout,
-};
+pub use choice::{Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, Timeout};
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
 pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
 pub use eval::Eval;
 pub use exit::{Exit, ExitValue};
 pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
+pub use item_key::{ItemKey, ParseItemKeyError};
+pub use items::Items;
 pub use message::{
     FontProperties, Listeners, Message, MessageKind, MessageOptions, Owner, TypingSpeedFactor,
 };

@@ -15,7 +15,7 @@ use super::state_machine::call_stack::CallParams;
 use super::store::Store;
 use super::view::View;
 use dialogue::{
-    CallArgs, CallTarget, ChoiceItems, ChoiceKey, Dialogue, GotoValue, LineType, Node, NodeKey,
+    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey,
 };
 pub(crate) use evaluated_line::EvaluatedLine;
 
@@ -139,18 +139,15 @@ impl Runner {
             .view
             .update(&self.store.engine, &mut data, &self.dialogue.nodes());
 
-        if updated && self.view.has_message_finished() {
-            tracing::debug!("Completing message automatically as it has finished");
-            tracing::trace!("Current view: {:?}", self.view);
-            data.complete_message_or_panic(&self.view);
-            self.view
-                .update(&self.store.engine, &mut data, &self.dialogue.nodes());
-        }
-
         updated.then_some(&self.view)
     }
 
     pub fn dispatch(&mut self, action: Action) -> bool {
+        Self::settle_message(
+            &self.store.engine,
+            &mut self.store.data.borrow_mut(),
+            &self.dialogue.nodes(),
+        );
         let result = match action {
             Action::Advance => self.handle_advance(),
             Action::ToggleFastForward => self.handle_toggle_fast_forward(),
@@ -226,9 +223,12 @@ impl Runner {
             }
 
             if let None = skipped.take() {
-                if let Err(e) =
-                    Self::try_commit_fast_forward(&mut data, &self.dialogue.nodes(), true)
-                {
+                if let Err(e) = Self::try_commit_fast_forward(
+                    &self.store.engine,
+                    &mut data,
+                    &self.dialogue.nodes(),
+                    true,
+                ) {
                     tracing::debug!("Failed to commit fast forward: {}", e);
                 };
             }
@@ -320,8 +320,8 @@ impl Runner {
                     }
                     LineType::Choice(choice) => {
                         let choice_texts = match &choice.items {
-                            ChoiceItems::Fixed(texts) => ctx.eval_choice_texts(texts)?,
-                            ChoiceItems::Expression(source) => {
+                            Items::Fixed(texts) => ctx.eval_choice_texts(texts)?,
+                            Items::Expression(source) => {
                                 eval_items::eval_choice_items(ctx, choice, source)?
                             }
                         };
@@ -478,11 +478,35 @@ impl Runner {
             .collect())
     }
 
+    /// Records the shown message as completed when it typed out, if it has.
+    ///
+    /// The view works out when a message typed out from its fast forward so far, so this has
+    /// to be done before fast forward is committed to it: the time committed after it typed
+    /// out would otherwise move that time.
+    fn settle_message(engine: &Engine, data: &mut super::data::Data, nodes: &dialogue::Nodes) {
+        // No line has been visited yet (or none is left), so no message is shown.
+        if data.current_message_state_mut(nodes).is_none() {
+            return;
+        }
+        let completed_at = View::new(engine, data, nodes)
+            .shown_message()
+            .and_then(|message| message.completed_at());
+        if let Some(completed_at) = completed_at {
+            if let Some(message_state) = data.current_message_state_mut(nodes) {
+                if !message_state.is_completed() {
+                    message_state.complete(completed_at);
+                }
+            }
+        }
+    }
+
     fn try_commit_fast_forward(
+        engine: &Engine,
         data: &mut super::data::Data,
         nodes: &dialogue::Nodes,
         re_enter: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        Self::settle_message(engine, data, nodes);
         let now = data.clock.now();
         let fast_forward = &mut data.state_machine.fast_forward;
 
@@ -551,13 +575,13 @@ pub enum Action {
     ToggleFastForward,
     Skip,
     Confirm(bool),
-    Select(ChoiceKey),
+    Select(ItemKey),
     /// Selects (`true`) or unselects (`false`) an item of a selection. Doing it again changes
     /// nothing. Selecting gives quantity 1, unless the item already has a quantity.
-    SetSelected(ChoiceKey, bool),
+    SetSelected(ItemKey, bool),
     /// Sets the quantity of an item of a selection; 0 unselects it. It is the quantity itself,
     /// not a change to it, so doing it again changes nothing.
-    SetQuantity(ChoiceKey, i64),
+    SetQuantity(ItemKey, i64),
     /// Commits a selection's selected items, and advances.
     Commit,
 }
@@ -567,8 +591,8 @@ mod tests {
     use super::*;
     use crate::line_state::TotalRange;
     use crate::visiting_states::VisitingCounting;
-    use boa_engine::JsValue;
     use crate::{ArgError, Dialogue, DialogueCtx, Engine};
+    use boa_engine::JsValue;
     use dialogue::MessageKind;
 
     fn runner_with_args(
@@ -856,7 +880,7 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
         let selected = |runner: &mut Runner| -> Vec<String> {
             runner.update_view();
             let view = runner.view.as_selection().expect("a selection is shown");
@@ -922,7 +946,7 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
 
         runner.update_view();
         {
@@ -1000,7 +1024,7 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
 
         runner.update_view();
         {
@@ -1196,7 +1220,7 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
         let items = |runner: &mut Runner| {
             runner.update_view();
             let view = runner.view.as_selection().expect("a selection is shown");
@@ -1354,7 +1378,7 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        let key = |name: &str| -> ChoiceKey { name.parse().unwrap() };
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
         let range = |runner: &mut Runner, name: &str| {
             runner.update_view();
             let view = runner.view.as_selection().expect("a selection is shown");
@@ -1781,11 +1805,10 @@ nodes:
     #[test]
     fn entered_count_in_if_is_an_error() {
         for name in ["entered_count", "entered_count_in_call"] {
-            let dialogue: Dialogue = format!(
-                "nodes:\n  main:\n  - if: self.{name} === 1\n    message: never\n"
-            )
-            .parse()
-            .unwrap();
+            let dialogue: Dialogue =
+                format!("nodes:\n  main:\n  - if: self.{name} === 1\n    message: never\n")
+                    .parse()
+                    .unwrap();
 
             let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
                 .err()
@@ -2285,9 +2308,9 @@ nodes:
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
-        runner.boa_ctx.eval_for_assert(
-            r#"assert_eq(JSON.stringify(seen), '["undefined","7"]', "seen");"#,
-        );
+        runner
+            .boa_ctx
+            .eval_for_assert(r#"assert_eq(JSON.stringify(seen), '["undefined","7"]', "seen");"#);
     }
 
     #[test]
@@ -2463,5 +2486,117 @@ nodes:
                 "{expr}: {error}"
             );
         }
+    }
+
+    const TYPED_MESSAGE: &str =
+        "nodes:\n  main:\n  - message: abcdefghijklmnopqrst\n  - message: bye\n";
+
+    /// When the first message is shown as completed after `script` runs the runner.
+    fn typed_out_at(script: impl FnOnce(&mut Runner)) -> Timestamp {
+        let mut runner = Runner::new(
+            Engine::default(),
+            TYPED_MESSAGE.parse().unwrap(),
+            DialogueCtx::default(),
+        )
+        .unwrap();
+        script(&mut runner);
+        runner.update_view();
+        runner
+            .view()
+            .shown_message()
+            .and_then(|message| message.completed_at())
+            .expect("the message has completed")
+    }
+
+    /// Advances `runner` by `total` in steps of `step`, updating the view after each.
+    fn tick(runner: &mut Runner, total: std::time::Duration, step: std::time::Duration) {
+        let mut elapsed = std::time::Duration::ZERO;
+        while elapsed < total {
+            runner.advance_time(step);
+            runner.update_view();
+            elapsed += step;
+        }
+    }
+
+    /// Whether `a` and `b` are at most a millisecond apart.
+    fn close(a: Timestamp, b: Timestamp) -> bool {
+        a.since(b).max(b.since(a)) <= std::time::Duration::from_millis(1)
+    }
+
+    #[test]
+    fn a_typed_out_message_moves_on_without_the_view_being_updated() {
+        let mut runner = Runner::new(
+            Engine::default(),
+            TYPED_MESSAGE.parse().unwrap(),
+            DialogueCtx::default(),
+        )
+        .unwrap();
+        runner.advance_time(std::time::Duration::from_secs(60));
+        assert!(runner.dispatch(Action::Advance));
+        runner.update_view();
+        assert_eq!(runner.view().message(), Some(""));
+    }
+
+    #[test]
+    fn a_message_completes_when_it_typed_out_however_often_the_view_is_updated() {
+        use std::time::Duration;
+        let at_once = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        let by_frame =
+            typed_out_at(|runner| tick(runner, Duration::from_secs(60), Duration::from_millis(1)));
+        assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
+        assert!(at_once.since_start() < Duration::from_secs(10));
+
+        // Also with fast forward on from part of the way, and released long after.
+        let fast_forward = |step: Duration| {
+            move |runner: &mut Runner| {
+                tick(
+                    runner,
+                    Duration::from_millis(300),
+                    step.min(Duration::from_millis(300)),
+                );
+                assert!(runner.dispatch(Action::ToggleFastForward));
+                tick(runner, Duration::from_secs(60), step);
+                assert!(runner.dispatch(Action::ToggleFastForward));
+            }
+        };
+        let at_once = typed_out_at(fast_forward(Duration::from_secs(60)));
+        let by_frame = typed_out_at(fast_forward(Duration::from_millis(1)));
+        assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
+        let without = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        assert!(
+            at_once < without,
+            "fast forward did not speed the typing up"
+        );
+    }
+
+    #[test]
+    fn a_choice_timeout_counts_from_when_its_message_typed_out() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - choice:\n      a: A\n      b: B\n    options:\n      default: a\n      timeout: 3.0\n      message:\n        texts: hi\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.advance_time(std::time::Duration::from_secs(10));
+        runner.update_view();
+        let choice = runner.view().as_choice().expect("a choice is shown");
+        assert!(choice.is_expired());
+    }
+
+    #[test]
+    fn a_choice_does_not_time_out_while_its_message_is_typing() {
+        let text = "a long message ".repeat(20);
+        let dialogue: Dialogue = format!(
+            "nodes:\n  main:\n  - choice:\n      a: A\n      b: B\n    options:\n      default: a\n      timeout: 1.0\n      message:\n        texts: {text}\n"
+        )
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.advance_time(std::time::Duration::from_secs(2));
+        runner.update_view();
+        let choice = runner.view().as_choice().expect("a choice is shown");
+        assert!(!choice.is_available(), "the message should still be typing");
+        assert!(!choice.is_expired());
+        assert_eq!(choice.selected(), None);
+        assert_eq!(choice.remaining_time(), std::time::Duration::from_secs(1));
+        assert!(!runner.dispatch(Action::Advance));
     }
 }

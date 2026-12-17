@@ -1,5 +1,5 @@
 use diavolo::SelectionItem as ViewItem;
-use diavolo::dialogue::ChoiceKey;
+use diavolo::dialogue::ItemKey;
 
 /// The items of a selection, as presented: each with its quantity now and its range.
 ///
@@ -51,7 +51,7 @@ where
 /// `options.quantity` its range is 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionItem {
-    pub key: ChoiceKey,
+    pub key: ItemKey,
     text: String,
     quantity: i64,
     min_quantity: i64,

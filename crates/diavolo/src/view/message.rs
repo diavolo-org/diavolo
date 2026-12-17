@@ -64,7 +64,7 @@ impl<'a> MessageView<'a> {
                         "visible chars count should be less than or equal to the total chars count",
                     )
             }
-            MessageLifecycle::Finished | MessageLifecycle::Completed(_) => &self.text,
+            MessageLifecycle::Completed(_) => &self.text,
         }
     }
 
@@ -74,10 +74,6 @@ impl<'a> MessageView<'a> {
 
     pub fn lifecycle(&self) -> &MessageLifecycle {
         &self.lifecycle
-    }
-
-    pub fn is_finished(&self) -> bool {
-        matches!(self.lifecycle, MessageLifecycle::Finished)
     }
 
     pub fn is_completed(&self) -> bool {
@@ -92,9 +88,11 @@ impl<'a> MessageView<'a> {
     }
 }
 
+/// How far a message has gone.
 #[derive(Debug, PartialEq, Clone)]
 pub enum MessageLifecycle {
+    /// Typing its text, of which this many characters are shown so far.
     Typing(usize),
-    Finished,
+    /// Shown in full since this time: typed out then, or skipped.
     Completed(Timestamp),
 }

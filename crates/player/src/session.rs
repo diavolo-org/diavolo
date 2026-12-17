@@ -1,5 +1,5 @@
 use diavolo::ArgChange;
-use diavolo::dialogue::ChoiceKey;
+use diavolo::dialogue::ItemKey;
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, TryRecvError};
@@ -31,7 +31,7 @@ pub enum PlayerEvent {
     ///
     /// [`Player::view`]: crate::Player::view
     /// [`Input::Advance`]: crate::Input::Advance
-    ChoiceTimedOut { key: ChoiceKey },
+    ChoiceTimedOut { key: ItemKey },
     /// The dialogue changed `mut` args.
     ///
     /// One event carries every change made while the player loaded the dialogue or handled

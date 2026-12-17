@@ -25,9 +25,9 @@ impl OptionalMessage {
         self.0.as_ref()
     }
 
-    /// When the message completed, or `None` if there is none or it has not.
-    pub(crate) fn completed_at(&self) -> Option<Timestamp> {
-        self.state().and_then(MessageState::completed_at)
+    /// The message's state, to change, if the line has one.
+    pub(crate) fn state_mut(&mut self) -> Option<&mut MessageState> {
+        self.0.as_mut()
     }
 
     /// Adds `duration` to the message's fast forward. Without a message there is nothing to add
@@ -36,14 +36,6 @@ impl OptionalMessage {
         if let Some(message_state) = self.0.as_mut() {
             message_state.commit_fast_forward(duration);
         }
-    }
-
-    /// Completes the message. Completing it again only warns, as [`MessageState::complete`] does.
-    pub(crate) fn try_complete(&mut self, now: Timestamp) -> Result<(), MessageError> {
-        self.0
-            .as_mut()
-            .map(|message_state| message_state.complete(now))
-            .ok_or(MessageError::NoMessage)
     }
 
     /// Skips the message to its end.
@@ -100,11 +92,7 @@ mod tests {
             message.try_skip(timestamp_at(2)),
             Err(MessageError::NoMessage)
         );
-        assert_eq!(
-            message.try_complete(timestamp_at(2)),
-            Err(MessageError::NoMessage)
-        );
-        assert_eq!(message.completed_at(), None);
+        assert!(message.state_mut().is_none());
     }
 
     #[test]
@@ -124,7 +112,10 @@ mod tests {
     fn skip_fails_once_the_message_completed() {
         let mut message = some_message();
         assert_eq!(message.try_skip(timestamp_at(2)), Ok(()));
-        assert_eq!(message.completed_at(), Some(timestamp_at(2)));
+        assert_eq!(
+            message.state().unwrap().completed_at(),
+            Some(timestamp_at(2))
+        );
         assert_eq!(
             message.try_skip(timestamp_at(3)),
             Err(MessageError::AlreadyCompleted)

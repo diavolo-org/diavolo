@@ -1,4 +1,4 @@
-use super::ChoiceKey;
+use super::super::ItemKey;
 use crate::dialogue::texts::Texts;
 
 use indexmap::IndexMap;
@@ -8,7 +8,7 @@ use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, de};
 use std::fmt;
 
-/// Choice key → texts, in declaration order. Never empty.
+/// Item key → texts, in declaration order. Never empty.
 ///
 /// In YAML it is written either as a sequence (keys become `"0"`, `"1"`, ...)
 /// or as a map with explicit keys.
@@ -17,7 +17,7 @@ use std::fmt;
 /// written back as a sequence, so a map written as `{"0": .., "1": ..}` is
 /// normalized to the sequence form. Both forms mean the same thing.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ChoiceTexts(IndexMap<ChoiceKey, Texts>);
+pub struct ChoiceTexts(IndexMap<ItemKey, Texts>);
 
 /// Returned when trying to build a [`ChoiceTexts`] with no choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl ChoiceTexts {
     /// Builds choice texts from `(key, texts)` pairs. Fails if there are none.
     /// If a key appears more than once, the later texts replace the earlier ones.
     pub fn new(
-        iter: impl IntoIterator<Item = (ChoiceKey, Texts)>,
+        iter: impl IntoIterator<Item = (ItemKey, Texts)>,
     ) -> Result<Self, EmptyChoiceTextsError> {
         Self::try_from(iter.into_iter().collect::<IndexMap<_, _>>())
     }
@@ -43,7 +43,7 @@ impl ChoiceTexts {
     /// Maps every texts entry, keeping keys and order (and therefore non-emptiness).
     pub fn try_map_texts<E>(
         &self,
-        mut f: impl FnMut(&ChoiceKey, &Texts) -> Result<Texts, E>,
+        mut f: impl FnMut(&ItemKey, &Texts) -> Result<Texts, E>,
     ) -> Result<Self, E> {
         self.0
             .iter()
@@ -63,27 +63,27 @@ impl ChoiceTexts {
 
     pub fn get<Q>(&self, key: &Q) -> Option<&Texts>
     where
-        Q: ?Sized + std::hash::Hash + indexmap::Equivalent<ChoiceKey>,
+        Q: ?Sized + std::hash::Hash + indexmap::Equivalent<ItemKey>,
     {
         self.0.get(key)
     }
 
     pub fn contains_key<Q>(&self, key: &Q) -> bool
     where
-        Q: ?Sized + std::hash::Hash + indexmap::Equivalent<ChoiceKey>,
+        Q: ?Sized + std::hash::Hash + indexmap::Equivalent<ItemKey>,
     {
         self.0.contains_key(key)
     }
 
-    pub fn keys(&self) -> Keys<'_, ChoiceKey, Texts> {
+    pub fn keys(&self) -> Keys<'_, ItemKey, Texts> {
         self.0.keys()
     }
 
-    pub fn values(&self) -> Values<'_, ChoiceKey, Texts> {
+    pub fn values(&self) -> Values<'_, ItemKey, Texts> {
         self.0.values()
     }
 
-    pub fn iter(&self) -> Iter<'_, ChoiceKey, Texts> {
+    pub fn iter(&self) -> Iter<'_, ItemKey, Texts> {
         self.0.iter()
     }
 
@@ -101,10 +101,10 @@ fn is_canonical_index(s: &str, i: usize) -> bool {
     canonical && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<usize>() == Ok(i)
 }
 
-impl TryFrom<IndexMap<ChoiceKey, Texts>> for ChoiceTexts {
+impl TryFrom<IndexMap<ItemKey, Texts>> for ChoiceTexts {
     type Error = EmptyChoiceTextsError;
 
-    fn try_from(inner: IndexMap<ChoiceKey, Texts>) -> Result<Self, Self::Error> {
+    fn try_from(inner: IndexMap<ItemKey, Texts>) -> Result<Self, Self::Error> {
         if inner.is_empty() {
             Err(EmptyChoiceTextsError)
         } else {
@@ -114,8 +114,8 @@ impl TryFrom<IndexMap<ChoiceKey, Texts>> for ChoiceTexts {
 }
 
 impl<'a> IntoIterator for &'a ChoiceTexts {
-    type Item = (&'a ChoiceKey, &'a Texts);
-    type IntoIter = Iter<'a, ChoiceKey, Texts>;
+    type Item = (&'a ItemKey, &'a Texts);
+    type IntoIter = Iter<'a, ItemKey, Texts>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -163,7 +163,7 @@ impl<'de> Deserialize<'de> for ChoiceTexts {
                 let inner = Vec::<Texts>::deserialize(SeqAccessDeserializer::new(seq))?
                     .into_iter()
                     .enumerate()
-                    .map(|(i, texts)| (ChoiceKey::from_index(i), texts))
+                    .map(|(i, texts)| (ItemKey::from_index(i), texts))
                     .collect::<IndexMap<_, _>>();
                 ChoiceTexts::try_from(inner).map_err(de::Error::custom)
             }
@@ -176,9 +176,9 @@ impl<'de> Deserialize<'de> for ChoiceTexts {
                 // A key is read as any YAML scalar's text, as a JSON object's key is a string
                 // whatever it looks like: `0: a` is the key `"0"`.
                 while let Some(key) = map.next_key::<String>()? {
-                    let key = ChoiceKey::try_from(key).map_err(de::Error::custom)?;
+                    let key = ItemKey::try_from(key).map_err(de::Error::custom)?;
                     if inner.contains_key(&key) {
-                        return Err(de::Error::custom(format!("duplicate choice key: {key}")));
+                        return Err(de::Error::custom(format!("duplicate item key: {key}")));
                     }
                     let texts = map.next_value::<Texts>()?;
                     inner.insert(key, texts);

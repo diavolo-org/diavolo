@@ -1,4 +1,4 @@
-use diavolo::dialogue::ChoiceKey;
+use diavolo::dialogue::ItemKey;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceList {
@@ -6,7 +6,7 @@ pub struct ChoiceList {
 }
 
 impl ChoiceList {
-    pub fn selected_key(&self, idx: usize) -> &ChoiceKey {
+    pub fn selected_key(&self, idx: usize) -> &ItemKey {
         self.items
             .get(idx)
             .map(|item| &item.key)
@@ -14,8 +14,8 @@ impl ChoiceList {
     }
 }
 
-impl<'a> FromIterator<(&'a ChoiceKey, &'a str)> for ChoiceList {
-    fn from_iter<T: IntoIterator<Item = (&'a ChoiceKey, &'a str)>>(iter: T) -> Self {
+impl<'a> FromIterator<(&'a ItemKey, &'a str)> for ChoiceList {
+    fn from_iter<T: IntoIterator<Item = (&'a ItemKey, &'a str)>>(iter: T) -> Self {
         let items = iter
             .into_iter()
             .map(|(key, text)| ChoiceItem::new(key.clone(), text.to_string()))
@@ -27,12 +27,12 @@ impl<'a> FromIterator<(&'a ChoiceKey, &'a str)> for ChoiceList {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceItem {
-    pub key: ChoiceKey,
+    pub key: ItemKey,
     text: String,
 }
 
 impl ChoiceItem {
-    fn new(key: ChoiceKey, text: String) -> Self {
+    fn new(key: ItemKey, text: String) -> Self {
         Self { key, text }
     }
 

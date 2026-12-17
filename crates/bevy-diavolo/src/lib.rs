@@ -51,16 +51,16 @@ pub use asset::{AssetDialogueData, DialogueAsset, DialogueLoader, DialogueLoader
 pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
-    ArgChange, ArgValue, ChoiceKey, Direction, EndReason, Input, ListType, PlayId, RawDialogueData,
+    ArgChange, ArgValue, Direction, EndReason, Input, ItemKey, ListType, PlayId, RawDialogueData,
     RestartArgs, SelectableList, SelectionView, TotalRange, View,
 };
 
 pub mod prelude {
     pub use crate::{
-        ArgChange, ArgValue, ChoiceKey, ChoiceTimeout, DialogueArgsChanged, DialogueChoiceTimedOut,
+        ArgChange, ArgValue, ChoiceTimeout, DialogueArgsChanged, DialogueChoiceTimedOut,
         DialogueCommand, DialogueEnded, DialogueError, DialogueStarted, DialogueView,
         DialogueViewChanged, DiavoloPlugin, DiavoloSettings, DiavoloSystems, Direction, EndReason,
-        Input, ListType, PlayId, RawDialogueData, RestartArgs, SelectableList, View,
+        Input, ItemKey, ListType, PlayId, RawDialogueData, RestartArgs, SelectableList, View,
     };
     #[cfg(feature = "asset")]
     pub use crate::{AssetDialogueData, DialogueAsset};
@@ -211,7 +211,7 @@ pub struct DialogueStarted {
 pub struct DialogueChoiceTimedOut {
     pub id: PlayId,
     /// 選ばれた項目のキー。
-    pub key: ChoiceKey,
+    pub key: ItemKey,
     /// 選ばれた項目の文字 (選択肢に表示されていたもの)。
     pub text: String,
 }
@@ -281,12 +281,10 @@ impl DialogueView {
             View::Confirm(confirm) => !confirm.is_completed(),
             View::Choice(choice) => choice
                 .message_view()
-                .as_ref()
                 .is_some_and(|message| !message.is_completed()),
             // 項目を選べるようになるまでは、メッセージの文字送りと同じ。
             View::Selection(selection) => selection
                 .message_view()
-                .as_ref()
                 .is_some_and(|message| !message.is_completed()),
         };
         Some(if typing { Input::Skip } else { Input::Advance })
@@ -325,13 +323,9 @@ impl DiavoloPlayer {
     }
 
     /// 今の表示の選択肢から、`key` の項目の文字を取る。見つからなければキーをそのまま使う。
-    fn choice_text(&self, key: &ChoiceKey) -> String {
+    fn choice_text(&self, key: &ItemKey) -> String {
         let text = match self.player.view() {
-            Some(View::Choice(choice)) => choice
-                .choices()
-                .iter()
-                .find(|(k, _)| k.as_ref() == key)
-                .map(|(_, text)| text.to_string()),
+            Some(View::Choice(choice)) => choice.item(key).map(|item| item.text().to_owned()),
             _ => None,
         };
         // Player は時間切れの選択肢で止まるので、通常は必ず見つかる。

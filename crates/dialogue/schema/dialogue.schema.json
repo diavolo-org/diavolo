@@ -412,19 +412,19 @@
       }
     },
 
-    "choiceKey": {
-      "description": "Key of a choice. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`; or an index such as \"0\" or \"12\" (no leading zeros), as the keys of a list choice are. Always a string, also in expressions: for a list choice, `lines.<id>.selected` is \"0\", not 0.",
+    "itemKey": {
+      "description": "Key of an item of a choice or a selection. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`; or an index such as \"0\" or \"12\" (no leading zeros), as the keys of a list of items are. Always a string, also in expressions: for a list choice, `lines.<id>.selected` is \"0\", not 0.",
       "type": "string",
       "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*|0|[1-9][0-9]*)$"
     },
 
     "choiceTexts": {
-      "description": "Map of choice key to text, or a list (keys become \"0\", \"1\", …).",
+      "description": "Map of item key to text, or a list (keys become \"0\", \"1\", …).",
       "oneOf": [
         {
           "type": "object",
           "minProperties": 1,
-          "propertyNames": { "$ref": "#/$defs/choiceKey" },
+          "propertyNames": { "$ref": "#/$defs/itemKey" },
           "additionalProperties": { "$ref": "#/$defs/texts" }
         },
         {
@@ -444,8 +444,8 @@
           "$ref": "#/$defs/optionsMessage"
         },
         "default": {
-          "description": "Choice key selected when the timeout expires. Must be one of the choice keys (a string, also for list choices, e.g. '1').",
-          "$ref": "#/$defs/choiceKey"
+          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "$ref": "#/$defs/itemKey"
         },
         "timeout": {
           "description": "Seconds, from 0 and less than 2^64.",
@@ -478,9 +478,9 @@
               "$ref": "#/$defs/quantityMax"
             },
             "items": {
-              "description": "The range of some items, by key, in place of `min` and `max`. A bound an item leaves out is the line's. Each key must be one of the selection keys.",
+              "description": "The range of some items, by key, in place of `min` and `max`. A bound an item leaves out is the line's. Each key must be one of the item keys.",
               "type": "object",
-              "propertyNames": { "$ref": "#/$defs/choiceKey" },
+              "propertyNames": { "$ref": "#/$defs/itemKey" },
               "additionalProperties": {
                 "type": "object",
                 "additionalProperties": false,
@@ -502,16 +502,16 @@
           }
         },
         "initial": {
-          "description": "What is selected when the line is reached: a list of keys without `quantity`, a map of key to quantity with it. Each key must be one of the selection keys, each quantity in its item's range, and no more than `max` items selected.",
+          "description": "What is selected when the line is reached: a list of keys without `quantity`, a map of key to quantity with it. Each key must be one of the item keys, each quantity in its item's range, and no more than `max` items selected.",
           "oneOf": [
             {
               "type": "array",
               "uniqueItems": true,
-              "items": { "$ref": "#/$defs/choiceKey" }
+              "items": { "$ref": "#/$defs/itemKey" }
             },
             {
               "type": "object",
-              "propertyNames": { "$ref": "#/$defs/choiceKey" },
+              "propertyNames": { "$ref": "#/$defs/itemKey" },
               "additionalProperties": { "$ref": "#/$defs/quantity" }
             }
           ]

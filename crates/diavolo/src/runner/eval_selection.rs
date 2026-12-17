@@ -7,7 +7,7 @@ use crate::line_state::TotalRange;
 use crate::line_state::selection::SelectionBounds;
 use boa_engine::JsValue;
 use dialogue::{
-    ChoiceItems, ChoiceKey, ChoiceTexts, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,
+    ChoiceTexts, ItemKey, Items, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,
     Selection,
 };
 use std::error::Error;
@@ -22,7 +22,7 @@ pub(super) fn eval_selection(
     selection: &Selection,
 ) -> Result<(EvaluatedChoiceTexts, SelectionBounds)> {
     let (texts, ranges, initial) = match &selection.items {
-        ChoiceItems::Fixed(texts) => {
+        Items::Fixed(texts) => {
             let evaluated = ctx.eval_choice_texts(texts)?;
             let ranges = eval_fixed_ranges(ctx, selection, texts)?;
             let initial = (selection.initial().into_iter())
@@ -30,7 +30,7 @@ pub(super) fn eval_selection(
                 .collect();
             (evaluated, ranges, initial)
         }
-        ChoiceItems::Expression(source) => eval_items(ctx, selection, source)?,
+        Items::Expression(source) => eval_items(ctx, selection, source)?,
     };
     let bounds = SelectionBounds {
         initial,
@@ -89,7 +89,7 @@ fn eval_fixed_ranges(
 
 /// One item an expression gave.
 struct Item {
-    key: ChoiceKey,
+    key: ItemKey,
     text: EvaluatedTexts,
     range: QuantityRange,
     initial: i64,
@@ -104,7 +104,7 @@ fn eval_items(
 ) -> Result<(
     EvaluatedChoiceTexts,
     Vec<QuantityRange>,
-    Vec<(ChoiceKey, i64)>,
+    Vec<(ItemKey, i64)>,
 )> {
     let value = ctx.eval_expression(source)?;
     let line = eval_line_range(ctx, selection)?;

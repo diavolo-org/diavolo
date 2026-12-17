@@ -4,7 +4,7 @@ mod session;
 // The types of `diavolo` that appear in the player's API (or that a host needs to use the
 // dialogues it plays, e.g. `Dialogue` to check a dialogue file), so that a host can depend on
 // this crate alone.
-pub use diavolo::dialogue::ChoiceKey;
+pub use diavolo::dialogue::ItemKey;
 pub use diavolo::dialogue::ParseDialogueError;
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,

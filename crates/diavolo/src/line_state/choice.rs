@@ -1,7 +1,7 @@
 use super::impl_line_state;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
-use dialogue::ChoiceKey;
+use dialogue::ItemKey;
 
 use crate::clock::Timestamp;
 
@@ -55,7 +55,7 @@ impl ChoiceState {
     /// Records `choice_key` as selected. Fails, keeping the first, if a choice already was.
     pub(crate) fn select(
         &mut self,
-        choice_key: &ChoiceKey,
+        choice_key: &ItemKey,
         now: Timestamp,
     ) -> Result<(), ChoiceError> {
         if self.selected.is_some() {
@@ -72,7 +72,7 @@ impl ChoiceState {
 #[derive(Debug, Clone)]
 pub(crate) struct Selected {
     pub selected_at: Timestamp,
-    pub choice_key: ChoiceKey,
+    pub choice_key: ItemKey,
 }
 
 /// Why selecting a choice failed. A failed action on its message is a
@@ -110,7 +110,7 @@ mod tests {
         EvaluatedChoiceTexts::new(Vec::new())
     }
 
-    fn key(name: &str) -> ChoiceKey {
+    fn key(name: &str) -> ItemKey {
         name.parse().unwrap()
     }
 

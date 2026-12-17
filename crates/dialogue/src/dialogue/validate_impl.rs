@@ -21,11 +21,11 @@ pub enum ValidationErrorKind {
     OwnerOutOfRange { owner: Owner, count: ActorCount },
     #[error("A system message is spoken by no actor, but it has owner {owner}")]
     SystemMessageWithOwner { owner: Owner },
-    #[error("Choice default '{default}' is not one of the choice keys")]
+    #[error("Choice default '{default}' is not one of the item keys")]
     ChoiceDefaultNotFound { default: String },
-    #[error("Selection initial '{key}' is not one of the selection keys")]
+    #[error("Selection initial '{key}' is not one of the item keys")]
     SelectionInitialNotFound { key: String },
-    #[error("Selection quantity.items has '{key}', which is not one of the selection keys")]
+    #[error("Selection quantity.items has '{key}', which is not one of the item keys")]
     SelectionQuantityItemNotFound { key: String },
     #[error("Selection min {min} is above its {count} items, so it could never be committed")]
     SelectionMinAboveItems { min: usize, count: usize },
@@ -247,7 +247,7 @@ impl Dialogue {
                 }
 
                 match &line.r#type {
-                    // A choice's `options.default` must be one of its choice keys: those written in
+                    // A choice's `options.default` must be one of its item keys: those written in
                     // the file, as an expression's are checked when it is evaluated.
                     LineType::Choice(choice) => {
                         let default = choice.options.as_ref().and_then(|o| o.default.as_ref());
