@@ -296,12 +296,8 @@ impl Player {
                     if let Some(view) = runner.update_view() {
                         tracing::trace!("View state changed: {:?}", view);
                         // An expired choice has already picked its default and only waits for
-                        // `Advance`: selecting from it would fail, so it offers no list.
-                        let expired = matches!(view, View::Choice(choice) if choice.is_expired());
-                        let next = view
-                            .selectable()
-                            .filter(|_| !expired)
-                            .map(SelectableList::from);
+                        // `Advance`: the view offers nothing to select from it.
+                        let next = view.selectable().map(SelectableList::from);
                         // The view also changes while the list stays the same (e.g. every tick
                         // of a choice's countdown); keep the cursor where the user left it.
                         self.selectable_list = match (self.selectable_list.take(), next) {

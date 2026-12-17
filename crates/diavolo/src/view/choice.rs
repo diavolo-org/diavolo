@@ -79,11 +79,18 @@ impl ChoiceView {
         self.items.iter().find(|item| item.key == *key)
     }
 
-    /// Whether the items can be selected: the message, if any, has completed.
+    /// Whether the items can be shown: the message, if any, has completed.
     pub fn is_available(&self) -> bool {
         self.message_view
             .as_ref()
             .is_none_or(MessageView::is_completed)
+    }
+
+    /// Whether an item can be selected now: the items are available, and none is selected,
+    /// by an action or by the timeout. Once the time is up the default is selected, and the
+    /// choice only waits for `Advance`.
+    pub fn can_select(&self) -> bool {
+        self.is_available() && !self.is_selected()
     }
 
     /// Whether an item is selected, by an action or by the timeout.

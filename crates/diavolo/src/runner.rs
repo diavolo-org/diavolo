@@ -1132,8 +1132,8 @@ nodes:
             runner.update_view();
             let choices = runner.view.choices().expect("a choice is shown");
             choices
-                .into_iter()
-                .map(|(key, text)| (key.to_string(), text.to_owned()))
+                .iter()
+                .map(|item| (item.key().to_string(), item.text().to_owned()))
                 .collect::<Vec<_>>()
         };
         let pair = |key: &str, text: &str| (key.to_owned(), text.to_owned());
@@ -2598,5 +2598,43 @@ nodes:
         assert_eq!(choice.selected(), None);
         assert_eq!(choice.remaining_time(), std::time::Duration::from_secs(1));
         assert!(!runner.dispatch(Action::Advance));
+    }
+
+    #[test]
+    fn an_expired_choice_offers_nothing_to_select() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - choice:\n      a: A\n      b: B\n    options:\n      default: b\n      timeout: 1.0\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(runner.view().has_available_choice());
+        assert!(runner.view().has_available_selectable());
+        assert_eq!(runner.view().choices().map(<[_]>::len), Some(2));
+
+        runner.advance_time(std::time::Duration::from_secs(2));
+        runner.update_view();
+        let view = runner.view();
+        assert_eq!(
+            view.as_choice().and_then(crate::ChoiceView::selected),
+            Some(&"b".parse().unwrap())
+        );
+        assert!(!view.has_available_choice());
+        assert!(!view.has_available_selectable());
+        assert!(view.choices().is_none());
+        assert!(view.selectable().is_none());
+        assert!(!runner.dispatch(Action::Select("a".parse().unwrap())));
+        assert!(runner.dispatch(Action::Advance));
+    }
+
+    #[test]
+    fn a_selection_counts_as_something_to_pick_from() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - selection:\n      a: A\n      b: B\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(runner.view().has_available_selection());
+        assert!(runner.view().has_available_selectable());
     }
 }

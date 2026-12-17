@@ -108,10 +108,7 @@ impl From<Selectable<'_>> for SelectableList {
                     .unwrap_or_default();
                 Self::new(ListType::Confirm(confirm_list))
             }
-            Selectable::Choice(choices) => {
-                let choice_list = choices.into_iter().collect::<ChoiceList>();
-                Self::new(ListType::Choice(choice_list))
-            }
+            Selectable::Choice(items) => Self::new(ListType::Choice(items.iter().collect())),
             Selectable::Selection(items) => Self::new(ListType::Selection(items.iter().collect())),
         }
     }

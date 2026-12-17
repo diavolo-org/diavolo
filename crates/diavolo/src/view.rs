@@ -5,27 +5,26 @@ mod selection;
 
 pub use choice::{ChoiceItem, ChoiceView};
 pub use confirm::{ConfirmResponses, ConfirmView};
-use message::{MessageLifecycle, MessageView};
-use selection::SelectionStatus;
 pub use selection::{SelectionItem, SelectionView};
 
-use super::clock::Timestamp;
+use message::{MessageLifecycle, MessageView};
+use selection::SelectionStatus;
+
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::engine::config::TextMetrics;
 use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
 
-use dialogue::{
-    Choice, Confirm, ItemKey, LineType, Message, MessageKind, Nodes, Selection, TypingSpeedFactor,
-};
+use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
 
-use std::time::Duration;
-
+/// What the dialogue shows now, as the host should present it. Made by the runner from the
+/// line it has stopped on; see [`Runner::update_view`](crate::Runner::update_view).
 #[derive(Debug, Default, PartialEq, Clone)]
 pub enum View {
+    /// Nothing yet: the runner has not made a view.
     #[default]
     None,
+    /// The dialogue has ended, with this exit code.
     Terminated(u8),
     Message(MessageView),
     Confirm(ConfirmView),
@@ -33,30 +32,40 @@ pub enum View {
     Selection(SelectionView),
 }
 
+/// What the player can pick from now, for a host that shows it as a list.
+pub enum Selectable<'a> {
+    /// The confirm's response texts, `None` when it does not write them.
+    Confirm(Option<&'a ConfirmResponses>),
+    /// A choice's items, while one can be selected.
+    Choice(&'a [ChoiceItem]),
+    /// A selection's items, with their quantities and ranges, while they can be changed.
+    Selection(&'a [SelectionItem]),
+}
+
 impl View {
     pub(crate) fn new(engine: &Engine, data: &Data, nodes: &Nodes) -> View {
-        let state_machine = &data.state_machine;
-        if state_machine.call_stack.is_empty() {
-            View::Terminated(data.exit_code.unwrap_or_default())
-        } else {
-            let line_type = data
-                .state_machine
-                .current_line_type(nodes)
-                .expect("Current line type should exist when call stack is not empty");
+        if data.state_machine.call_stack.is_empty() {
+            return View::Terminated(data.exit_code.unwrap_or_default());
+        }
+        let line_type = data
+            .state_machine
+            .current_line_type(nodes)
+            .expect("Current line type should exist when call stack is not empty");
 
-            match line_type {
-                LineType::Message(message) => {
-                    View::Message(Self::message_view(engine, data, message, None))
-                }
-                LineType::Confirm(confirm) => {
-                    View::Confirm(Self::confirm_view(engine, data, confirm))
-                }
-                LineType::Choice(choice) => View::Choice(Self::choice_view(engine, data, choice)),
-                LineType::Selection(selection) => {
-                    View::Selection(Self::selection_view(engine, data, selection))
-                }
-                _ => todo!("Unimplemented line type"),
+        match line_type {
+            LineType::Message(message) => {
+                let message_state = data.visiting_state_or_panic::<MessageState>();
+                View::Message(Self::message_view(engine, data, message, message_state))
             }
+            LineType::Confirm(confirm) => View::Confirm(Self::confirm_view(engine, data, confirm)),
+            LineType::Choice(choice) => View::Choice(Self::choice_view(engine, data, choice)),
+            LineType::Selection(selection) => {
+                View::Selection(Self::selection_view(engine, data, selection))
+            }
+            other => unreachable!(
+                "the runner only stops on a line it shows, not on {:?}",
+                other.kind()
+            ),
         }
     }
 
@@ -75,80 +84,67 @@ impl View {
         engine: &Engine,
         data: &Data,
         message: &Message,
-        message_state: Option<&MessageState>,
+        message_state: &MessageState,
     ) -> MessageView {
         let config = engine.config();
-        let state_machine = &data.state_machine;
+        let language = config.language();
 
         let actor = message.owner().map(|owner| {
             data.dialogue_ctx
                 .actors()
                 .get(owner)
                 .expect("actor for the message owner should exist")
-                .view_actor(config.language())
+                .view_actor(language)
         });
-
-        let message_state =
-            message_state.unwrap_or_else(|| data.visiting_state_or_panic::<MessageState>());
-
-        let (text, metrics) = message_state.text(config.language());
-
-        let line_speed_factor = message
+        let (text, _) = message_state.text(language);
+        let line_speed = message
             .options
             .as_ref()
-            .and_then(|opts| opts.speed)
+            .and_then(|options| options.speed)
             .unwrap_or_default();
-
-        let lifecycle = Self::lifecycle(
-            line_speed_factor,
-            data.clock.now(),
-            state_machine.fast_forward,
+        let lifecycle = MessageLifecycle::at(
             message_state,
             config.typing(),
-            metrics,
-            config.language(),
+            language,
+            line_speed,
+            data.clock.now(),
+            data.state_machine.fast_forward,
         );
 
         MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
     }
 
     fn confirm_view(engine: &Engine, data: &Data, confirm: &Confirm) -> ConfirmView {
-        let config = engine.config();
+        let language = engine.config().language();
         let cs = data.visiting_state_or_panic::<ConfirmState>();
 
         let responses = cs.response_texts.as_ref().map(|response_texts| {
-            let yes = response_texts.yes.get(config.language());
-            let no = response_texts.no.get(config.language());
-            ConfirmResponses::new(yes.to_owned(), no.to_owned())
+            ConfirmResponses::new(
+                response_texts.yes.get(language).to_owned(),
+                response_texts.no.get(language).to_owned(),
+            )
         });
-
-        let message_view =
-            Self::message_view(engine, data, &confirm.message, Some(&cs.message_state));
+        let message_view = Self::message_view(engine, data, &confirm.message, &cs.message_state);
 
         ConfirmView::new(cs.confirmed, responses, message_view)
     }
 
     fn choice_view(engine: &Engine, data: &Data, choice: &Choice) -> ChoiceView {
+        let language = engine.config().language();
         let cs = data.visiting_state_or_panic::<ChoiceState>();
         let options = choice.options.as_ref();
 
         let items = cs
             .texts()
             .iter()
-            .map(|(key, texts)| {
-                let text = texts.get(engine.config().language());
-                ChoiceItem::new(key.clone(), text.to_owned())
-            })
-            .collect::<Vec<_>>();
+            .map(|(key, texts)| ChoiceItem::new(key.clone(), texts.get(language).to_owned()))
+            .collect();
         let default = options.and_then(|options| options.default.clone());
         let selected = cs.selected().map(|s| s.choice_key.clone());
-
-        let message = options.and_then(|options| {
-            options
-                .message
-                .as_ref()
-                .map(|message| Self::message_view(engine, data, message, cs.message().state()))
-        });
+        let message = options
+            .and_then(|options| options.message.as_ref())
+            .zip(cs.message().state())
+            .map(|(message, state)| Self::message_view(engine, data, message, state));
 
         // The timeout counts from when the message completed, or from the visit without one.
         // While the message is still typing, none of it has passed. The message view works
@@ -169,21 +165,26 @@ impl View {
     }
 
     fn selection_view(engine: &Engine, data: &Data, selection: &Selection) -> SelectionView {
+        let language = engine.config().language();
         let ss = data.visiting_state_or_panic::<SelectionState>();
 
         let items = ss
             .texts()
             .iter()
             .map(|(key, texts)| {
-                let text = texts.get(engine.config().language());
                 let range = ss.range(key).expect("every item has a range");
-                SelectionItem::new(key.clone(), text.to_owned(), ss.quantity(key), range)
+                SelectionItem::new(
+                    key.clone(),
+                    texts.get(language).to_owned(),
+                    ss.quantity(key),
+                    range,
+                )
             })
             .collect();
         let message = selection
             .message()
-            .map(|message| Self::message_view(engine, data, message, ss.message().state()));
-
+            .zip(ss.message().state())
+            .map(|(message, state)| Self::message_view(engine, data, message, state));
         let status = if ss.committed().is_some() {
             SelectionStatus::Committed
         } else if ss.is_rejected() {
@@ -195,99 +196,56 @@ impl View {
         SelectionView::new(items, ss.limits(), status, message)
     }
 
-    /// How far the message has gone at `now`: the characters typed so far, or when it
-    /// completed, by a skip or by typing its whole text out.
-    ///
-    /// When it typed out is worked out from the typing speed, not stamped when it is first
-    /// seen, so it does not depend on how often the host updates the view.
-    fn lifecycle(
-        line_speed_factor: TypingSpeedFactor,
-        now: Timestamp,
-        fast_forward: Option<Timestamp>,
-        message_state: &MessageState,
-        typing: &super::engine::config::TypingConfig,
-        metrics: TextMetrics,
-        language_tag: &language_tags::LanguageTag,
-    ) -> MessageLifecycle {
-        use std::ops::{Add, AddAssign};
-
-        if let Some(completed_at) = message_state.completed_at() {
-            return MessageLifecycle::Completed(completed_at);
-        }
-
-        let visited_at = message_state.visited_at();
-        let factor = typing.fast_forward_factor();
-        let start_delay = (!message_state.initial_fast_forward)
-            .then(|| typing.start_delay())
-            .unwrap_or_default();
-        let chars_per_second = typing.chars_per_second(metrics, language_tag, *line_speed_factor);
-
-        let mut total_fast_forward = message_state.total_fast_forward;
-        if let Some(start) = fast_forward {
-            total_fast_forward.add_assign(now.since(start));
-        }
-
-        let effective_elapsed = now
-            .since(visited_at)
-            // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
-            // `fast_forward_factor - 1` more times here.
-            .add(total_fast_forward.mul_f32(factor - 1.0))
-            .saturating_sub(start_delay);
-
-        let visible_chars_count = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
-
-        let chars_count = metrics.chars;
-        if visible_chars_count < chars_count {
-            return MessageLifecycle::Typing {
-                visible_chars: visible_chars_count,
-            };
-        }
-        if chars_count == 0 {
-            return MessageLifecycle::Completed(visited_at);
-        }
-
-        // The typing time the whole text takes, counted like `effective_elapsed` before the
-        // start delay is taken off.
-        let needed = start_delay.as_secs_f64() + chars_count as f64 / chars_per_second as f64;
-        let factor = factor as f64;
-        // Fast forward committed to the message has been taken into account by now: it is only
-        // committed after the message has been completed if it typed out (see
-        // `Runner::settle_message`), so the message typed out after it was.
-        let committed = message_state.total_fast_forward.as_secs_f64() * (factor - 1.0);
-        let typed_at = |since_visit: f64| {
-            Duration::try_from_secs_f64(since_visit.max(0.0))
-                .map_or(now, |since_visit| visited_at.after(since_visit))
-        };
-        let completed_at = match fast_forward {
-            // Typed out in fast forward: from its start, the typing goes `factor` times as fast.
-            Some(start) if start.since(visited_at).as_secs_f64() + committed < needed => {
-                let at_start = start.since(visited_at).as_secs_f64() + committed;
-                typed_at(start.since(visited_at).as_secs_f64() + (needed - at_start) / factor)
-            }
-            _ => typed_at(needed - committed),
-        };
-
-        MessageLifecycle::Completed(completed_at.clamp(visited_at, now))
+    pub fn is_message(&self) -> bool {
+        matches!(self, View::Message(_))
     }
-}
 
-pub enum Selectable<'a> {
-    /// The confirm's response texts, `None` when it does not write them.
-    Confirm(Option<&'a ConfirmResponses>),
-    Choice(Vec<(&'a ItemKey, &'a str)>),
-    /// A selection's items, with their quantities and ranges, while they can be changed.
-    Selection(&'a [SelectionItem]),
-}
+    pub fn is_confirm(&self) -> bool {
+        matches!(self, View::Confirm(_))
+    }
 
-impl View {
+    pub fn is_choice(&self) -> bool {
+        matches!(self, View::Choice(_))
+    }
+
+    pub fn is_selection(&self) -> bool {
+        matches!(self, View::Selection(_))
+    }
+
+    /// Whether the dialogue has ended.
+    pub fn is_terminated(&self) -> bool {
+        matches!(self, View::Terminated(_))
+    }
+
     /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
     /// `options.message`. Every other method about the message shown goes through this.
     pub fn as_message(&self) -> Option<&MessageView> {
-        match &self {
+        match self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(confirm_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
+            View::None | View::Terminated(_) => None,
+        }
+    }
+
+    pub fn as_confirm(&self) -> Option<&ConfirmView> {
+        match self {
+            View::Confirm(confirm_view) => Some(confirm_view),
+            _ => None,
+        }
+    }
+
+    pub fn as_choice(&self) -> Option<&ChoiceView> {
+        match self {
+            View::Choice(choice_view) => Some(choice_view),
+            _ => None,
+        }
+    }
+
+    pub fn as_selection(&self) -> Option<&SelectionView> {
+        match self {
+            View::Selection(selection_view) => Some(selection_view),
             _ => None,
         }
     }
@@ -314,8 +272,22 @@ impl View {
         self.as_message().map(MessageView::visible_str)
     }
 
+    /// Whether a message is shown.
+    pub fn has_message(&self) -> bool {
+        self.as_message().is_some()
+    }
+
+    /// Whether a message is shown and still typing.
+    pub fn is_typing(&self) -> bool {
+        self.as_message()
+            .is_some_and(|message_view| !message_view.is_completed())
+    }
+
+    /// What the player can pick from now: a confirm that can be answered, a choice whose item
+    /// can be selected, or a selection that can be changed. `None` otherwise, also while their
+    /// message types.
     pub fn selectable(&self) -> Option<Selectable<'_>> {
-        match &self {
+        match self {
             View::Choice(_) => self.choices().map(Selectable::Choice),
             View::Confirm(confirm_view) => confirm_view
                 .can_answer()
@@ -330,80 +302,34 @@ impl View {
     /// The texts of the confirm's responses, `None` when no confirm is shown or it does not
     /// write them.
     pub fn responses(&self) -> Option<&ConfirmResponses> {
-        match &self {
-            View::Confirm(confirm_view) => confirm_view.responses(),
-            _ => None,
-        }
+        self.as_confirm().and_then(ConfirmView::responses)
     }
 
-    pub fn choices(&self) -> Option<Vec<(&ItemKey, &str)>> {
-        match &self {
-            View::Choice(choice_view) => choice_view
-                .items_available()
-                .map(|items| items.iter().map(|item| (item.key(), item.text())).collect()),
-            _ => None,
-        }
+    /// The choice's items while one can be selected (see [`ChoiceView::can_select`]), `None`
+    /// otherwise.
+    pub fn choices(&self) -> Option<&[ChoiceItem]> {
+        self.as_choice()
+            .filter(|choice_view| choice_view.can_select())
+            .map(ChoiceView::items)
     }
 
-    /// Whether a message is shown.
-    pub fn has_message(&self) -> bool {
-        self.as_message().is_some()
-    }
-
-    /// Whether a message is shown and still typing.
-    pub fn is_typing(&self) -> bool {
-        self.as_message()
-            .is_some_and(|message_view| !message_view.is_completed())
-    }
-
+    /// Whether the player can pick from something now: [`View::selectable`] is `Some`.
     pub fn has_available_selectable(&self) -> bool {
-        self.has_available_choice() || self.has_available_confirm()
+        self.selectable().is_some()
     }
 
+    /// Whether a confirm can be answered now (see [`ConfirmView::can_answer`]).
     pub fn has_available_confirm(&self) -> bool {
-        matches!(self, View::Confirm(confirm) if confirm.can_answer())
+        self.as_confirm().is_some_and(ConfirmView::can_answer)
     }
 
+    /// Whether a choice's item can be selected now (see [`ChoiceView::can_select`]).
     pub fn has_available_choice(&self) -> bool {
-        matches!(self, View::Choice(choice) if choice.is_available())
+        self.as_choice().is_some_and(ChoiceView::can_select)
     }
 
-    /// Whether a selection's items can be selected now: its message, if any, has completed,
-    /// and it has not been committed.
+    /// Whether a selection's items can be changed now (see [`SelectionView::can_edit`]).
     pub fn has_available_selection(&self) -> bool {
-        matches!(self, View::Selection(selection) if selection.can_edit())
-    }
-}
-
-// These methods may not need.
-impl View {
-    pub fn is_message(&self) -> bool {
-        matches!(self, View::Message(_))
-    }
-
-    pub fn is_choice(&self) -> bool {
-        matches!(self, View::Choice(_))
-    }
-
-    pub fn is_selection(&self) -> bool {
-        matches!(self, View::Selection(_))
-    }
-
-    pub fn is_terminated(&self) -> bool {
-        matches!(self, View::Terminated(_))
-    }
-
-    pub fn as_selection(&self) -> Option<&SelectionView> {
-        match &self {
-            View::Selection(selection_view) => Some(selection_view),
-            _ => None,
-        }
-    }
-
-    pub fn as_choice(&self) -> Option<&ChoiceView> {
-        match &self {
-            View::Choice(choice_view) => Some(choice_view),
-            _ => None,
-        }
+        self.as_selection().is_some_and(SelectionView::can_edit)
     }
 }

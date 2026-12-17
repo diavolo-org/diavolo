@@ -1,3 +1,4 @@
+use diavolo::ChoiceItem as ViewItem;
 use diavolo::dialogue::ItemKey;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,11 +15,11 @@ impl ChoiceList {
     }
 }
 
-impl<'a> FromIterator<(&'a ItemKey, &'a str)> for ChoiceList {
-    fn from_iter<T: IntoIterator<Item = (&'a ItemKey, &'a str)>>(iter: T) -> Self {
+impl<'a> FromIterator<&'a ViewItem> for ChoiceList {
+    fn from_iter<T: IntoIterator<Item = &'a ViewItem>>(iter: T) -> Self {
         let items = iter
             .into_iter()
-            .map(|(key, text)| ChoiceItem::new(key.clone(), text.to_string()))
+            .map(|item| ChoiceItem::new(item.key().clone(), item.text().to_owned()))
             .collect::<Vec<_>>();
 
         Self { items }

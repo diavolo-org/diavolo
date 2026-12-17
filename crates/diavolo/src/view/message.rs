@@ -1,6 +1,11 @@
 use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
-use dialogue::MessageKind;
+use crate::engine::config::TypingConfig;
+use crate::line_state::{LineState, MessageState};
+use dialogue::{MessageKind, TypingSpeedFactor};
+use language_tags::LanguageTag;
+
+use std::time::Duration;
 
 /// A message as shown: who speaks it, its text in the dialogue's language, and how far it has
 /// typed. A message line's, a confirm's, or a choice's or a selection's `options.message`.
@@ -22,6 +27,78 @@ pub enum MessageLifecycle {
     /// Shown in full since this time: when it typed out or was skipped, however long after
     /// that the view was updated.
     Completed(Timestamp),
+}
+
+impl MessageLifecycle {
+    /// How far the message of `message_state`, shown in `language` on a line whose `speed`
+    /// option is `line_speed`, has gone at `now`, with fast forward held since `fast_forward`
+    /// if it is: the characters typed so far, or when it completed, by a skip or by typing its
+    /// whole text out.
+    ///
+    /// When it typed out is worked out from the typing speed, not stamped when it is first
+    /// seen, so it does not depend on how often the host updates the view.
+    pub(crate) fn at(
+        message_state: &MessageState,
+        typing: &TypingConfig,
+        language: &LanguageTag,
+        line_speed: TypingSpeedFactor,
+        now: Timestamp,
+        fast_forward: Option<Timestamp>,
+    ) -> Self {
+        if let Some(completed_at) = message_state.completed_at() {
+            return Self::Completed(completed_at);
+        }
+
+        let (_, metrics) = message_state.text(language);
+        let visited_at = message_state.visited_at();
+        let factor = typing.fast_forward_factor();
+        let start_delay = if message_state.initial_fast_forward {
+            Duration::ZERO
+        } else {
+            typing.start_delay()
+        };
+        let chars_per_second = typing.chars_per_second(metrics, language, *line_speed);
+
+        let mut total_fast_forward = message_state.total_fast_forward;
+        if let Some(start) = fast_forward {
+            total_fast_forward += now.since(start);
+        }
+
+        // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
+        // `fast_forward_factor - 1` more times here.
+        let effective_elapsed = (now.since(visited_at) + total_fast_forward.mul_f32(factor - 1.0))
+            .saturating_sub(start_delay);
+        let visible_chars = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
+
+        if visible_chars < metrics.chars {
+            return Self::Typing { visible_chars };
+        }
+        if metrics.chars == 0 {
+            return Self::Completed(visited_at);
+        }
+
+        // The typing time the whole text takes, counted like `effective_elapsed` before the
+        // start delay is taken off.
+        let needed = start_delay.as_secs_f64() + metrics.chars as f64 / chars_per_second as f64;
+        let factor = factor as f64;
+        // Fast forward committed to the message has been taken into account by now: it is only
+        // committed after the message has been completed if it typed out (see
+        // `Runner::settle_message`), so the message typed out after it was.
+        let committed = message_state.total_fast_forward.as_secs_f64() * (factor - 1.0);
+        let typed_at = |since_visit: f64| {
+            Duration::try_from_secs_f64(since_visit.max(0.0))
+                .map_or(now, |since_visit| visited_at.after(since_visit))
+        };
+        let completed_at = match fast_forward.map(|start| start.since(visited_at).as_secs_f64()) {
+            // Typed out in fast forward: from its start, the typing goes `factor` times as fast.
+            Some(start) if start + committed < needed => {
+                typed_at(start + (needed - start - committed) / factor)
+            }
+            _ => typed_at(needed - committed),
+        };
+
+        Self::Completed(completed_at.clamp(visited_at, now))
+    }
 }
 
 impl MessageView {
