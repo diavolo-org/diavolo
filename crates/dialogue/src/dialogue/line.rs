@@ -70,7 +70,7 @@ impl Serialize for Line {
                 }
             }
             LineType::Selection(selection) => {
-                map.serialize_entry(key, &selection.texts)?;
+                map.serialize_entry(key, &selection.items)?;
                 if let Some(options) = &selection.options {
                     map.serialize_entry("options", options)?;
                 }
@@ -219,7 +219,7 @@ where
             options: None,
         }),
         LineKind::Selection => LineType::Selection(Selection {
-            texts: map.next_value()?,
+            items: map.next_value()?,
             options: None,
         }),
         // A script is only a string: `eval: true` is most likely a mistake for a quoted
@@ -771,7 +771,7 @@ options:
         let LineType::Selection(selection) = parse(options_first).r#type else {
             panic!("not a selection line");
         };
-        assert_eq!((selection.min(), selection.max()), (0, 1));
+        assert_eq!((selection.min(), selection.max()), (0, Some(1)));
 
         let LineType::Selection(selection) = parse(yaml).r#type else {
             panic!("not a selection line");
@@ -779,20 +779,51 @@ options:
         assert_eq!(selection.initial().len(), 1);
         assert_eq!(selection.initial()[0].0.as_str(), "shield");
         assert_eq!(selection.initial()[0].1, 1);
-        assert_eq!((selection.min(), selection.max()), (1, 2));
+        assert_eq!((selection.min(), selection.max()), (1, Some(2)));
         assert!(selection.message().is_some());
 
         let LineType::Selection(selection) = parse("selection: [a, b, c]\n").r#type else {
             panic!("not a selection line");
         };
         assert!(selection.initial().is_empty());
-        assert_eq!((selection.min(), selection.max()), (0, 3));
+        assert_eq!((selection.min(), selection.max()), (0, Some(3)));
         assert!(!selection.has_quantity());
         let a = "0".parse().unwrap();
         assert_eq!(
             selection.quantity_bounds(&a),
             QuantityBounds::SELECTED_OR_NOT
         );
+    }
+
+    #[test]
+    fn selection_items_may_be_an_expression() {
+        let yaml = r#"
+selection: 'inventory.map(item => ({ key: item.id, text: item.name, min: -item.count, max: 0 }))'
+options:
+  quantity: {}
+  min: 1
+"#
+        .trim_start();
+        assert_round_trip(yaml);
+        let LineType::Selection(selection) = parse(yaml).r#type else {
+            panic!("not a selection line");
+        };
+        assert!(matches!(selection.items, SelectionItems::Expression(_)));
+        assert!(selection.items.fixed().is_none());
+        // The count is known only once it is evaluated.
+        assert_eq!((selection.min(), selection.max()), (1, None));
+
+        for (yaml, expected) in [
+            ("selection: ''", "JavaScript code must not be empty"),
+            ("selection: 'a; b'", "JavaScript syntax error"),
+            (
+                "selection: 3",
+                "a list or a map of items, or a string of JavaScript",
+            ),
+        ] {
+            let error = serde_yaml::from_str::<Line>(yaml).unwrap_err().to_string();
+            assert!(error.contains(expected), "{yaml}: {error}");
+        }
     }
 
     #[test]

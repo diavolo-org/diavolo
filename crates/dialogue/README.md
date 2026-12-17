@@ -286,7 +286,7 @@ The selected key is available as `lines.<id>.selected`.
 
 ### `selection`
 
-Items are written as a [`choice`](#choice)'s are, with the same keys. The player selects and unselects items, as many as `options.max` at once, then commits once at least `options.min` are selected.
+Items are written as a [`choice`](#choice)'s are, with the same keys, or given by a JavaScript expression (see [Items from an expression](#items-from-an-expression)). The player selects and unselects items, as many as `options.max` at once, then commits once at least `options.min` are selected.
 
 ```yaml
 - selection:
@@ -370,6 +370,31 @@ A bound written as a string is a JavaScript [expression](#expressions), evaluate
 ```
 
 The committed quantities are available as `lines.<id>.quantities`, an object of key to quantity holding only the selected items, in the order they are written (`{"potion": -3}`). `selected` holds the same keys.
+
+#### Items from an expression
+
+When the items are not known until the line is reached, such as the player's own inventory to sell from, `selection` may be a string: a JavaScript expression evaluated each time the line is reached, which gives an array of items. Quote it, as YAML would read `: ` in it as a key.
+
+```yaml
+- id: sell
+  selection: 'inventory.map(item => ({ key: item.id, text: item.name, min: -item.count, max: 0 }))'
+  options:
+    quantity: {}
+    valid: ...
+```
+
+Each item is an object with these properties, and no others:
+
+| Property | Required | Value |
+| --- | --- | --- |
+| `key` | yes | A string, a valid key, unique among the items. |
+| `text` | yes | A string, or an object of language tag to string (`{ en: "Ether", ja: "エーテル" }`). |
+| `min`, `max` | no | The item's range, in place of `options.quantity.min` and `max`, under the same rules. Only with `options.quantity`. |
+| `initial` | no | The quantity it starts with: an integer, or `true` for 1. Brought within its range, as `options.initial` is. |
+
+The items are known only then, so they are checked then, and a wrong one stops the dialogue with an error saying which: not an array, a missing or invalid key, a key given twice, an unknown property, a bound on the wrong side of 0, `options.min` above the number of items, or more items starting selected than `options.max` allows. For the same reason `options.initial` and `options.quantity.items`, which name items, cannot be written: each item gives its own `initial`, `min` and `max`. The array may be empty: the selection is then committed with nothing selected, if `options.min` allows it.
+
+Without `options.max`, every item given may be selected.
 
 ### `confirm`
 

@@ -383,36 +383,34 @@ impl Player {
                     Input::ToggleFastForward => RunnerAction::ToggleFastForward,
                     Input::Skip => RunnerAction::Skip,
                     Input::Advance => RunnerAction::Advance,
-                    Input::Confirm => self
-                        .selectable_list
-                        .as_ref()
-                        .map(|selectable_list| {
-                            let selected_idx = selectable_list
-                                .state
-                                .selected()
-                                .expect("a selection must exist when confirming selectable");
-
-                            match &selectable_list.r#type {
-                                ListType::Confirm(confirm_list) => {
-                                    let approved = confirm_list.is_approved(selected_idx);
-                                    RunnerAction::Confirm(approved)
-                                }
-                                ListType::Choice(choice_list) => {
-                                    let key = choice_list.selected_key(selected_idx);
-                                    RunnerAction::Select(key.clone())
-                                }
-                                ListType::Selection(selection_list) => {
-                                    let item = selection_list
-                                        .item(selected_idx)
-                                        .expect("the cursor is on an item");
-                                    RunnerAction::SetQuantity(
-                                        item.key.clone(),
-                                        item.toggled_quantity(),
-                                    )
-                                }
+                    Input::Confirm => {
+                        let selectable_list = self
+                            .selectable_list
+                            .as_ref()
+                            .expect("selectable_list must be present when confirming selectable");
+                        // Only a selection's list can be empty (its items from an expression
+                        // that gave none): there is nothing to toggle.
+                        let Some(selected_idx) = selectable_list.state.selected() else {
+                            tracing::trace!("Ignoring {input:?} without an item under the cursor");
+                            return None;
+                        };
+                        match &selectable_list.r#type {
+                            ListType::Confirm(confirm_list) => {
+                                let approved = confirm_list.is_approved(selected_idx);
+                                RunnerAction::Confirm(approved)
                             }
-                        })
-                        .expect("selectable_list must be present when confirming selectable"),
+                            ListType::Choice(choice_list) => {
+                                let key = choice_list.selected_key(selected_idx);
+                                RunnerAction::Select(key.clone())
+                            }
+                            ListType::Selection(selection_list) => {
+                                let item = selection_list
+                                    .item(selected_idx)
+                                    .expect("the cursor is on an item");
+                                RunnerAction::SetQuantity(item.key.clone(), item.toggled_quantity())
+                            }
+                        }
+                    }
                     _ => unreachable!(),
                 };
                 self.dispatch_action(ra)
@@ -741,6 +739,30 @@ nodes:
             events_except_view(&session),
             [started(id), finished(id, 20)]
         );
+    }
+
+    #[test]
+    fn a_selection_without_items_is_only_committed() {
+        let (mut player, session) = Player::new();
+        let source = "nodes:\n  main:\n  - selection: '[]'\n  - exit: 4\n";
+        let id = run(
+            &mut player,
+            RawDialogueData::new(source),
+            vec![Input::Tick(FRAME)],
+        );
+        let list = player.selectable_list().expect("an empty selection list");
+        assert!(list.is_empty());
+        assert_eq!(list.selected(), None);
+        for input in [
+            Input::Confirm,
+            Input::MoveCursor(Direction::Next),
+            Input::Select(0),
+            Input::Increase,
+        ] {
+            player.dispatch(input);
+        }
+        player.dispatch(Input::Commit);
+        assert_eq!(events_except_view(&session), [started(id), finished(id, 4)]);
     }
 
     #[test]

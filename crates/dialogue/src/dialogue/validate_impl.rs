@@ -27,6 +27,13 @@ pub enum ValidationErrorKind {
     SelectionQuantityItemNotFound { key: String },
     #[error("Selection min {min} is above its {count} items, so it could never be committed")]
     SelectionMinAboveItems { min: usize, count: usize },
+    #[error(
+        "Selection items come from an expression, so options.{option} cannot name them: give each item's {item_property} in the expression"
+    )]
+    SelectionOptionNamesItemsOfExpression {
+        option: &'static str,
+        item_property: &'static str,
+    },
     #[error("Duplicate line id '{id}' (first defined at {first})")]
     DuplicateLineId { id: String, first: LineLocation },
     #[error("goto target '{target}' is not a line of node '{node}'")]
@@ -247,11 +254,34 @@ impl Dialogue {
                     }
                     // A selection's `options.initial` and `options.quantity.items` must be its
                     // keys, and `options.min` must leave it possible to commit.
+                    // With items from an expression, those are checked when it is evaluated,
+                    // and the options may not name items at all.
                     LineType::Selection(selection) => {
                         let options = selection.options.as_ref();
+                        let has_initial = options.is_some_and(|o| !o.initial.is_none());
+                        let has_items = selection.quantity().is_some_and(|q| q.items.is_some());
+                        let Some(texts) = selection.items.fixed() else {
+                            if has_initial {
+                                report(
+                                    ValidationErrorKind::SelectionOptionNamesItemsOfExpression {
+                                        option: "initial",
+                                        item_property: "initial",
+                                    },
+                                );
+                            }
+                            if has_items {
+                                report(
+                                    ValidationErrorKind::SelectionOptionNamesItemsOfExpression {
+                                        option: "quantity.items",
+                                        item_property: "min and max",
+                                    },
+                                );
+                            }
+                            continue;
+                        };
                         let initial = options.into_iter().flat_map(|o| o.initial.quantities());
                         for (key, _) in initial {
-                            if !selection.texts.contains_key(key) {
+                            if !texts.contains_key(key) {
                                 report(ValidationErrorKind::SelectionInitialNotFound {
                                     key: key.to_string(),
                                 });
@@ -259,13 +289,13 @@ impl Dialogue {
                         }
                         let quantity = selection.quantity();
                         for key in quantity.into_iter().flat_map(|q| q.item_keys()) {
-                            if !selection.texts.contains_key(key) {
+                            if !texts.contains_key(key) {
                                 report(ValidationErrorKind::SelectionQuantityItemNotFound {
                                     key: key.to_string(),
                                 });
                             }
                         }
-                        let count = selection.texts.len();
+                        let count = texts.len();
                         if selection.min() > count {
                             report(ValidationErrorKind::SelectionMinAboveItems {
                                 min: selection.min(),

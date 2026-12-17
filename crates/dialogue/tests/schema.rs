@@ -201,6 +201,12 @@ fn valid_cases_are_accepted() {
             ),
         ),
         (
+            "selection items expression",
+            in_main(
+                "- selection: 'bag.map(item => ({ key: item.id, text: item.name }))'\n  options:\n    quantity: { max: 9 }\n    min: 1",
+            ),
+        ),
+        (
             "selection total and valid",
             in_main(
                 "- selection: [a, b]\n  options:\n    quantity:\n      min: -9\n      max: 9\n      total: { min: -3, max: 'bag.room' }\n    valid: 'gold >= 50 * (self.quantities[\"0\"] ?? 0)'",

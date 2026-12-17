@@ -24,7 +24,8 @@ pub use message::{
 pub use r#return::Return;
 pub use selection::{
     ItemQuantity, MAX_QUANTITY, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
-    Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, TotalQuantity,
+    Selection, SelectionInitial, SelectionItems, SelectionOptions, SelectionOptionsError,
+    TotalQuantity,
 };
 
 use std::fmt;

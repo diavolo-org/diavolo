@@ -505,6 +505,29 @@ nodes:
     }
 
     #[test]
+    fn parse_selection_with_items_of_an_expression_names_no_item() {
+        let raw_dialogue =
+            "nodes:\n  main:\n  - selection: items\n    options:\n      min: 3\n      max: 1\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_err(), "min above max");
+        // `min` is checked against the items only once they are known.
+        let raw_dialogue = "nodes:\n  main:\n  - selection: items\n    options:\n      min: 3\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_ok());
+
+        let raw_dialogue = "nodes:\n  main:\n  - selection: items\n    options:\n      quantity:\n        items:\n          a: { max: 3 }\n      initial: { a: 1 }\n";
+        let error = raw_dialogue.parse::<Dialogue>().unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "Selection items come from an expression, so options.initial cannot name them: give each item's initial in the expression"
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains("options.quantity.items cannot name them: give each item's min and max"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn parse_selection_checks_initial_and_min_against_the_items() {
         let raw_dialogue =
             "nodes:\n  main:\n  - selection: [a, b]\n    options:\n      initial: ['1', '2']\n";

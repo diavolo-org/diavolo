@@ -14,8 +14,8 @@ pub use dialogue::line::{
     ExitValue, FontProperties, Goto, GotoTarget, GotoValue, ItemQuantity, Listeners, MAX_QUANTITY,
     Message, MessageKind, MessageOptions, Owner, ParseChoiceKeyError, ParseGotoTargetError,
     QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return, Selection,
-    SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout, TotalQuantity,
-    TypingSpeedFactor,
+    SelectionInitial, SelectionItems, SelectionOptions, SelectionOptionsError, Timeout,
+    TotalQuantity, TypingSpeedFactor,
 };
 pub use dialogue::line::{
     JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,

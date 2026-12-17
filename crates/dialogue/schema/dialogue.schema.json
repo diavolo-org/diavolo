@@ -199,7 +199,15 @@
       "properties": {
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
-        "selection": { "$ref": "#/$defs/choiceTexts" },
+        "selection": {
+          "oneOf": [
+            { "$ref": "#/$defs/choiceTexts" },
+            {
+              "description": "JavaScript expression evaluated each time the line is reached, giving an array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `min` and `max` (with `options.quantity`) and `initial` (an integer, or a boolean). `options.initial` and `options.quantity.items` cannot be written with it.",
+              "$ref": "#/$defs/jsCode"
+            }
+          ]
+        },
         "options": { "$ref": "#/$defs/selectionOptions" }
       }
     },

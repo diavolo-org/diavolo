@@ -15,11 +15,15 @@ pub struct SelectableList {
 }
 
 impl SelectableList {
+    /// A list with the cursor on its first item, or on none if it has none (a selection whose
+    /// items an expression gave, and it gave none).
     pub fn new(r#type: ListType) -> Self {
-        Self {
+        let mut list = Self {
             r#type,
-            state: ListState::default().with_selected(Some(0)),
-        }
+            state: ListState::default(),
+        };
+        list.state.select((!list.is_empty()).then_some(0));
+        list
     }
 
     /// Number of selectable items.
