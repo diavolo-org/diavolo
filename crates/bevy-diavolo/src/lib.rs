@@ -275,19 +275,16 @@ impl DialogueView {
         if self.selectable_list.is_some() {
             return Some(Input::Confirm);
         }
-        let typing = match self.view.as_ref()? {
-            View::None | View::Terminated(_) => return None,
-            View::Message(message) => !message.is_completed(),
-            View::Confirm(confirm) => !confirm.message_view().is_completed(),
-            View::Choice(choice) => choice
-                .message_view()
-                .is_some_and(|message| !message.is_completed()),
-            // 項目を選べるようになるまでは、メッセージの文字送りと同じ。
-            View::Selection(selection) => selection
-                .message_view()
-                .is_some_and(|message| !message.is_completed()),
-        };
-        Some(if typing { Input::Skip } else { Input::Advance })
+        let view = self.view.as_ref()?;
+        if matches!(view, View::None | View::Terminated(_)) {
+            return None;
+        }
+        // 選択肢・確認・複数選択も、項目を選べるようになるまではメッセージの文字送りと同じ。
+        Some(if view.is_typing() {
+            Input::Skip
+        } else {
+            Input::Advance
+        })
     }
 
     /// 複数選択 (selection) の項目を変えられる状態か。このときだけ [`Input::Increase`] /

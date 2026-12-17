@@ -310,8 +310,8 @@ pub enum Selectable<'a> {
 
 impl View<'_> {
     /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
-    /// `options.message`.
-    pub(crate) fn shown_message(&self) -> Option<&MessageView<'_>> {
+    /// `options.message`. Every other method about the message shown goes through this.
+    pub fn as_message(&self) -> Option<&MessageView<'_>> {
         match &self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(confirm_view.message_view()),
@@ -324,12 +324,12 @@ impl View<'_> {
     /// The speaker of the message shown. `None` when no message is shown, and when no actor
     /// speaks it: narration, or a system message (see [`View::message_kind`]).
     pub fn actor(&self) -> Option<&ViewActor> {
-        self.shown_message().and_then(MessageView::actor)
+        self.as_message().and_then(MessageView::actor)
     }
 
     /// What kind of message is shown (`options.kind`), `None` when no message is shown.
     pub fn message_kind(&self) -> Option<MessageKind> {
-        self.shown_message().map(MessageView::kind)
+        self.as_message().map(MessageView::kind)
     }
 
     /// Whether the message shown is a system message (`options.kind: system`): one from the
@@ -338,18 +338,9 @@ impl View<'_> {
         self.message_kind() == Some(MessageKind::System)
     }
 
+    /// The part of the message shown typed so far, `None` when no message is shown.
     pub fn message(&self) -> Option<&str> {
-        match &self {
-            View::Message(message_view) => Some(message_view.visible_str()),
-            View::Confirm(confirm_view) => Some(confirm_view.message_view().visible_str()),
-            View::Choice(choice_view) => choice_view
-                .message_view()
-                .map(|message_view| message_view.visible_str()),
-            View::Selection(selection_view) => selection_view
-                .message_view()
-                .map(|message_view| message_view.visible_str()),
-            _ => None,
-        }
+        self.as_message().map(MessageView::visible_str)
     }
 
     pub fn selectable(&self) -> Option<Selectable<'_>> {
@@ -383,13 +374,15 @@ impl View<'_> {
         }
     }
 
+    /// Whether a message is shown.
     pub fn has_message(&self) -> bool {
-        match &self {
-            View::Message(_) | View::Confirm(_) => true,
-            View::Choice(choice_view) => choice_view.has_message(),
-            View::Selection(selection_view) => selection_view.has_message(),
-            _ => false,
-        }
+        self.as_message().is_some()
+    }
+
+    /// Whether a message is shown and still typing.
+    pub fn is_typing(&self) -> bool {
+        self.as_message()
+            .is_some_and(|message_view| !message_view.is_completed())
     }
 
     pub fn has_available_selectable(&self) -> bool {
@@ -427,16 +420,6 @@ impl View<'static> {
 
     pub fn is_terminated(&self) -> bool {
         matches!(self, View::Terminated(_))
-    }
-
-    pub fn as_message(&self) -> Option<&MessageView<'_>> {
-        match &self {
-            View::Message(message_view) => Some(message_view),
-            View::Confirm(confirm_view) => Some(confirm_view.message_view()),
-            View::Choice(choice_view) => choice_view.message_view(),
-            View::Selection(selection_view) => selection_view.message_view(),
-            _ => None,
-        }
     }
 
     pub fn as_selection(&self) -> Option<&SelectionView<'_>> {

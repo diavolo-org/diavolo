@@ -489,7 +489,7 @@ impl Runner {
             return;
         }
         let completed_at = View::new(engine, data, nodes)
-            .shown_message()
+            .as_message()
             .and_then(|message| message.completed_at());
         if let Some(completed_at) = completed_at {
             if let Some(message_state) = data.current_message_state_mut(nodes) {
@@ -2503,7 +2503,7 @@ nodes:
         runner.update_view();
         runner
             .view()
-            .shown_message()
+            .as_message()
             .and_then(|message| message.completed_at())
             .expect("the message has completed")
     }
