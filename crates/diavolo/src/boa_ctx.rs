@@ -2,9 +2,10 @@ mod evaluated;
 
 pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 
+use super::arg_value::ArgValue;
 use super::data::Data;
 use dialogue::{
-    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, TemplateText, Text, Texts,
+    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
 };
 
 use boa_engine::object::IntegrityLevel;
@@ -189,15 +190,24 @@ impl BoaCtx {
                       context: &mut Context|
                       -> JsResult<JsValue> {
                     let data = data.borrow();
-                    let object = JsObject::with_null_proto();
-                    for (name, value) in data.state_machine.current_params() {
-                        object.set(js_string!(name.as_str()), value.to_js(), true, context)?;
-                    }
-                    object.set_integrity_level(IntegrityLevel::Frozen, context)?;
-                    Ok(object.into())
+                    Ok(Self::params_object(data.state_machine.current_params(), context)?.into())
                 },
             )
         }
+    }
+
+    /// The values of a call's params as a frozen object with no prototype, in the order the
+    /// node declares them: `params`, and a `call` line's `args`.
+    fn params_object(
+        params: &[(ParamName, ArgValue)],
+        context: &mut Context,
+    ) -> JsResult<JsObject> {
+        let object = JsObject::with_null_proto();
+        for (name, value) in params {
+            object.set(js_string!(name.as_str()), value.to_js(), true, context)?;
+        }
+        object.set_integrity_level(IntegrityLevel::Frozen, context)?;
+        Ok(object)
     }
 
     /// `actors`: the actors the host gave, by actor ID, each a frozen `{id, name, data}`.
@@ -434,6 +444,12 @@ impl BoaCtx {
                                 if let Some(target) = state.target(frame) {
                                     let key = js_string!("target");
                                     let value = js_string!(target.to_string());
+                                    line_obj.set(key, value, true, context)?;
+                                }
+
+                                if let Some(args) = state.args(frame) {
+                                    let key = js_string!("args");
+                                    let value = Self::params_object(args, context)?;
                                     line_obj.set(key, value, true, context)?;
                                 }
 

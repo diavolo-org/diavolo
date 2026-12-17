@@ -410,6 +410,7 @@ Each line object has:
 | `approved` / `rejected` | `confirm` | The answer. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
+| `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
 | `returned` | `call` | Value returned by the called node. |
 | `returned_at` | `call` | `Date` of the return. |
 

@@ -3,7 +3,7 @@ use super::line_state::call::Returned;
 use super::line_state::choice::Selected;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
-use super::state_machine::call_stack::FrameId;
+use super::state_machine::call_stack::{CallParams, FrameId};
 use super::state_machine::cursor::Cursor;
 use dialogue::{GotoTarget, LineId, LineType, NodeKey};
 
@@ -87,10 +87,10 @@ impl VisitingStates {
                 let (target, _line_index) = evaluated_line.into_goto_or_panic();
                 states.push(frame, GotoState::new(target, now))
             }
-            VisitingCounting::Call(states) => states.push(
-                frame,
-                CallState::new(evaluated_line.into_call_or_panic(), now),
-            ),
+            VisitingCounting::Call(states) => {
+                let (target, args) = evaluated_line.into_call_or_panic();
+                states.push(frame, CallState::new(target, args, now))
+            }
             VisitingCounting::Return(states) => {
                 // The value goes to the caller's `CallState`; this only checks the line type.
                 let _value = evaluated_line.into_return_or_panic();
@@ -372,6 +372,11 @@ impl CallStates {
     /// The node the visit called.
     pub(crate) fn target(&self, frame: FrameId) -> Option<&NodeKey> {
         self.latest(frame).map(|s| s.target())
+    }
+
+    /// The value each param of the called node got.
+    pub(crate) fn args(&self, frame: FrameId) -> Option<&CallParams> {
+        self.latest(frame).map(|s| s.args())
     }
 
     pub(crate) fn returned(&self, frame: FrameId) -> Option<&Returned> {

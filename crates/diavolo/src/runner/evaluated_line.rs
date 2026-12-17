@@ -51,9 +51,9 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_call_or_panic(self) -> NodeKey {
+    pub(crate) fn into_call_or_panic(self) -> (NodeKey, CallParams) {
         match self {
-            EvaluatedLine::Call(target, _) => target,
+            EvaluatedLine::Call(target, args) => (target, args),
             _ => panic!("Called into_call on non-Call EvaluatedLine"),
         }
     }

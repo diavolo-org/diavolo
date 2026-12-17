@@ -1194,6 +1194,61 @@ nodes:
     }
 
     #[test]
+    fn a_call_line_keeps_the_args_it_gave() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.seen = []; globalThis.before = lines[3].args'
+  - call: greet
+    args:
+      times: 2.0
+      name: '"Alice"'
+  - call: plain
+  - call: count
+    args:
+      n: 2
+  - message: done
+  greet:
+    params:
+      name: string
+      times: integer
+    lines: []
+  plain: []
+  count:
+    params:
+      n: integer
+    lines:
+    - if: params.n > 1
+      call: count
+      args:
+        n: params.n - 1
+    - eval: 'seen.push(lines[0].args.n)'
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        // `args` holds the values the params got, coerced and in declaration order, frozen
+        // like `params`. A node with no params gets an empty object; a line not visited yet
+        // has none. Like `returned`, it comes from the latest visit the call can see: the
+        // innermost `count` (n = 1) skips its `call` line and sees its caller's visit.
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(before, undefined, "a call line not visited yet has no args");
+            assert_eq(JSON.stringify(lines[1].args), '{"name":"Alice","times":2}', "greet");
+            assert(Object.isFrozen(lines[1].args), "args are frozen");
+            assert_eq(Object.getPrototypeOf(lines[1].args), null, "args have no prototype");
+            assert_eq(JSON.stringify(lines[2].args), '{}', "a node with no params");
+            assert_eq(lines[3].args.n, 2, "count");
+            assert_eq(JSON.stringify(seen), '[1,1]', "seen");
+            assert_eq(lines[4].args, undefined, "a message has no args");
+            "#,
+        );
+    }
+
+    #[test]
     fn bad_call_args_are_errors() {
         for (lines, expected) in [
             (
