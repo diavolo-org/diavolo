@@ -33,7 +33,7 @@ impl Data {
 
     /// Jumps to `line_index` in the current node.
     pub(crate) fn goto(&mut self, line_index: usize) {
-        self.state_machine.goto(line_index);
+        self.state_machine.call_stack.goto(line_index);
     }
 
     /// Starts `main`, before any node is running.
@@ -59,7 +59,7 @@ impl Data {
         nodes: &Nodes,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let call_site = CallSite {
-            cursor: self.state_machine.cursor().clone(),
+            cursor: self.state_machine.call_stack.cursor().clone(),
             visit_index,
         };
         self.enter(target, Some(call_site), params, nodes)
@@ -76,6 +76,7 @@ impl Data {
             .get(&node_key)
             .ok_or_else(|| format!("node '{node_key}' does not exist"))?;
         self.state_machine
+            .call_stack
             .call(node_key.clone(), call_site, params)?;
         self.visiting_states.ensure_node(node_key, node);
         Ok(())
@@ -108,8 +109,8 @@ impl Data {
     /// Records the current line's visit, returning its index among the line's visits.
     pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) -> Option<usize> {
         self.visiting_states.visit_line(
-            self.state_machine.cursor(),
-            self.state_machine.current_frame_id(),
+            self.state_machine.call_stack.cursor(),
+            self.state_machine.call_stack.current_frame_id(),
             self.state_machine.is_fast_forward(),
             evaluated_line,
             self.clock.now(),
@@ -118,7 +119,7 @@ impl Data {
 
     pub(crate) fn line_visits_or_panic(&self) -> &LineVisits {
         self.visiting_states
-            .line_visits(self.state_machine.current_node_key())
+            .line_visits(self.state_machine.call_stack.current_node_key())
             .expect("Line visits should exist for the current node key")
     }
 
@@ -147,8 +148,8 @@ impl Data {
     /// one before it was called).
     pub(crate) fn visiting_state<T: LineState>(&self) -> Option<&T> {
         self.visiting_states.visiting_state::<T>(
-            self.state_machine.cursor(),
-            self.state_machine.current_frame_id(),
+            self.state_machine.call_stack.cursor(),
+            self.state_machine.call_stack.current_frame_id(),
         )
     }
 
@@ -158,9 +159,9 @@ impl Data {
 
     /// See [`visiting_state`](Self::visiting_state).
     pub(crate) fn visiting_state_mut<T: LineState>(&mut self) -> Option<&mut T> {
-        let frame = self.state_machine.current_frame_id();
+        let frame = self.state_machine.call_stack.current_frame_id();
         self.visiting_states
-            .visiting_state_mut::<T>(self.state_machine.cursor(), frame)
+            .visiting_state_mut::<T>(self.state_machine.call_stack.cursor(), frame)
     }
 
     pub(crate) fn visiting_state_mut_or_panic<T: LineState>(&mut self) -> &mut T {

@@ -230,7 +230,7 @@ impl Runner {
                 data.ret(JsValue::undefined());
                 continue;
             }
-            data.state_machine.advance();
+            data.state_machine.call_stack.advance();
             drop(data);
 
             match self.evaluate(&mut lines_run)? {
@@ -250,7 +250,7 @@ impl Runner {
             *lines_run += 1;
             if *lines_run > MAX_LINES_WITHOUT_WAITING {
                 let data = self.store.data.borrow();
-                let cursor = data.state_machine.cursor();
+                let cursor = data.state_machine.call_stack.cursor();
                 let index = cursor.line_position.index().unwrap_or_default();
                 return Err(format!(
                     "{MAX_LINES_WITHOUT_WAITING} lines ran without waiting for the player \
@@ -329,7 +329,7 @@ impl Runner {
                             }
                         };
                         let data = self.store.data.borrow();
-                        let node_key = data.state_machine.current_node_key();
+                        let node_key = data.state_machine.call_stack.current_node_key();
                         let node = self
                             .dialogue
                             .nodes()

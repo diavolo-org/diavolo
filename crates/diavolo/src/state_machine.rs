@@ -3,27 +3,12 @@ pub(crate) mod cursor;
 
 use crate::clock::Timestamp;
 use call_stack::CallStack;
-use std::ops::{Deref, DerefMut};
 
 #[derive(Debug, Default)]
 pub(crate) struct StateMachine {
     pub call_stack: CallStack,
     /// When fast-forward was entered (or last committed), while it is on.
     pub fast_forward: Option<Timestamp>,
-}
-
-impl Deref for StateMachine {
-    type Target = CallStack;
-
-    fn deref(&self) -> &Self::Target {
-        &self.call_stack
-    }
-}
-
-impl DerefMut for StateMachine {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.call_stack
-    }
 }
 
 impl StateMachine {
@@ -36,8 +21,9 @@ use dialogue::{Line, LineIf, LineType, Node, Nodes};
 
 impl<'d> StateMachine {
     pub(crate) fn is_last_line(&self, nodes: &Nodes) -> bool {
-        self.current_node(nodes)
-            .is_some_and(|node| self.current_line_position().next().index() == Some(node.len()))
+        self.current_node(nodes).is_some_and(|node| {
+            self.call_stack.current_line_position().next().index() == Some(node.len())
+        })
     }
 
     pub(crate) fn current_line_type(&self, nodes: &'d Nodes) -> Option<&'d LineType> {

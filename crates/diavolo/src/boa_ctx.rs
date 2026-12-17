@@ -190,7 +190,11 @@ impl BoaCtx {
                       context: &mut Context|
                       -> JsResult<JsValue> {
                     let data = data.borrow();
-                    Ok(Self::params_object(data.state_machine.current_params(), context)?.into())
+                    Ok(Self::params_object(
+                        data.state_machine.call_stack.current_params(),
+                        context,
+                    )?
+                    .into())
                 },
             )
         }
@@ -290,7 +294,11 @@ impl BoaCtx {
                     tracing::debug!("Accessing {property_name} property from BoaCtx");
                     let lines = lines_getter.call(&JsValue::undefined(), &[], context)?;
                     // Before the first line, `next` is line 0 and `self`/`prev` do not exist.
-                    let line_position = data.borrow().state_machine.current_line_position();
+                    let line_position = data
+                        .borrow()
+                        .state_machine
+                        .call_stack
+                        .current_line_position();
                     let idx = match line_position.index() {
                         Some(index) => index as isize,
                         None => -1,
@@ -335,8 +343,12 @@ impl BoaCtx {
                     let line_visits = data.line_visits_or_panic();
                     // Visits by nested calls of this node (when it calls itself) are left out:
                     // each line shows what this call, or an earlier one, did there.
-                    let frame = data.state_machine.current_frame_id();
-                    let current_index = data.state_machine.current_line_position().index();
+                    let frame = data.state_machine.call_stack.current_frame_id();
+                    let current_index = data
+                        .state_machine
+                        .call_stack
+                        .current_line_position()
+                        .index();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
 
                     for (index, (line_id, visiting_counting)) in line_visits.iter().enumerate() {
