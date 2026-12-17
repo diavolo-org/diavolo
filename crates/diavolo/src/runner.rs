@@ -1658,7 +1658,7 @@ nodes:
         runner.advance_time(elapsed);
         runner.update_view();
         match runner.view() {
-            View::Message(message) => message.visible_str().chars().count(),
+            View::Message(message) => message.visible_chars(),
             view => panic!("expected a message, got {view:?}"),
         }
     }

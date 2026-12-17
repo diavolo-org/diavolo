@@ -127,7 +127,7 @@ impl View<'_> {
             config.language(),
         );
 
-        MessageView::new(actor, message.kind(), text, &message_state.texts, lifecycle)
+        MessageView::new(actor, message.kind(), Cow::Borrowed(text), lifecycle)
     }
 
     fn confirm_view<'a>(
@@ -269,7 +269,9 @@ impl View<'_> {
 
         let chars_count = text.chars().count();
         if visible_chars_count < chars_count {
-            return MessageLifecycle::Typing(visible_chars_count);
+            return MessageLifecycle::Typing {
+                visible_chars: visible_chars_count,
+            };
         }
         if chars_count == 0 {
             return MessageLifecycle::Completed(visited_at);

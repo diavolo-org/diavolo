@@ -1048,7 +1048,7 @@ nodes:
     /// The number of characters of the message shown now.
     fn visible_chars(player: &Player) -> usize {
         match view(player) {
-            View::Message(message) => message.visible_str().chars().count(),
+            View::Message(message) => message.visible_chars(),
             other => panic!("expected a message, got {other:?}"),
         }
     }
