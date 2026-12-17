@@ -201,6 +201,12 @@ fn valid_cases_are_accepted() {
             ),
         ),
         (
+            "choice items expression",
+            in_main(
+                "- choice: 'quests.map(quest => ({ key: quest.id, text: quest.title }))'\n  options:\n    default: later\n    timeout: 5",
+            ),
+        ),
+        (
             "selection items expression",
             in_main(
                 "- selection: 'bag.map(item => ({ key: item.id, text: item.name }))'\n  options:\n    quantity: { max: 9 }\n    min: 1",
@@ -589,7 +595,7 @@ fn invalid_cases_are_rejected() {
             in_main("- selection: [a]\n  options:\n    default: '0'"),
         ),
         ("choice empty map", in_main("- choice: {}")),
-        ("choice string", in_main("- choice: a")),
+        ("choice empty expression", in_main("- choice: ' '")),
         ("choice item number", in_main("- choice: [1]")),
         ("choice key empty", in_main("- choice:\n    '': Foo")),
         (

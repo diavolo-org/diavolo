@@ -1,5 +1,5 @@
 use super::super::JsExpression;
-use super::{ChoiceKey, ChoiceTexts, Message};
+use super::{ChoiceItems, ChoiceKey, ChoiceTexts, Message};
 use crate::dialogue::de::strict;
 
 use indexmap::IndexMap;
@@ -35,84 +35,15 @@ pub const MAX_QUANTITY: i64 = (1 << 53) - 1;
 ///     max: 2
 /// ```
 ///
-/// Its items are written as a choice's are, or as a JavaScript expression that gives them
-/// when the line is reached (see [`SelectionItems`]). It is read and written by
+/// Its items are written as a choice's are: in the file, or as a JavaScript expression that
+/// gives them when the line is reached (see [`ChoiceItems`]). It is read and written by
 /// [`Line`](crate::Line), which picks the line type by its `selection` key, as for a choice.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Selection {
     /// The items, written under `selection`.
-    pub items: SelectionItems,
+    pub items: ChoiceItems,
     /// The `options` of the line, `None` when it was not written.
     pub options: Option<SelectionOptions>,
-}
-
-/// The items of a selection, under its `selection` key.
-#[derive(Debug, PartialEq, Clone, Serialize)]
-#[serde(untagged)]
-pub enum SelectionItems {
-    /// Written in the file, as a choice's are (a list or a map): never empty, in the order
-    /// they are shown. `options.initial` and `options.quantity.items` name them.
-    Fixed(ChoiceTexts),
-    /// A string: a JavaScript expression, evaluated each time the line is reached, that gives
-    /// an array of items, each an object:
-    ///
-    /// - `key`: a string, a valid [`ChoiceKey`], unique in the array.
-    /// - `text`: a string, or an object of language tag to string.
-    /// - `min`, `max` (optional, with `options.quantity` only): the item's range, in place of
-    ///   `options.quantity.min` and `max`.
-    /// - `initial` (optional): the quantity it starts with; 1 selects it without
-    ///   `options.quantity`.
-    ///
-    /// The items are known only then, so `options.initial` and `options.quantity.items` cannot
-    /// be written: each item gives its own.
-    Expression(JsExpression),
-}
-
-impl SelectionItems {
-    /// The items, if written in the file.
-    pub fn fixed(&self) -> Option<&ChoiceTexts> {
-        match self {
-            Self::Fixed(texts) => Some(texts),
-            Self::Expression(_) => None,
-        }
-    }
-}
-
-impl From<ChoiceTexts> for SelectionItems {
-    fn from(texts: ChoiceTexts) -> Self {
-        Self::Fixed(texts)
-    }
-}
-
-impl<'de> Deserialize<'de> for SelectionItems {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ItemsVisitor;
-
-        impl<'de> de::Visitor<'de> for ItemsVisitor {
-            type Value = SelectionItems;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a list or a map of items, or a string of JavaScript that gives them")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                let expression = JsExpression::try_from(v.to_owned()).map_err(E::custom)?;
-                Ok(SelectionItems::Expression(expression))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                let texts = ChoiceTexts::deserialize(de::value::SeqAccessDeserializer::new(seq))?;
-                Ok(SelectionItems::Fixed(texts))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                let texts = ChoiceTexts::deserialize(de::value::MapAccessDeserializer::new(map))?;
-                Ok(SelectionItems::Fixed(texts))
-            }
-        }
-
-        deserializer.deserialize_any(ItemsVisitor)
-    }
 }
 
 impl Selection {

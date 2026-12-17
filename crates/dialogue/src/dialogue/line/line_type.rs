@@ -10,8 +10,8 @@ mod selection;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{
-    Choice, ChoiceKey, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ParseChoiceKeyError,
-    Timeout,
+    Choice, ChoiceItems, ChoiceKey, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError,
+    ParseChoiceKeyError, Timeout,
 };
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
 pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
@@ -24,8 +24,7 @@ pub use message::{
 pub use r#return::Return;
 pub use selection::{
     ItemQuantity, MAX_QUANTITY, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
-    Selection, SelectionInitial, SelectionItems, SelectionOptions, SelectionOptionsError,
-    TotalQuantity,
+    Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, TotalQuantity,
 };
 
 use std::fmt;

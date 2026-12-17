@@ -241,11 +241,13 @@ impl Dialogue {
                 }
 
                 match &line.r#type {
-                    // A choice's `options.default` must be one of its choice keys.
+                    // A choice's `options.default` must be one of its choice keys: those written in
+                    // the file, as an expression's are checked when it is evaluated.
                     LineType::Choice(choice) => {
                         let default = choice.options.as_ref().and_then(|o| o.default.as_ref());
                         if let Some(default) = default
-                            && !choice.texts.contains_key(default)
+                            && let Some(texts) = choice.items.fixed()
+                            && !texts.contains_key(default)
                         {
                             report(ValidationErrorKind::ChoiceDefaultNotFound {
                                 default: default.to_string(),

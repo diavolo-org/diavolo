@@ -64,7 +64,7 @@ impl Serialize for Line {
                 }
             }
             LineType::Choice(choice) => {
-                map.serialize_entry(key, &choice.texts)?;
+                map.serialize_entry(key, &choice.items)?;
                 if let Some(options) = &choice.options {
                     map.serialize_entry("options", options)?;
                 }
@@ -215,7 +215,7 @@ where
             options: None,
         }),
         LineKind::Choice => LineType::Choice(Choice {
-            texts: map.next_value()?,
+            items: map.next_value()?,
             options: None,
         }),
         LineKind::Selection => LineType::Selection(Selection {
@@ -796,6 +796,29 @@ options:
     }
 
     #[test]
+    fn choice_items_may_be_an_expression() {
+        let yaml = r#"
+choice: 'quests.map(quest => ({ key: quest.id, text: quest.title }))'
+options:
+  default: later
+  timeout: 5.0
+"#
+        .trim_start();
+        assert_round_trip(yaml);
+        let LineType::Choice(choice) = parse(yaml).r#type else {
+            panic!("not a choice line");
+        };
+        assert!(matches!(choice.items, ChoiceItems::Expression(_)));
+        let error = serde_yaml::from_str::<Line>("choice: 3")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("a list or a map of items, or a string of JavaScript"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn selection_items_may_be_an_expression() {
         let yaml = r#"
 selection: 'inventory.map(item => ({ key: item.id, text: item.name, min: -item.count, max: 0 }))'
@@ -808,7 +831,7 @@ options:
         let LineType::Selection(selection) = parse(yaml).r#type else {
             panic!("not a selection line");
         };
-        assert!(matches!(selection.items, SelectionItems::Expression(_)));
+        assert!(matches!(selection.items, ChoiceItems::Expression(_)));
         assert!(selection.items.fixed().is_none());
         // The count is known only once it is evaluated.
         assert_eq!((selection.min(), selection.max()), (1, None));

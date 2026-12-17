@@ -1,16 +1,18 @@
+mod choice_items;
 mod choice_key;
 mod choice_texts;
 mod duration_as_f64;
 
 use super::Message;
 use crate::dialogue::de::strict;
+pub use choice_items::ChoiceItems;
 pub use choice_key::{ChoiceKey, ParseChoiceKeyError};
 pub use choice_texts::{ChoiceTexts, EmptyChoiceTextsError};
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// A choice line: the player picks one of `texts`, and the picked key becomes the line's
+/// A choice line: the player picks one of its items, and the picked key becomes the line's
 /// `selected` in the dialogue's JavaScript context (`prev.selected`, `lines.<id>.selected`).
 ///
 /// ```yaml
@@ -23,13 +25,16 @@ use std::time::Duration;
 ///     timeout: 3.5
 /// ```
 ///
+/// Its items may also be a JavaScript expression that gives them when the line is reached
+/// (see [`ChoiceItems`]).
+///
 /// It is read and written by [`Line`](crate::Line), which picks the line type by its
 /// `choice` key: its parts are the values of two keys of the line, so it is neither read nor
 /// written on its own.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Choice {
-    /// The choices, written under `choice`: never empty, in the order they are shown.
-    pub texts: ChoiceTexts,
+    /// The choices, written under `choice`.
+    pub items: ChoiceItems,
     /// The `options` of the line, `None` when it was not written.
     pub options: Option<ChoiceOptions>,
 }
@@ -54,7 +59,8 @@ pub struct ChoiceOptions {
     )]
     pub message: Option<Message>,
     /// The key picked when `timeout` expires; without it, the first choice is picked. It has no
-    /// effect without a `timeout`. Validation checks that it is one of the choice keys.
+    /// effect without a `timeout`. It must be one of the choice keys: checked by validation, or
+    /// when the line is reached for items from an expression.
     #[serde(
         default,
         deserialize_with = "strict::some",

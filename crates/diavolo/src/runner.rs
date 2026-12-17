@@ -1,4 +1,5 @@
 mod action_handler_impl;
+mod eval_items;
 mod eval_selection;
 mod evaluated_line;
 
@@ -14,7 +15,9 @@ use super::line_state::{ChoiceState, ConfirmState, MessageState, SelectionState}
 use super::state_machine::call_stack::CallParams;
 use super::store::Store;
 use super::view::View;
-use dialogue::{CallArgs, CallTarget, ChoiceKey, Dialogue, GotoValue, LineType, Node, NodeKey};
+use dialogue::{
+    CallArgs, CallTarget, ChoiceItems, ChoiceKey, Dialogue, GotoValue, LineType, Node, NodeKey,
+};
 pub(crate) use evaluated_line::EvaluatedLine;
 
 use boa_engine::JsValue;
@@ -314,7 +317,12 @@ impl Runner {
                         EvaluatedLine::Confirm(texts, response_texts)
                     }
                     LineType::Choice(choice) => {
-                        let choice_texts = ctx.eval_choice_texts(&choice.texts)?;
+                        let choice_texts = match &choice.items {
+                            ChoiceItems::Fixed(texts) => ctx.eval_choice_texts(texts)?,
+                            ChoiceItems::Expression(source) => {
+                                eval_items::eval_choice_items(ctx, choice, source)?
+                            }
+                        };
                         let texts = choice
                             .message()
                             .map(|message| ctx.eval_texts(&message.texts))
@@ -911,6 +919,96 @@ nodes:
                 .unwrap_or_else(|| panic!("{options} should fail"))
                 .to_string();
             assert!(error.contains(expected), "{options}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_choice_items_come_from_an_expression_each_visit() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'var quests = [{ id: "wolves", title: { en: "Wolves", ja: "狼退治" } }]'
+  - id: board
+    choice: '[...quests.map(q => ({ key: q.id, text: q.title })), { key: "later", text: "Later" }]'
+    options:
+      default: later
+      timeout: 2.0
+  - if: lines.board.selected === "later"
+    exit: 1
+  - eval: 'quests.push({ id: "bandits", title: "Bandits" })'
+  - goto: board
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let choices = |runner: &mut Runner| {
+            runner.update_view();
+            let choices = runner.view.choices().expect("a choice is shown");
+            choices
+                .into_iter()
+                .map(|(key, text)| (key.to_string(), text.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let pair = |key: &str, text: &str| (key.to_owned(), text.to_owned());
+
+        assert_eq!(
+            choices(&mut runner),
+            [pair("wolves", "Wolves"), pair("later", "Later")]
+        );
+        assert!(runner.dispatch(Action::Select("wolves".parse().unwrap())));
+        assert_eq!(
+            choices(&mut runner),
+            [
+                pair("wolves", "Wolves"),
+                pair("bandits", "Bandits"),
+                pair("later", "Later")
+            ]
+        );
+        // The default is picked when the time is up.
+        runner.advance_time(std::time::Duration::from_secs(3));
+        runner.update_view();
+        assert!(runner.dispatch(Action::Advance));
+        runner.update_view();
+        assert_eq!(runner.view, View::Terminated(1));
+    }
+
+    #[test]
+    fn test_choice_items_from_an_expression_are_checked() {
+        for (choice, options, expected) in [
+            (
+                "'[]'",
+                "",
+                "choice items from '[]': it gave none, but a choice needs at least one",
+            ),
+            (
+                "'({})'",
+                "",
+                "choice items from '({})': it must give an array of items",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\", max: 1 }]'",
+                "",
+                "item [0] has 'max', which is not one of key, text",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\" }]'",
+                "      default: b",
+                "have no 'b', which options.default names",
+            ),
+        ] {
+            let options = if options.is_empty() {
+                String::new()
+            } else {
+                format!("    options:\n{options}\n")
+            };
+            let dialogue: Dialogue = format!("nodes:\n  main:\n  - choice: {choice}\n{options}")
+                .parse()
+                .unwrap_or_else(|error| panic!("{choice}: {error}"));
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .unwrap_or_else(|| panic!("{choice} should fail"))
+                .to_string();
+            assert!(error.contains(expected), "{choice}: {error}");
         }
     }
 

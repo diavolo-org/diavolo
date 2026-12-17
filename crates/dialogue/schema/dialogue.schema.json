@@ -188,7 +188,15 @@
       "properties": {
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
-        "choice": { "$ref": "#/$defs/choiceTexts" },
+        "choice": {
+          "oneOf": [
+            { "$ref": "#/$defs/choiceTexts" },
+            {
+              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique) and `text` (a string, or an object of language tag to string), and no other property. `options.default`, if written, must be one of the keys.",
+              "$ref": "#/$defs/jsCode"
+            }
+          ]
+        },
         "options": { "$ref": "#/$defs/choiceOptions" }
       }
     },

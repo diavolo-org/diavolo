@@ -1,17 +1,15 @@
 //! Evaluating a selection line when it is reached: its items, the range of each, what each
 //! starts with, and the range of the total.
 
+use super::eval_items;
 use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
 use crate::line_state::TotalRange;
 use crate::line_state::selection::SelectionBounds;
-use boa_engine::object::builtins::JsArray;
-use boa_engine::{JsObject, JsString, JsValue};
+use boa_engine::JsValue;
 use dialogue::{
-    ChoiceKey, ChoiceTexts, JsExpression, LangMap, MAX_QUANTITY, QuantityBound, QuantityRange,
-    Selection, SelectionItems,
+    ChoiceItems, ChoiceKey, ChoiceTexts, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,
+    Selection,
 };
-use language_tags::LanguageTag;
-use std::collections::HashMap;
 use std::error::Error;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -24,7 +22,7 @@ pub(super) fn eval_selection(
     selection: &Selection,
 ) -> Result<(EvaluatedChoiceTexts, SelectionBounds)> {
     let (texts, ranges, initial) = match &selection.items {
-        SelectionItems::Fixed(texts) => {
+        ChoiceItems::Fixed(texts) => {
             let evaluated = ctx.eval_choice_texts(texts)?;
             let ranges = eval_fixed_ranges(ctx, selection, texts)?;
             let initial = (selection.initial().into_iter())
@@ -32,7 +30,7 @@ pub(super) fn eval_selection(
                 .collect();
             (evaluated, ranges, initial)
         }
-        SelectionItems::Expression(source) => eval_items(ctx, selection, source)?,
+        ChoiceItems::Expression(source) => eval_items(ctx, selection, source)?,
     };
     let bounds = SelectionBounds {
         initial,
@@ -144,8 +142,8 @@ fn eval_items(
     Ok((EvaluatedChoiceTexts::new(texts), ranges, initial))
 }
 
-/// The properties an item may have.
-const ITEM_PROPERTIES: [&str; 5] = ["key", "text", "min", "max", "initial"];
+/// The properties an item may have besides its key and text.
+const ITEM_PROPERTIES: [&str; 3] = ["min", "max", "initial"];
 
 /// Reads `value` as an array of items, with `line` the range of an item that gives none.
 fn read_items(
@@ -154,157 +152,50 @@ fn read_items(
     has_quantity: bool,
     line: QuantityRange,
 ) -> std::result::Result<Vec<Item>, String> {
-    let array = value
-        .as_object()
-        .filter(|object| object.is_array())
-        .ok_or_else(|| {
-            format!(
-                "it must give an array of items, but it gave {}",
-                value.display()
-            )
-        })?;
-    let array = JsArray::from_object(array.clone()).map_err(|error| error.to_string())?;
-    let length = array.length(ctx).map_err(|error| error.to_string())?;
+    let objects = eval_items::read_items(ctx, value, &ITEM_PROPERTIES)?;
+    let mut items = Vec::with_capacity(objects.len());
+    for object in objects {
+        let place = object.place();
+        let min = object.get(ctx, "min")?;
+        let max = object.get(ctx, "max")?;
+        let initial = object.get(ctx, "initial")?;
 
-    let mut items: Vec<Item> = Vec::new();
-    let mut first_index: HashMap<ChoiceKey, u64> = HashMap::new();
-    for index in 0..length {
-        let value = array.get(index, ctx).map_err(|error| error.to_string())?;
-        let item = read_item(ctx, &value, has_quantity, line)
-            .map_err(|error| format!("item [{index}] {error}"))?;
-        if let Some(first) = first_index.insert(item.key.clone(), index) {
-            return Err(format!(
-                "items must have unique keys, but '{}' is at both [{first}] and [{index}]",
-                item.key
-            ));
-        }
-        items.push(item);
+        let bound = |value: &JsValue, side: Bound, name: &str, line: i64| {
+            if value.is_undefined() {
+                return Ok(line);
+            }
+            if !has_quantity {
+                return Err(format!("{place} has {name}, which needs options.quantity"));
+            }
+            quantity_on(value, side).map_err(|rule| {
+                format!(
+                    "{place} {name} must be an integer {rule}, but it is {}",
+                    value.display()
+                )
+            })
+        };
+        let range = QuantityRange {
+            min: bound(&min, Bound::Min, "min", line.min)?,
+            max: bound(&max, Bound::Max, "max", line.max)?,
+        };
+        let initial = match initial.as_boolean() {
+            _ if initial.is_undefined() => 0,
+            Some(selected) => i64::from(selected),
+            None => quantity_on(&initial, Bound::Any).map_err(|rule| {
+                format!(
+                    "{place} initial must be a boolean or an integer {rule}, but it is {}",
+                    initial.display()
+                )
+            })?,
+        };
+        items.push(Item {
+            key: object.key,
+            text: object.text,
+            range,
+            initial,
+        });
     }
     Ok(items)
-}
-
-fn read_item(
-    ctx: &mut BoaCtx,
-    value: &JsValue,
-    has_quantity: bool,
-    line: QuantityRange,
-) -> std::result::Result<Item, String> {
-    let object = value
-        .as_object()
-        .filter(|object| !object.is_array() && !object.is_callable())
-        .ok_or_else(|| {
-            format!(
-                "must be an object with a key and a text, but it is {}",
-                value.display()
-            )
-        })?;
-    for name in own_keys(ctx, &object)? {
-        if !ITEM_PROPERTIES.contains(&name.as_str()) {
-            return Err(format!(
-                "has '{name}', which is not one of {}",
-                ITEM_PROPERTIES.join(", ")
-            ));
-        }
-    }
-    let mut get = |name: &str| {
-        object
-            .get(JsString::from(name), ctx)
-            .map_err(|error| error.to_string())
-    };
-
-    let key_value = get("key")?;
-    let key = key_value
-        .as_string()
-        .ok_or_else(|| format!("key must be a string, but it is {}", key_value.display()))?
-        .to_std_string_escaped();
-    let key: ChoiceKey = key
-        .parse()
-        .map_err(|error| format!("key '{key}' is not a valid key: {error}"))?;
-    let place = format!("'{key}'");
-
-    let text = get("text")?;
-    let min = get("min")?;
-    let max = get("max")?;
-    let initial = get("initial")?;
-    let text = read_text(ctx, &text).map_err(|error| format!("{place} {error}"))?;
-
-    let bound = |value: &JsValue, side: Bound, name: &str, line: i64| {
-        if value.is_undefined() {
-            return Ok(line);
-        }
-        if !has_quantity {
-            return Err(format!("{place} has {name}, which needs options.quantity"));
-        }
-        quantity_on(value, side).map_err(|rule| {
-            format!(
-                "{place} {name} must be an integer {rule}, but it is {}",
-                value.display()
-            )
-        })
-    };
-    let range = QuantityRange {
-        min: bound(&min, Bound::Min, "min", line.min)?,
-        max: bound(&max, Bound::Max, "max", line.max)?,
-    };
-    let initial = match initial.as_boolean() {
-        _ if initial.is_undefined() => 0,
-        Some(selected) => i64::from(selected),
-        None => quantity_on(&initial, Bound::Any).map_err(|rule| {
-            format!(
-                "{place} initial must be a boolean or an integer {rule}, but it is {}",
-                initial.display()
-            )
-        })?,
-    };
-    Ok(Item {
-        key,
-        text,
-        range,
-        initial,
-    })
-}
-
-/// An item's text: a string, or an object of language tag to string.
-fn read_text(ctx: &mut BoaCtx, value: &JsValue) -> std::result::Result<EvaluatedTexts, String> {
-    if let Some(text) = value.as_string() {
-        return Ok(EvaluatedTexts::Universal(text.to_std_string_escaped()));
-    }
-    let wrong = || {
-        format!(
-            "text must be a string, or an object of language tag to string, but it is {}",
-            value.display()
-        )
-    };
-    let object = value
-        .as_object()
-        .filter(|object| !object.is_array() && !object.is_callable())
-        .ok_or_else(wrong)?;
-    let mut texts = Vec::new();
-    for name in own_keys(ctx, &object)? {
-        let language = LanguageTag::parse(&name)
-            .map_err(|error| format!("text has '{name}', which is not a language tag: {error}"))?;
-        let text = object
-            .get(JsString::from(name.as_str()), ctx)
-            .map_err(|error| error.to_string())?;
-        let text = text.as_string().ok_or_else(|| {
-            format!(
-                "text in '{name}' must be a string, but it is {}",
-                text.display()
-            )
-        })?;
-        texts.push((language, text.to_std_string_escaped()));
-    }
-    LangMap::new(texts)
-        .map(EvaluatedTexts::Multilingual)
-        .map_err(|error| format!("text: {error}"))
-}
-
-/// The names of `object`'s own properties.
-fn own_keys(ctx: &mut BoaCtx, object: &JsObject) -> std::result::Result<Vec<String>, String> {
-    let keys = object
-        .own_property_keys(ctx)
-        .map_err(|error| error.to_string())?;
-    Ok(keys.iter().map(ToString::to_string).collect())
 }
 
 /// The range of the sum of `selection`'s quantities, its expressions evaluated now.

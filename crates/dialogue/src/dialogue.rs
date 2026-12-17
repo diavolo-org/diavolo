@@ -505,6 +505,16 @@ nodes:
     }
 
     #[test]
+    fn parse_choice_with_items_of_an_expression_leaves_its_default_to_the_runner() {
+        let raw_dialogue =
+            "nodes:\n  main:\n  - choice: items\n    options:\n      default: anything\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_ok());
+        let raw_dialogue =
+            "nodes:\n  main:\n  - choice: [a]\n    options:\n      default: anything\n";
+        assert!(raw_dialogue.parse::<Dialogue>().is_err());
+    }
+
+    #[test]
     fn parse_selection_with_items_of_an_expression_names_no_item() {
         let raw_dialogue =
             "nodes:\n  main:\n  - selection: items\n    options:\n      min: 3\n      max: 1\n";

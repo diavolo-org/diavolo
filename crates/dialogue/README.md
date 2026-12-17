@@ -284,6 +284,20 @@ A choice key is always a string, also in expressions. For a list choice, compare
 
 The selected key is available as `lines.<id>.selected`.
 
+#### Choices from an expression
+
+When the choices are not known until the line is reached, such as the quests open now, `choice` may be a string: a JavaScript expression evaluated each time the line is reached, which gives an array of choices. Quote it, as YAML would read `: ` in it as a key.
+
+```yaml
+- id: board
+  choice: '[...quests.map(q => ({ key: q.id, text: q.title })), { key: "later", text: "Later" }]'
+  options:
+    default: later
+    timeout: 10.0
+```
+
+Each choice is an object with a `key` and a `text`, and no other property, as a [selection's items from an expression](#items-from-an-expression) are. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item, and `options.default`, if written, must be one of the keys given.
+
 ### `selection`
 
 Items are written as a [`choice`](#choice)'s are, with the same keys, or given by a JavaScript expression (see [Items from an expression](#items-from-an-expression)). The player selects and unselects items, as many as `options.max` at once, then commits once at least `options.min` are selected.
@@ -383,7 +397,7 @@ When the items are not known until the line is reached, such as the player's own
     valid: ...
 ```
 
-Each item is an object with these properties, and no others:
+Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has only `key` and `text`):
 
 | Property | Required | Value |
 | --- | --- | --- |
