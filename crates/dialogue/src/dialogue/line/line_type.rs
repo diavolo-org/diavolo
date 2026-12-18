@@ -38,7 +38,8 @@ pub enum LineType {
     Message(Message),
     Confirm(Confirm),
     Choice(Choice),
-    Selection(Selection),
+    /// Boxed, as a selection's options are much larger than any other line's.
+    Selection(Box<Selection>),
     // TODO: Add an `Input` line type (not yet designed).
     Eval(Eval),
     // TODO: Add `Event` and `Use` line types (not yet designed).

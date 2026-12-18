@@ -218,10 +218,10 @@ where
             items: map.next_value()?,
             options: None,
         }),
-        LineKind::Selection => LineType::Selection(Selection {
+        LineKind::Selection => LineType::Selection(Box::new(Selection {
             items: map.next_value()?,
             options: None,
-        }),
+        })),
         // A script is only a string: `eval: true` is most likely a mistake for a quoted
         // string, so say so rather than give serde's bare "invalid type".
         LineKind::Eval => {

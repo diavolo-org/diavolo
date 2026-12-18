@@ -357,9 +357,7 @@ impl Player {
                             .selectable_list
                             .as_ref()
                             .and_then(SelectableList::selected);
-                        let Some(item) = selected.and_then(|idx| selection_list.item(idx)) else {
-                            return None;
-                        };
+                        let item = selected.and_then(|idx| selection_list.item(idx))?;
                         let step = if matches!(input, Input::Increase) {
                             1
                         } else {
