@@ -5,7 +5,7 @@ use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::state_machine::StateMachine;
 use super::state_machine::call_stack::{CallParams, CallSite};
-use super::visiting_states::{LineVisits, VisitingStates};
+use super::visiting_states::{LineVisits, ShownState, VisitingStates};
 
 use boa_engine::JsValue;
 use dialogue::{LineType, NodeKey, Nodes};
@@ -143,19 +143,17 @@ impl Data {
     }
 
     /// The current line's visit by the current frame (or, if it has made none, the latest
-    /// one before it was called).
-    pub(crate) fn visiting_state<T: LineState>(&self) -> Option<&T> {
-        self.visiting_states.visiting_state::<T>(
+    /// one before it was called), if the line is one that is shown: the state of its kind, to
+    /// make a view from.
+    pub(crate) fn shown_state(&self) -> Option<ShownState<'_>> {
+        self.visiting_states.shown_state(
             self.state_machine.call_stack.cursor(),
             self.state_machine.call_stack.current_frame_id(),
         )
     }
 
-    pub(crate) fn visiting_state_or_panic<T: LineState>(&self) -> &T {
-        self.visiting_state::<T>().unwrap()
-    }
-
-    /// See [`visiting_state`](Self::visiting_state).
+    /// The current line's visit by the current frame (or, if it has made none, the latest
+    /// one before it was called), if it is a `T` line.
     pub(crate) fn visiting_state_mut<T: LineState>(&mut self) -> Option<&mut T> {
         let frame = self.state_machine.call_stack.current_frame_id();
         self.visiting_states

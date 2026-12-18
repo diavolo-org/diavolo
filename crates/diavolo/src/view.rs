@@ -14,6 +14,7 @@ use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
 use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
+use super::visiting_states::ShownState;
 
 use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
 
@@ -52,19 +53,25 @@ impl View {
             .current_line_type(nodes)
             .expect("Current line type should exist when call stack is not empty");
 
-        match line_type {
-            LineType::Message(message) => {
-                let message_state = data.visiting_state_or_panic::<MessageState>();
-                View::Message(Self::message_view(engine, data, message, message_state))
+        // The line and its visit, matched together: a shown line's visit is the state of its
+        // own kind, which the runner makes when it visits the line.
+        match (line_type, data.shown_state()) {
+            (LineType::Message(message), Some(ShownState::Message(state))) => {
+                View::Message(Self::message_view(engine, data, message, state))
             }
-            LineType::Confirm(confirm) => View::Confirm(Self::confirm_view(engine, data, confirm)),
-            LineType::Choice(choice) => View::Choice(Self::choice_view(engine, data, choice)),
-            LineType::Selection(selection) => {
-                View::Selection(Self::selection_view(engine, data, selection))
+            (LineType::Confirm(confirm), Some(ShownState::Confirm(state))) => {
+                View::Confirm(Self::confirm_view(engine, data, confirm, state))
             }
-            other => unreachable!(
-                "the runner only stops on a line it shows, not on {:?}",
-                other.kind()
+            (LineType::Choice(choice), Some(ShownState::Choice(state))) => {
+                View::Choice(Self::choice_view(engine, data, choice, state))
+            }
+            (LineType::Selection(selection), Some(ShownState::Selection(state))) => {
+                View::Selection(Self::selection_view(engine, data, selection, state))
+            }
+            (line_type, state) => unreachable!(
+                "the runner only stops on a line it shows, after visiting it: a {:?} line with {:?}",
+                line_type.kind(),
+                state
             ),
         }
     }
@@ -114,9 +121,13 @@ impl View {
         MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
     }
 
-    fn confirm_view(engine: &Engine, data: &Data, confirm: &Confirm) -> ConfirmView {
+    fn confirm_view(
+        engine: &Engine,
+        data: &Data,
+        confirm: &Confirm,
+        cs: &ConfirmState,
+    ) -> ConfirmView {
         let language = engine.config().language();
-        let cs = data.visiting_state_or_panic::<ConfirmState>();
 
         let responses = cs.response_texts.as_ref().map(|response_texts| {
             ConfirmResponses::new(
@@ -129,9 +140,8 @@ impl View {
         ConfirmView::new(cs.confirmed, responses, message_view)
     }
 
-    fn choice_view(engine: &Engine, data: &Data, choice: &Choice) -> ChoiceView {
+    fn choice_view(engine: &Engine, data: &Data, choice: &Choice, cs: &ChoiceState) -> ChoiceView {
         let language = engine.config().language();
-        let cs = data.visiting_state_or_panic::<ChoiceState>();
         let options = choice.options.as_ref();
 
         let items = cs
@@ -164,9 +174,13 @@ impl View {
         ChoiceView::new(items, default, remaining, selected, message)
     }
 
-    fn selection_view(engine: &Engine, data: &Data, selection: &Selection) -> SelectionView {
+    fn selection_view(
+        engine: &Engine,
+        data: &Data,
+        selection: &Selection,
+        ss: &SelectionState,
+    ) -> SelectionView {
         let language = engine.config().language();
-        let ss = data.visiting_state_or_panic::<SelectionState>();
 
         let items = ss
             .texts()

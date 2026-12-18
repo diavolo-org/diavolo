@@ -117,16 +117,6 @@ impl VisitingStates {
 
     /// The latest visit to the line at `cursor` that `frame` can see (see
     /// [`LineStates::latest`]), if it is a `T` line.
-    pub(crate) fn visiting_state<T: LineState>(
-        &self,
-        cursor: &Cursor,
-        frame: FrameId,
-    ) -> Option<&T> {
-        self.line_states::<T>(cursor).and_then(|s| s.latest(frame))
-    }
-
-    /// The latest visit to the line at `cursor` that `frame` can see (see
-    /// [`LineStates::latest`]), if it is a `T` line.
     pub(crate) fn visiting_state_mut<T: LineState>(
         &mut self,
         cursor: &Cursor,
@@ -137,16 +127,17 @@ impl VisitingStates {
     }
 
     /// Every visit to the line at `cursor`, if it is a `T` line.
-    pub(crate) fn line_states<T: LineState>(&self, cursor: &Cursor) -> Option<&LineStates<T>> {
-        self.visiting_counting(cursor).and_then(T::states)
-    }
-
-    /// Every visit to the line at `cursor`, if it is a `T` line.
     pub(crate) fn line_states_mut<T: LineState>(
         &mut self,
         cursor: &Cursor,
     ) -> Option<&mut LineStates<T>> {
         self.visiting_counting_mut(cursor).and_then(T::states_mut)
+    }
+
+    /// The latest visit to the line at `cursor` that `frame` can see, if it is a line that is
+    /// shown, as the state of its kind.
+    pub(crate) fn shown_state(&self, cursor: &Cursor, frame: FrameId) -> Option<ShownState<'_>> {
+        self.visiting_counting(cursor)?.shown_state(frame)
     }
 
     fn visiting_counting(&self, cursor: &Cursor) -> Option<&VisitingCounting> {
@@ -224,7 +215,31 @@ pub(crate) enum VisitingCounting {
     Exit,
 }
 
+/// The visit to a line that is shown, as the state of its kind: what a view is made from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ShownState<'a> {
+    Message(&'a MessageState),
+    Confirm(&'a ConfirmState),
+    Choice(&'a ChoiceState),
+    Selection(&'a SelectionState),
+}
+
 impl VisitingCounting {
+    /// The latest visit that `frame` can see, if the line is one that is shown and has one.
+    fn shown_state(&self, frame: FrameId) -> Option<ShownState<'_>> {
+        match self {
+            VisitingCounting::Message(s) => s.latest(frame).map(ShownState::Message),
+            VisitingCounting::Confirm(s) => s.latest(frame).map(ShownState::Confirm),
+            VisitingCounting::Choice(s) => s.latest(frame).map(ShownState::Choice),
+            VisitingCounting::Selection(s) => s.latest(frame).map(ShownState::Selection),
+            VisitingCounting::Eval(_)
+            | VisitingCounting::Goto(_)
+            | VisitingCounting::Call(_)
+            | VisitingCounting::Return(_)
+            | VisitingCounting::Exit => None,
+        }
+    }
+
     pub(crate) fn is_visited(&self) -> bool {
         match self {
             VisitingCounting::Message(s) => !s.is_empty(),

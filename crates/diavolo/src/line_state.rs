@@ -23,8 +23,6 @@ use crate::visiting_states::{LineStates, VisitingCounting};
 /// The state of one visit to a line, kept in the `VisitingCounting` variant for its line type.
 pub(crate) trait LineState: Sized {
     /// This type's visits, if `vc` is the variant that holds them.
-    fn states(vc: &VisitingCounting) -> Option<&LineStates<Self>>;
-    /// This type's visits, if `vc` is the variant that holds them.
     fn states_mut(vc: &mut VisitingCounting) -> Option<&mut LineStates<Self>>;
     /// When the line was visited. Read it through this method, not a field.
     fn visited_at(&self) -> crate::clock::Timestamp;
@@ -39,15 +37,6 @@ macro_rules! impl_line_state {
     };
     ($ty:ty, $variant:ident, visited_at = |$s:ident| $visited_at:expr) => {
         impl $crate::line_state::LineState for $ty {
-            fn states(
-                vc: &$crate::visiting_states::VisitingCounting,
-            ) -> Option<&$crate::visiting_states::LineStates<Self>> {
-                match vc {
-                    $crate::visiting_states::VisitingCounting::$variant(s) => Some(s),
-                    _ => None,
-                }
-            }
-
             fn states_mut(
                 vc: &mut $crate::visiting_states::VisitingCounting,
             ) -> Option<&mut $crate::visiting_states::LineStates<Self>> {

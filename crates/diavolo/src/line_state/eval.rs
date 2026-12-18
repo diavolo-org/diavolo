@@ -43,17 +43,16 @@ mod tests {
     }
 
     #[test]
-    fn states_takes_only_the_eval_variant() {
+    fn states_mut_takes_only_the_eval_variant() {
         let mut eval_states = LineStates::default();
         eval_states.push(FrameId::MAX, EvalState::new(JsValue::from(1), timestamp_at(1)));
-        let vc = VisitingCounting::Eval(eval_states);
-        let states = EvalState::states(&vc).expect("Eval variant holds EvalStates");
+        let mut vc = VisitingCounting::Eval(eval_states);
+        let states = EvalState::states_mut(&mut vc).expect("Eval variant holds EvalStates");
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].value, JsValue::from(1));
 
-        let other = VisitingCounting::Return(LineStates::<ReturnState>::default());
-        assert!(EvalState::states(&other).is_none());
-        assert!(EvalState::states(&VisitingCounting::Exit).is_none());
+        let mut other = VisitingCounting::Return(LineStates::<ReturnState>::default());
+        assert!(EvalState::states_mut(&mut other).is_none());
     }
 
     #[test]
@@ -64,7 +63,9 @@ mod tests {
         states.push(FrameId::MAX, EvalState::new(JsValue::from(2), timestamp_at(2)));
 
         assert_eq!(vc.visited_count(), 2);
-        let last = EvalState::states(&vc).and_then(|s| s.last()).unwrap();
+        let last = EvalState::states_mut(&mut vc)
+            .and_then(|s| s.last())
+            .unwrap();
         assert_eq!(last.value, JsValue::from(2));
         assert_eq!(last.visited_at(), timestamp_at(2));
 
