@@ -510,10 +510,15 @@ impl Runner {
         let now = data.clock.now();
         let fast_forward = &mut data.state_machine.fast_forward;
 
-        let start = (fast_forward.is_some() && re_enter)
-            .then(|| fast_forward.replace(now))
-            .unwrap_or(fast_forward.take())
-            .ok_or("Not in fast forward state")?;
+        // Re-entering keeps fast forward on, counting from `now`; otherwise it is released.
+        let start = if re_enter {
+            fast_forward
+                .as_mut()
+                .map(|start| std::mem::replace(start, now))
+        } else {
+            fast_forward.take()
+        }
+        .ok_or("Not in fast forward state")?;
         let elapsed = now.since(start);
 
         let msg = "No current line to commit fast forward. Probably the first line has not been visited yet";
@@ -840,6 +845,32 @@ nodes:
             let runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
             assert_eq!(runner.args_json(), "{}");
         }
+    }
+
+    #[test]
+    fn fast_forward_stays_on_when_the_dialogue_moves_to_the_next_line() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - message: hi\n  - message: there\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+
+        assert!(runner.dispatch(Action::ToggleFastForward));
+        runner.advance_time(std::time::Duration::from_secs(60));
+        assert!(runner.dispatch(Action::Advance));
+        runner.update_view();
+
+        let data = runner.store.data.borrow();
+        assert_eq!(
+            data.state_machine
+                .call_stack
+                .current_line_position()
+                .index(),
+            Some(1)
+        );
+        assert!(
+            data.state_machine.is_fast_forward(),
+            "fast forward is still held on the next line"
+        );
     }
 
     #[test]
