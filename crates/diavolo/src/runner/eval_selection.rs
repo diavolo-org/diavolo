@@ -3,8 +3,8 @@
 
 use super::eval_items;
 use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
-use crate::line_state::TotalRange;
-use crate::line_state::selection::SelectionBounds;
+use crate::visit::TotalRange;
+use crate::visit::selection::SelectionBounds;
 use boa_engine::JsValue;
 use dialogue::{
     ChoiceTexts, ItemKey, Items, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,

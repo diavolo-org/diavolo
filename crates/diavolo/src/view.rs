@@ -13,7 +13,7 @@ use selection::SelectionStatus;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::line_state::{ChoiceState, ConfirmState, LineState, MessageState, SelectionState};
+use super::visit::{ChoiceVisit, ConfirmVisit, Visit, MessageState, SelectionVisit};
 use super::visiting_states::ShownState;
 
 use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
@@ -124,7 +124,7 @@ impl View {
         engine: &Engine,
         data: &Data,
         confirm: &Confirm,
-        cs: &ConfirmState,
+        cs: &ConfirmVisit,
     ) -> ConfirmView {
         let language = engine.config().language();
 
@@ -139,7 +139,7 @@ impl View {
         ConfirmView::new(cs.confirmed, responses, message_view)
     }
 
-    fn choice_view(engine: &Engine, data: &Data, choice: &Choice, cs: &ChoiceState) -> ChoiceView {
+    fn choice_view(engine: &Engine, data: &Data, choice: &Choice, cs: &ChoiceVisit) -> ChoiceView {
         let language = engine.config().language();
         let options = choice.options.as_ref();
 
@@ -177,7 +177,7 @@ impl View {
         engine: &Engine,
         data: &Data,
         selection: &Selection,
-        ss: &SelectionState,
+        ss: &SelectionVisit,
     ) -> SelectionView {
         let language = engine.config().language();
 

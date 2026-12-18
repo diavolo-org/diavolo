@@ -1,17 +1,17 @@
-use super::impl_line_state;
+use super::impl_visit;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
 use crate::clock::Timestamp;
 use dialogue::{ItemKey, QuantityRange};
 
-impl_line_state!(SelectionState, Selection);
+impl_visit!(SelectionVisit, Selection);
 
 /// One visit to a selection line: the quantity of each item now, and what was committed.
 ///
 /// An item whose quantity is not 0 is selected. Without `options.quantity` every item's range
 /// is 0 to 1, so it is just selected or not.
 #[derive(Debug)]
-pub(crate) struct SelectionState {
+pub(crate) struct SelectionVisit {
     visited_at: Timestamp,
     texts: EvaluatedChoiceTexts,
     /// The quantity of each item, in the order of `texts`.
@@ -165,7 +165,7 @@ impl SelectionLimits {
     }
 }
 
-impl SelectionState {
+impl SelectionVisit {
     /// A visit at `now`, with the quantities of `bounds.initial` and the selection's message if
     /// it has one. `initial_fast_forward` only matters for the message.
     ///
@@ -422,7 +422,7 @@ impl std::error::Error for SelectionError {}
 mod tests {
     use super::*;
     use crate::clock::Clock;
-    use crate::line_state::LineState;
+    use crate::visit::Visit;
     use std::time::Duration;
 
     fn timestamp_at(secs: u64) -> Timestamp {
@@ -445,7 +445,7 @@ mod tests {
         initial: &[(&str, i64)],
         min: usize,
         max: usize,
-    ) -> SelectionState {
+    ) -> SelectionVisit {
         let texts = ["a", "b", "c"]
             .iter()
             .map(|name| (key(name), EvaluatedTexts::Universal(name.to_string())))
@@ -458,16 +458,16 @@ mod tests {
             total: TotalRange::UNBOUNDED,
         };
         let texts = EvaluatedChoiceTexts::new(texts);
-        SelectionState::new(false, texts, None, bounds, timestamp_at(1))
+        SelectionVisit::new(false, texts, None, bounds, timestamp_at(1))
     }
 
     /// A selection of the items a, b and c, each selected or not.
-    fn state(initial: &[&str], min: usize, max: usize) -> SelectionState {
+    fn state(initial: &[&str], min: usize, max: usize) -> SelectionVisit {
         let initial: Vec<_> = initial.iter().map(|name| (*name, 1)).collect();
         state_in(QuantityRange::SELECTED_OR_NOT, &initial, min, max)
     }
 
-    fn selected(state: &SelectionState) -> Vec<&str> {
+    fn selected(state: &SelectionVisit) -> Vec<&str> {
         state.selected().map(|(key, _)| key.as_str()).collect()
     }
 

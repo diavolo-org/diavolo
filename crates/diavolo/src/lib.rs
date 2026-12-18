@@ -9,7 +9,7 @@ mod clock;
 mod data;
 mod dialogue_ctx;
 mod engine;
-mod line_state;
+mod visit;
 mod playback;
 mod runner;
 mod store;
@@ -33,7 +33,7 @@ pub use dialogue_ctx::{
 };
 pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
-pub use line_state::TotalRange;
+pub use visit::TotalRange;
 pub use runner::{Action, Runner};
 pub use view::{
     ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, Selectable, SelectionItem,

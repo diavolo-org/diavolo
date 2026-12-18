@@ -1,4 +1,4 @@
-use super::super::line_state::{ChoiceState, ConfirmState, MessageState, SelectionState};
+use super::super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit};
 use super::super::view::View;
 use super::Runner;
 
@@ -53,7 +53,7 @@ impl Runner {
         if let Some(choice_key) = timed_out_choice {
             tracing::debug!("Choice timed out, selecting {:?}", choice_key);
             let now = data.clock.now();
-            data.visiting_state_mut_or_panic::<ChoiceState>()
+            data.visiting_state_mut_or_panic::<ChoiceVisit>()
                 .select(&choice_key, now)?;
         }
         drop(data);
@@ -95,18 +95,18 @@ impl Runner {
                 Ok(())
             }
             View::Confirm(_) => {
-                data.visiting_state_mut_or_panic::<ConfirmState>()
+                data.visiting_state_mut_or_panic::<ConfirmVisit>()
                     .message_state
                     .skip(now);
                 Ok(())
             }
             View::Choice(_) => data
-                .visiting_state_mut_or_panic::<ChoiceState>()
+                .visiting_state_mut_or_panic::<ChoiceVisit>()
                 .message_mut()
                 .try_skip(now)
                 .map_err(Into::into),
             View::Selection(_) => data
-                .visiting_state_mut_or_panic::<SelectionState>()
+                .visiting_state_mut_or_panic::<SelectionVisit>()
                 .message_mut()
                 .try_skip(now)
                 .map_err(Into::into),
@@ -128,7 +128,7 @@ impl Runner {
                     return Err("Confirm already answered or message is not completed yet".into());
                 }
 
-                data.visiting_state_mut_or_panic::<ConfirmState>()
+                data.visiting_state_mut_or_panic::<ConfirmVisit>()
                     .confirmed
                     .replace(approved);
                 drop(data);
@@ -161,7 +161,7 @@ impl Runner {
                 }
 
                 let now = data.clock.now();
-                data.visiting_state_mut_or_panic::<ChoiceState>()
+                data.visiting_state_mut_or_panic::<ChoiceVisit>()
                     .select(choice_key, now)?;
                 drop(data);
 
@@ -187,7 +187,7 @@ impl Runner {
                     .then_some(())
                     .ok_or("Selection message is not in completed state, cannot select")?;
 
-                data.visiting_state_mut_or_panic::<SelectionState>()
+                data.visiting_state_mut_or_panic::<SelectionVisit>()
                     .set_selected(key, selected)?;
                 Ok(())
             }
@@ -211,7 +211,7 @@ impl Runner {
                     .then_some(())
                     .ok_or("Selection message is not in completed state, cannot select")?;
 
-                data.visiting_state_mut_or_panic::<SelectionState>()
+                data.visiting_state_mut_or_panic::<SelectionVisit>()
                     .set_quantity(key, quantity)?;
                 Ok(())
             }
@@ -232,7 +232,7 @@ impl Runner {
                     .ok_or("Selection message is not in completed state, cannot commit")?;
 
                 let now = data.clock.now();
-                data.visiting_state_mut_or_panic::<SelectionState>()
+                data.visiting_state_mut_or_panic::<SelectionVisit>()
                     .commit(now)?;
                 let valid = match data.current_line_type(&self.dialogue.nodes()) {
                     Some(LineType::Selection(selection)) => selection.valid().cloned(),
@@ -259,7 +259,7 @@ impl Runner {
                         self.store
                             .data
                             .borrow_mut()
-                            .visiting_state_mut_or_panic::<SelectionState>()
+                            .visiting_state_mut_or_panic::<SelectionVisit>()
                             .undo_commit(matches!(accepted, Ok(false)));
                     }
                     match accepted {

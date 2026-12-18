@@ -2,7 +2,7 @@ use super::args_state::ArgsState;
 use super::call_stack::{CallParams, CallSite, CallStack};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
-use super::line_state::*;
+use super::visit::*;
 use super::playback::Playback;
 use super::runner::EvaluatedLine;
 use super::visiting_states::{LineVisits, ShownState, VisitingStates};
@@ -90,7 +90,7 @@ impl Data {
         };
         let now = self.clock.now();
         self.visiting_states
-            .line_states_mut::<CallState>(&call_site.cursor)
+            .line_states_mut::<CallVisit>(&call_site.cursor)
             .and_then(|states| states.get_mut(call_site.visit_index))
             .expect("The call site should be a visit of a call line")
             .ret(value, now);
@@ -158,14 +158,14 @@ impl Data {
         match self.current_line_type(nodes)? {
             LineType::Message(_) => self.visiting_state_mut::<MessageState>(),
             LineType::Confirm(_) => self
-                .visiting_state_mut::<ConfirmState>()
+                .visiting_state_mut::<ConfirmVisit>()
                 .map(|cs| &mut cs.message_state),
             LineType::Choice(_) => self
-                .visiting_state_mut::<ChoiceState>()?
+                .visiting_state_mut::<ChoiceVisit>()?
                 .message_mut()
                 .state_mut(),
             LineType::Selection(_) => self
-                .visiting_state_mut::<SelectionState>()?
+                .visiting_state_mut::<SelectionVisit>()?
                 .message_mut()
                 .state_mut(),
             _ => None,
@@ -182,13 +182,13 @@ impl Data {
 
     /// The current line's visit by the current frame (or, if it has made none, the latest
     /// one before it was called), if it is a `T` line.
-    pub(crate) fn visiting_state_mut<T: LineState>(&mut self) -> Option<&mut T> {
+    pub(crate) fn visiting_state_mut<T: Visit>(&mut self) -> Option<&mut T> {
         let frame = self.call_stack.current_frame_id();
         self.visiting_states
             .visiting_state_mut::<T>(self.call_stack.cursor(), frame)
     }
 
-    pub(crate) fn visiting_state_mut_or_panic<T: LineState>(&mut self) -> &mut T {
+    pub(crate) fn visiting_state_mut_or_panic<T: Visit>(&mut self) -> &mut T {
         self.visiting_state_mut::<T>().unwrap()
     }
 }

@@ -1,6 +1,6 @@
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 use crate::call_stack::CallParams;
-use crate::line_state::selection::SelectionBounds;
+use crate::visit::selection::SelectionBounds;
 use boa_engine::JsValue;
 use dialogue::{GotoTarget, NodeKey};
 

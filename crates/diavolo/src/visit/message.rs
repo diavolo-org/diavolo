@@ -1,4 +1,4 @@
-use super::impl_line_state;
+use super::impl_visit;
 
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
@@ -8,7 +8,7 @@ use language_tags::LanguageTag;
 
 use std::{ops::AddAssign, time::Duration};
 
-impl_line_state!(MessageState, Message);
+impl_visit!(MessageState, Message);
 
 /// How far a message has gone: still typing, or completed by itself or by a skip.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +122,7 @@ impl TextsMetrics {
 mod tests {
     use super::*;
     use crate::clock::Clock;
-    use crate::line_state::LineState;
+    use crate::visit::Visit;
 
     fn timestamp_at(secs: u64) -> Timestamp {
         let mut clock = Clock::default();

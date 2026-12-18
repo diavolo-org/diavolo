@@ -1,5 +1,5 @@
-use crate::line_state::TotalRange;
-use crate::line_state::selection::SelectionLimits;
+use crate::visit::TotalRange;
+use crate::visit::selection::SelectionLimits;
 use dialogue::{ItemKey, QuantityRange};
 
 use super::message::MessageView;

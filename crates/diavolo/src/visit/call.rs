@@ -1,14 +1,14 @@
-use super::impl_line_state;
+use super::impl_visit;
 
 use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
 use boa_engine::JsValue;
 use dialogue::NodeKey;
 
-impl_line_state!(CallState, Call);
+impl_visit!(CallVisit, Call);
 
 #[derive(Debug)]
-pub(crate) struct CallState {
+pub(crate) struct CallVisit {
     visited_at: Timestamp,
     /// The node called, after evaluating a template.
     target: NodeKey,
@@ -25,7 +25,7 @@ pub(crate) struct Returned {
     pub value: JsValue,
 }
 
-impl CallState {
+impl CallVisit {
     pub(crate) fn new(target: NodeKey, args: CallParams, now: Timestamp) -> Self {
         Self {
             visited_at: now,
@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use crate::arg_value::ArgValue;
     use crate::clock::Clock;
-    use crate::line_state::LineState;
+    use crate::visit::Visit;
     use std::time::Duration;
 
     fn timestamp_at(secs: u64) -> Timestamp {
@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn ret_records_value_and_time() {
         let args = vec![("n".parse().unwrap(), ArgValue::from(3))];
-        let mut state = CallState::new(NodeKey::main(), args.clone(), timestamp_at(1));
+        let mut state = CallVisit::new(NodeKey::main(), args.clone(), timestamp_at(1));
         assert_eq!(state.visited_at(), timestamp_at(1));
         assert_eq!(state.target(), &NodeKey::main());
         assert_eq!(state.args(), &args);
@@ -95,7 +95,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "Call already returned")]
     fn second_ret_panics_in_debug() {
-        let mut state = CallState::new(NodeKey::main(), Vec::new(), timestamp_at(1));
+        let mut state = CallVisit::new(NodeKey::main(), Vec::new(), timestamp_at(1));
         state.ret(JsValue::from(1), timestamp_at(2));
         state.ret(JsValue::from(2), timestamp_at(3));
     }

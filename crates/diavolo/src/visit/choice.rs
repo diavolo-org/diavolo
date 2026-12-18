@@ -1,21 +1,21 @@
-use super::impl_line_state;
+use super::impl_visit;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
 use dialogue::ItemKey;
 
 use crate::clock::Timestamp;
 
-impl_line_state!(ChoiceState, Choice);
+impl_visit!(ChoiceVisit, Choice);
 
 #[derive(Debug)]
-pub(crate) struct ChoiceState {
+pub(crate) struct ChoiceVisit {
     visited_at: Timestamp,
     texts: EvaluatedChoiceTexts,
     selected: Option<Selected>,
     message: OptionalMessage,
 }
 
-impl ChoiceState {
+impl ChoiceVisit {
     /// A visit at `now`, with the choice's message if it has one. `initial_fast_forward` only
     /// matters for the message.
     pub(crate) fn new(
@@ -97,7 +97,7 @@ impl std::error::Error for ChoiceError {}
 mod tests {
     use super::*;
     use crate::clock::Clock;
-    use crate::line_state::LineState;
+    use crate::visit::Visit;
     use std::time::Duration;
 
     fn timestamp_at(secs: u64) -> Timestamp {
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn select_fails_and_keeps_the_first_choice() {
-        let mut state = ChoiceState::new(false, texts(), None, timestamp_at(1));
+        let mut state = ChoiceVisit::new(false, texts(), None, timestamp_at(1));
         assert_eq!(state.visited_at(), timestamp_at(1));
         assert_eq!(state.select(&key("a"), timestamp_at(2)), Ok(()));
         assert_eq!(
@@ -131,11 +131,11 @@ mod tests {
 
     #[test]
     fn the_message_is_kept_if_given() {
-        let state = ChoiceState::new(false, texts(), None, timestamp_at(1));
+        let state = ChoiceVisit::new(false, texts(), None, timestamp_at(1));
         assert!(state.message().state().is_none());
 
         let message = EvaluatedTexts::Universal(String::new());
-        let state = ChoiceState::new(true, texts(), Some(message), timestamp_at(1));
+        let state = ChoiceVisit::new(true, texts(), Some(message), timestamp_at(1));
         let message_state = state.message().state().unwrap();
         assert!(message_state.initial_fast_forward);
         assert_eq!(message_state.visited_at(), timestamp_at(1));

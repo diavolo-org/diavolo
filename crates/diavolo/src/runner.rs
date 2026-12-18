@@ -11,7 +11,7 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
-use super::line_state::{ChoiceState, ConfirmState, MessageState, SelectionState};
+use super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit};
 use super::store::Store;
 use super::view::View;
 use dialogue::{
@@ -522,15 +522,15 @@ impl Runner {
                 .map(|message_state| message_state.commit_fast_forward(elapsed))
                 .ok_or("No message visiting state found"),
             LineType::Confirm(_) => data
-                .visiting_state_mut::<ConfirmState>()
+                .visiting_state_mut::<ConfirmVisit>()
                 .map(|cs| cs.message_state.commit_fast_forward(elapsed))
                 .ok_or("No confirm visiting state found"),
             LineType::Choice(_) => data
-                .visiting_state_mut::<ChoiceState>()
+                .visiting_state_mut::<ChoiceVisit>()
                 .map(|cs| cs.message_mut().commit_fast_forward(elapsed))
                 .ok_or("No choice visiting state found"),
             LineType::Selection(_) => data
-                .visiting_state_mut::<SelectionState>()
+                .visiting_state_mut::<SelectionVisit>()
                 .map(|ss| ss.message_mut().commit_fast_forward(elapsed))
                 .ok_or("No selection visiting state found"),
             _ => Err("Cannot commit fast forward on non-message line".into()),
@@ -586,7 +586,7 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line_state::TotalRange;
+    use crate::visit::TotalRange;
     use crate::visiting_states::VisitingCounting;
     use crate::{ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
