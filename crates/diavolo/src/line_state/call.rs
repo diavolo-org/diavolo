@@ -1,7 +1,7 @@
 use super::impl_line_state;
 
+use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
-use crate::state_machine::call_stack::CallParams;
 use boa_engine::JsValue;
 use dialogue::NodeKey;
 

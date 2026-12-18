@@ -4,8 +4,8 @@ use super::line_state::choice::Selected;
 use super::line_state::selection::Committed;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
-use super::state_machine::call_stack::{CallParams, FrameId};
-use super::state_machine::cursor::Cursor;
+use super::call_stack::{CallParams, FrameId};
+use super::call_stack::cursor::Cursor;
 use dialogue::{GotoTarget, LineId, LineType, NodeKey};
 
 use std::collections::HashMap;

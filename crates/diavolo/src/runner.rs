@@ -6,12 +6,12 @@ mod evaluated_line;
 use super::arg_value::ArgValue;
 use super::args_state::{ArgChange, ArgsError};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
+use super::call_stack::CallParams;
 use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::line_state::{ChoiceState, ConfirmState, MessageState, SelectionState};
-use super::state_machine::call_stack::CallParams;
 use super::store::Store;
 use super::view::View;
 use dialogue::{
@@ -73,8 +73,7 @@ impl Runner {
     /// Unlike [`Runner::view`], this does not depend on [`Runner::update_view`] being called.
     pub fn exit_code(&self) -> Option<u8> {
         let data = self.store.data.borrow();
-        data.state_machine
-            .call_stack
+        data.call_stack
             .is_empty()
             .then(|| data.exit_code.unwrap_or_default())
     }
@@ -216,8 +215,7 @@ impl Runner {
 
         loop {
             let mut data = self.store.data.borrow_mut();
-            let state_machine = &data.state_machine;
-            if state_machine.call_stack.is_empty() {
+            if data.call_stack.is_empty() {
                 tracing::debug!("Call stack is empty, dialogue execution finished");
                 break Ok(());
             }
@@ -233,13 +231,13 @@ impl Runner {
                 };
             }
 
-            if data.state_machine.has_no_next_line(&self.dialogue.nodes()) {
+            if data.has_no_next_line(&self.dialogue.nodes()) {
                 tracing::debug!("Cannot advance further, returning to caller");
                 // Ending without a `return` line run in this call returns `undefined`.
                 data.ret(JsValue::undefined());
                 continue;
             }
-            data.state_machine.call_stack.advance();
+            data.call_stack.advance();
             drop(data);
 
             match self.evaluate(&mut lines_run)? {
@@ -259,7 +257,7 @@ impl Runner {
             *lines_run += 1;
             if *lines_run > MAX_LINES_WITHOUT_WAITING {
                 let data = self.store.data.borrow();
-                let cursor = data.state_machine.call_stack.cursor();
+                let cursor = data.call_stack.cursor();
                 let index = cursor.line_position.index().unwrap_or_default();
                 return Err(format!(
                     "{MAX_LINES_WITHOUT_WAITING} lines ran without waiting for the player \
@@ -273,7 +271,6 @@ impl Runner {
                 self.store
                     .data
                     .borrow()
-                    .state_machine
                     .current_line_if(&self.dialogue.nodes())
             };
             let line_if_result = match line_if {
@@ -292,8 +289,7 @@ impl Runner {
             }
 
             let data = self.store.data.borrow();
-            let state_machine = &data.state_machine;
-            let line_type = state_machine
+            let line_type = data
                 .current_line_type(&self.dialogue.nodes())
                 .expect("Current line type should exist");
             drop(data);
@@ -351,7 +347,7 @@ impl Runner {
                             }
                         };
                         let data = self.store.data.borrow();
-                        let node_key = data.state_machine.call_stack.current_node_key();
+                        let node_key = data.call_stack.current_node_key();
                         let node = self
                             .dialogue
                             .nodes()
@@ -508,19 +504,17 @@ impl Runner {
     ) -> Result<(), Box<dyn std::error::Error>> {
         Self::settle_message(engine, data, nodes);
         let now = data.clock.now();
-        let state_machine = &mut data.state_machine;
-
         // Re-entering keeps fast forward on, counting from `now`; otherwise it is released.
         let start = if re_enter {
-            state_machine.restart_fast_forward(now)
+            data.fast_forward.restart(now)
         } else {
-            state_machine.release_fast_forward()
+            data.fast_forward.release()
         }
         .ok_or("Not in fast forward state")?;
         let elapsed = now.since(start);
 
         let msg = "No current line to commit fast forward. Probably the first line has not been visited yet";
-        let current_line_type = data.state_machine.current_line_type(nodes).ok_or(msg)?;
+        let current_line_type = data.current_line_type(nodes).ok_or(msg)?;
 
         match current_line_type {
             LineType::Message(_) => data
@@ -858,15 +852,9 @@ nodes:
         runner.update_view();
 
         let data = runner.store.data.borrow();
-        assert_eq!(
-            data.state_machine
-                .call_stack
-                .current_line_position()
-                .index(),
-            Some(1)
-        );
+        assert_eq!(data.call_stack.current_line_position().index(), Some(1));
         assert!(
-            data.state_machine.is_fast_forward(),
+            data.fast_forward.is_on(),
             "fast forward is still held on the next line"
         );
     }
@@ -880,12 +868,12 @@ nodes:
             runner.dispatch(Action::ToggleFastForward),
             "entering fast forward"
         );
-        assert!(runner.store.data.borrow().state_machine.is_fast_forward());
+        assert!(runner.store.data.borrow().fast_forward.is_on());
         assert!(
             runner.dispatch(Action::ToggleFastForward),
             "releasing fast forward"
         );
-        assert!(!runner.store.data.borrow().state_machine.is_fast_forward());
+        assert!(!runner.store.data.borrow().fast_forward.is_on());
     }
 
     #[test]

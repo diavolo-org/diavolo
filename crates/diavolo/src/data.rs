@@ -1,19 +1,21 @@
 use super::args_state::ArgsState;
+use super::call_stack::{CallParams, CallSite, CallStack};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
+use super::fast_forward::FastForward;
 use super::line_state::*;
 use super::runner::EvaluatedLine;
-use super::state_machine::StateMachine;
-use super::state_machine::call_stack::{CallParams, CallSite};
 use super::visiting_states::{LineVisits, ShownState, VisitingStates};
 
 use boa_engine::JsValue;
-use dialogue::{LineType, NodeKey, Nodes};
+use dialogue::{Line, LineIf, LineType, Node, NodeKey, Nodes};
 
 #[derive(Debug, Default)]
 pub(crate) struct Data {
     pub(crate) dialogue_ctx: DialogueCtx,
-    pub(crate) state_machine: StateMachine,
+    /// Where the dialogue is: the called nodes, each with the line it runs.
+    pub(crate) call_stack: CallStack,
+    pub(crate) fast_forward: FastForward,
     pub(crate) visiting_states: VisitingStates,
     pub(crate) exit_code: Option<u8>,
     pub(crate) args: ArgsState,
@@ -32,15 +34,12 @@ impl Data {
 
     /// Jumps to `line_index` in the current node.
     pub(crate) fn goto(&mut self, line_index: usize) {
-        self.state_machine.call_stack.goto(line_index);
+        self.call_stack.goto(line_index);
     }
 
     /// Starts `main`, before any node is running.
     pub(crate) fn start_main(&mut self, nodes: &Nodes) -> Result<(), Box<dyn std::error::Error>> {
-        debug_assert!(
-            self.state_machine.call_stack.is_empty(),
-            "main is already running"
-        );
+        debug_assert!(self.call_stack.is_empty(), "main is already running");
         // Parsing refuses it, but nodes changed by hand may not have been checked again.
         if !nodes.main().params().is_empty() {
             return Err(dialogue::NodesError::MainHasParams.into());
@@ -58,7 +57,7 @@ impl Data {
         nodes: &Nodes,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let call_site = CallSite {
-            cursor: self.state_machine.call_stack.cursor().clone(),
+            cursor: self.call_stack.cursor().clone(),
             visit_index,
         };
         self.enter(target, Some(call_site), params, nodes)
@@ -74,9 +73,7 @@ impl Data {
         let node = nodes
             .get(&node_key)
             .ok_or_else(|| format!("node '{node_key}' does not exist"))?;
-        self.state_machine
-            .call_stack
-            .call(node_key.clone(), call_site, params)?;
+        self.call_stack.call(node_key.clone(), call_site, params)?;
         self.visiting_states.ensure_node(node_key, node);
         Ok(())
     }
@@ -84,7 +81,6 @@ impl Data {
     /// Ends the current call, giving `value` to the `call` visit that made it.
     pub(crate) fn ret(&mut self, value: JsValue) {
         let frame = self
-            .state_machine
             .call_stack
             .pop()
             .expect("A node should be running to return from");
@@ -102,15 +98,49 @@ impl Data {
 
     pub(crate) fn exit(&mut self, code: u8) {
         self.exit_code = Some(code);
-        self.state_machine.call_stack.clear();
+        self.call_stack.clear();
+    }
+
+    /// Whether the current node has no line after the current position, so advancing would
+    /// leave it. True also before the start of a node with no lines. False while no node runs.
+    pub(crate) fn has_no_next_line(&self, nodes: &Nodes) -> bool {
+        let Some(cursor) = self.call_stack.try_cursor() else {
+            return false;
+        };
+        nodes.get(&cursor.node_key).is_some_and(|node| {
+            cursor
+                .line_position
+                .next()
+                .index()
+                .is_some_and(|next| next >= node.len())
+        })
+    }
+
+    /// The type of the current line, `None` before a node's first line or while no node runs.
+    pub(crate) fn current_line_type<'d>(&self, nodes: &'d Nodes) -> Option<&'d LineType> {
+        self.current_line(nodes).map(|line| &line.r#type)
+    }
+
+    /// The `if` of the current line, `None` if it has none or there is no current line.
+    pub(crate) fn current_line_if<'d>(&self, nodes: &'d Nodes) -> Option<&'d LineIf> {
+        self.current_line(nodes).and_then(|line| line.r#if.as_ref())
+    }
+
+    fn current_line<'d>(&self, nodes: &'d Nodes) -> Option<&'d Line> {
+        let index = self.call_stack.try_cursor()?.line_position.index()?;
+        self.current_node(nodes)?.get(index)
+    }
+
+    fn current_node<'d>(&self, nodes: &'d Nodes) -> Option<&'d Node> {
+        nodes.get(&self.call_stack.try_cursor()?.node_key)
     }
 
     /// Records the current line's visit, returning its index among the line's visits.
     pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) -> Option<usize> {
         self.visiting_states.visit_line(
-            self.state_machine.call_stack.cursor(),
-            self.state_machine.call_stack.current_frame_id(),
-            self.state_machine.is_fast_forward(),
+            self.call_stack.cursor(),
+            self.call_stack.current_frame_id(),
+            self.fast_forward.is_on(),
             evaluated_line,
             self.clock.now(),
         )
@@ -118,14 +148,14 @@ impl Data {
 
     pub(crate) fn line_visits_or_panic(&self) -> &LineVisits {
         self.visiting_states
-            .line_visits(self.state_machine.call_stack.current_node_key())
+            .line_visits(self.call_stack.current_node_key())
             .expect("Line visits should exist for the current node key")
     }
 
     /// The state of the current line's message, if it shows one: a message's, a confirm's, or
     /// a choice's or a selection's `options.message`.
     pub(crate) fn current_message_state_mut(&mut self, nodes: &Nodes) -> Option<&mut MessageState> {
-        match self.state_machine.current_line_type(nodes)? {
+        match self.current_line_type(nodes)? {
             LineType::Message(_) => self.visiting_state_mut::<MessageState>(),
             LineType::Confirm(_) => self
                 .visiting_state_mut::<ConfirmState>()
@@ -146,21 +176,92 @@ impl Data {
     /// one before it was called), if the line is one that is shown: the state of its kind, to
     /// make a view from.
     pub(crate) fn shown_state(&self) -> Option<ShownState<'_>> {
-        self.visiting_states.shown_state(
-            self.state_machine.call_stack.cursor(),
-            self.state_machine.call_stack.current_frame_id(),
-        )
+        self.visiting_states
+            .shown_state(self.call_stack.cursor(), self.call_stack.current_frame_id())
     }
 
     /// The current line's visit by the current frame (or, if it has made none, the latest
     /// one before it was called), if it is a `T` line.
     pub(crate) fn visiting_state_mut<T: LineState>(&mut self) -> Option<&mut T> {
-        let frame = self.state_machine.call_stack.current_frame_id();
+        let frame = self.call_stack.current_frame_id();
         self.visiting_states
-            .visiting_state_mut::<T>(self.state_machine.call_stack.cursor(), frame)
+            .visiting_state_mut::<T>(self.call_stack.cursor(), frame)
     }
 
     pub(crate) fn visiting_state_mut_or_panic<T: LineState>(&mut self) -> &mut T {
         self.visiting_state_mut::<T>().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Dialogue;
+
+    fn dialogue(yaml: &str) -> Dialogue {
+        yaml.parse().unwrap()
+    }
+
+    fn started() -> Data {
+        let mut data = Data::default();
+        data.call_stack
+            .call(NodeKey::main(), None, CallParams::new())
+            .unwrap();
+        data
+    }
+
+    #[test]
+    fn no_line_while_no_node_runs() {
+        let dialogue = dialogue("nodes:\n  main:\n  - message: hi\n");
+        let data = Data::default();
+        assert!(data.current_line_type(dialogue.nodes()).is_none());
+        assert!(data.current_line_if(dialogue.nodes()).is_none());
+        assert!(!data.has_no_next_line(dialogue.nodes()));
+    }
+
+    #[test]
+    fn the_current_line_follows_the_cursor() {
+        let dialogue =
+            dialogue("nodes:\n  main:\n  - message: hi\n  - choice: [a]\n    if: 'true'\n");
+        let nodes = dialogue.nodes();
+        let mut data = started();
+        assert!(
+            data.current_line_type(nodes).is_none(),
+            "before the first line"
+        );
+
+        data.call_stack.advance();
+        assert!(matches!(
+            data.current_line_type(nodes),
+            Some(LineType::Message(_))
+        ));
+        assert!(data.current_line_if(nodes).is_none());
+
+        data.call_stack.advance();
+        assert!(matches!(
+            data.current_line_type(nodes),
+            Some(LineType::Choice(_))
+        ));
+        assert!(data.current_line_if(nodes).is_some());
+    }
+
+    #[test]
+    fn has_no_next_line_on_the_last_line() {
+        let dialogue = dialogue("nodes:\n  main:\n  - message: a\n  - message: b\n");
+        let nodes = dialogue.nodes();
+        let mut data = started();
+        assert!(!data.has_no_next_line(nodes), "before the start");
+        data.call_stack.advance();
+        assert!(!data.has_no_next_line(nodes), "on the first line");
+        data.call_stack.advance();
+        assert!(data.has_no_next_line(nodes), "on the last line");
+        data.call_stack.goto(5);
+        assert!(data.has_no_next_line(nodes), "past the end");
+    }
+
+    #[test]
+    fn a_node_without_lines_has_no_next_line_from_the_start() {
+        let dialogue = dialogue("nodes:\n  main: []\n");
+        assert!(started().has_no_next_line(dialogue.nodes()));
     }
 }

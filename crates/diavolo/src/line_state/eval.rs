@@ -21,9 +21,9 @@ impl_line_state!(EvalState, Eval);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call_stack::FrameId;
     use crate::clock::Clock;
     use crate::line_state::{LineState, ReturnState};
-    use crate::state_machine::call_stack::FrameId;
     use crate::visiting_states::{LineStates, VisitingCounting};
     use boa_engine::JsValue;
     use std::time::Duration;

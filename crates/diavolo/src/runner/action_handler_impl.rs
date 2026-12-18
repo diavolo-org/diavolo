@@ -67,11 +67,9 @@ impl Runner {
         tracing::debug!("Toggle fast forward requested");
         let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
-        let state_machine = &mut data.state_machine;
-
-        if !state_machine.is_fast_forward() {
+        if !data.fast_forward.is_on() {
             tracing::debug!("Enter fast forward");
-            state_machine.enter_fast_forward(now);
+            data.fast_forward.enter(now);
         } else {
             tracing::debug!("Release fast forward");
             Self::try_commit_fast_forward(
@@ -236,7 +234,7 @@ impl Runner {
                 let now = data.clock.now();
                 data.visiting_state_mut_or_panic::<SelectionState>()
                     .commit(now)?;
-                let valid = match data.state_machine.current_line_type(&self.dialogue.nodes()) {
+                let valid = match data.current_line_type(&self.dialogue.nodes()) {
                     Some(LineType::Selection(selection)) => selection.valid().cloned(),
                     _ => None,
                 };

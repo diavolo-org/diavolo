@@ -45,11 +45,10 @@ pub enum Selectable<'a> {
 
 impl View {
     pub(crate) fn new(engine: &Engine, data: &Data, nodes: &Nodes) -> View {
-        if data.state_machine.call_stack.is_empty() {
+        if data.call_stack.is_empty() {
             return View::Terminated(data.exit_code.unwrap_or_default());
         }
         let line_type = data
-            .state_machine
             .current_line_type(nodes)
             .expect("Current line type should exist when call stack is not empty");
 
@@ -115,7 +114,7 @@ impl View {
             language,
             line_speed,
             data.clock.now(),
-            data.state_machine.fast_forward_since(),
+            data.fast_forward.since(),
         );
 
         MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)

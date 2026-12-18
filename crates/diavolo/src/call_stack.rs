@@ -1,5 +1,7 @@
-use super::cursor::{Cursor, LinePosition};
+pub(crate) mod cursor;
+
 use crate::arg_value::ArgValue;
+use cursor::{Cursor, LinePosition};
 use dialogue::{NodeKey, ParamName};
 
 /// Which call of a node a [`Frame`] is. Each call gets a larger id than every call before it,
