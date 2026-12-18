@@ -5,7 +5,7 @@ use super::dialogue_ctx::DialogueCtx;
 use super::visit::*;
 use super::playback::Playback;
 use super::runner::EvaluatedLine;
-use super::visiting_states::{LineVisits, ShownState, VisitingStates};
+use super::visit_log::{NodeVisits, ShownVisit, VisitLog};
 
 use boa_engine::JsValue;
 use dialogue::{Line, LineIf, LineType, Node, NodeKey, Nodes};
@@ -16,7 +16,7 @@ pub(crate) struct Data {
     /// Where the dialogue is: the called nodes, each with the line it runs.
     pub(crate) call_stack: CallStack,
     pub(crate) playback: Playback,
-    pub(crate) visiting_states: VisitingStates,
+    pub(crate) visit_log: VisitLog,
     pub(crate) exit_code: Option<u8>,
     pub(crate) args: ArgsState,
     pub(crate) clock: Clock,
@@ -74,7 +74,7 @@ impl Data {
             .get(&node_key)
             .ok_or_else(|| format!("node '{node_key}' does not exist"))?;
         self.call_stack.call(node_key.clone(), call_site, params)?;
-        self.visiting_states.ensure_node(node_key, node);
+        self.visit_log.ensure_node(node_key, node);
         Ok(())
     }
 
@@ -89,8 +89,8 @@ impl Data {
             return;
         };
         let now = self.clock.now();
-        self.visiting_states
-            .line_states_mut::<CallVisit>(&call_site.cursor)
+        self.visit_log
+            .visits_mut::<CallVisit>(&call_site.cursor)
             .and_then(|states| states.get_mut(call_site.visit_index))
             .expect("The call site should be a visit of a call line")
             .ret(value, now);
@@ -137,7 +137,7 @@ impl Data {
 
     /// Records the current line's visit, returning its index among the line's visits.
     pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) -> Option<usize> {
-        self.visiting_states.visit_line(
+        self.visit_log.visit_line(
             self.call_stack.cursor(),
             self.call_stack.current_frame_id(),
             self.playback.is_fast_forward(),
@@ -146,9 +146,9 @@ impl Data {
         )
     }
 
-    pub(crate) fn line_visits_or_panic(&self) -> &LineVisits {
-        self.visiting_states
-            .line_visits(self.call_stack.current_node_key())
+    pub(crate) fn node_visits_or_panic(&self) -> &NodeVisits {
+        self.visit_log
+            .node_visits(self.call_stack.current_node_key())
             .expect("Line visits should exist for the current node key")
     }
 
@@ -156,16 +156,16 @@ impl Data {
     /// a choice's or a selection's `options.message`.
     pub(crate) fn current_message_state_mut(&mut self, nodes: &Nodes) -> Option<&mut MessageState> {
         match self.current_line_type(nodes)? {
-            LineType::Message(_) => self.visiting_state_mut::<MessageState>(),
+            LineType::Message(_) => self.latest_visit_mut::<MessageState>(),
             LineType::Confirm(_) => self
-                .visiting_state_mut::<ConfirmVisit>()
+                .latest_visit_mut::<ConfirmVisit>()
                 .map(|cs| &mut cs.message_state),
             LineType::Choice(_) => self
-                .visiting_state_mut::<ChoiceVisit>()?
+                .latest_visit_mut::<ChoiceVisit>()?
                 .message_mut()
                 .state_mut(),
             LineType::Selection(_) => self
-                .visiting_state_mut::<SelectionVisit>()?
+                .latest_visit_mut::<SelectionVisit>()?
                 .message_mut()
                 .state_mut(),
             _ => None,
@@ -173,23 +173,23 @@ impl Data {
     }
 
     /// The current line's visit by the current frame (or, if it has made none, the latest
-    /// one before it was called), if the line is one that is shown: the state of its kind, to
+    /// one before it was called), if the line is one that is shown: the visit of its line type, to
     /// make a view from.
-    pub(crate) fn shown_state(&self) -> Option<ShownState<'_>> {
-        self.visiting_states
-            .shown_state(self.call_stack.cursor(), self.call_stack.current_frame_id())
+    pub(crate) fn shown_visit(&self) -> Option<ShownVisit<'_>> {
+        self.visit_log
+            .shown_visit(self.call_stack.cursor(), self.call_stack.current_frame_id())
     }
 
     /// The current line's visit by the current frame (or, if it has made none, the latest
     /// one before it was called), if it is a `T` line.
-    pub(crate) fn visiting_state_mut<T: Visit>(&mut self) -> Option<&mut T> {
+    pub(crate) fn latest_visit_mut<T: Visit>(&mut self) -> Option<&mut T> {
         let frame = self.call_stack.current_frame_id();
-        self.visiting_states
-            .visiting_state_mut::<T>(self.call_stack.cursor(), frame)
+        self.visit_log
+            .latest_visit_mut::<T>(self.call_stack.cursor(), frame)
     }
 
-    pub(crate) fn visiting_state_mut_or_panic<T: Visit>(&mut self) -> &mut T {
-        self.visiting_state_mut::<T>().unwrap()
+    pub(crate) fn latest_visit_mut_or_panic<T: Visit>(&mut self) -> &mut T {
+        self.latest_visit_mut::<T>().unwrap()
     }
 }
 

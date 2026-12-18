@@ -9,12 +9,12 @@ mod clock;
 mod data;
 mod dialogue_ctx;
 mod engine;
-mod visit;
 mod playback;
 mod runner;
 mod store;
 mod view;
-mod visiting_states;
+mod visit;
+mod visit_log;
 
 pub extern crate dialogue;
 /// The crate of [`Config::language`]'s type, so that a host sets it without depending on the

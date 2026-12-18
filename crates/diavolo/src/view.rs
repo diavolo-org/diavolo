@@ -13,8 +13,8 @@ use selection::SelectionStatus;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::visit::{ChoiceVisit, ConfirmVisit, Visit, MessageState, SelectionVisit};
-use super::visiting_states::ShownState;
+use super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit, Visit};
+use super::visit_log::ShownVisit;
 
 use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
 
@@ -54,17 +54,17 @@ impl View {
 
         // The line and its visit, matched together: a shown line's visit is the state of its
         // own kind, which the runner makes when it visits the line.
-        match (line_type, data.shown_state()) {
-            (LineType::Message(message), Some(ShownState::Message(state))) => {
+        match (line_type, data.shown_visit()) {
+            (LineType::Message(message), Some(ShownVisit::Message(state))) => {
                 View::Message(Self::message_view(engine, data, message, state))
             }
-            (LineType::Confirm(confirm), Some(ShownState::Confirm(state))) => {
+            (LineType::Confirm(confirm), Some(ShownVisit::Confirm(state))) => {
                 View::Confirm(Self::confirm_view(engine, data, confirm, state))
             }
-            (LineType::Choice(choice), Some(ShownState::Choice(state))) => {
+            (LineType::Choice(choice), Some(ShownVisit::Choice(state))) => {
                 View::Choice(Self::choice_view(engine, data, choice, state))
             }
-            (LineType::Selection(selection), Some(ShownState::Selection(state))) => {
+            (LineType::Selection(selection), Some(ShownVisit::Selection(state))) => {
                 View::Selection(Self::selection_view(engine, data, selection, state))
             }
             (line_type, state) => unreachable!(

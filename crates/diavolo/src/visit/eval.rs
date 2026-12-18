@@ -31,8 +31,8 @@ mod tests {
     use super::*;
     use crate::call_stack::FrameId;
     use crate::clock::Clock;
-    use crate::visit::{Visit, ReturnVisit};
-    use crate::visiting_states::{LineStates, VisitingCounting};
+    use crate::visit::{ReturnVisit, Visit};
+    use crate::visit_log::{LineVisits, VisitsOf};
     use std::time::Duration;
 
     fn timestamp_at(secs: u64) -> Timestamp {
@@ -51,32 +51,34 @@ mod tests {
 
     #[test]
     fn visits_mut_takes_only_the_eval_variant() {
-        let mut eval_states = LineStates::default();
-        eval_states.push(FrameId::MAX, EvalVisit::new(JsValue::from(1), timestamp_at(1)));
-        let mut vc = VisitingCounting::Eval(eval_states);
-        let states = EvalVisit::visits_mut(&mut vc).expect("Eval variant holds EvalVisits");
+        let mut eval_visits = VisitsOf::default();
+        eval_visits.push(FrameId::MAX, EvalVisit::new(JsValue::from(1), timestamp_at(1)));
+        let mut line_visits = LineVisits::Eval(eval_visits);
+        let states =
+            EvalVisit::visits_mut(&mut line_visits).expect("Eval variant holds EvalVisits");
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].value(), &JsValue::from(1));
 
-        let mut other = VisitingCounting::Return(LineStates::<ReturnVisit>::default());
+        let mut other = LineVisits::Return(VisitsOf::<ReturnVisit>::default());
         assert!(EvalVisit::visits_mut(&mut other).is_none());
     }
 
     #[test]
     fn visits_mut_records_visits_in_order() {
-        let mut vc = VisitingCounting::Eval(LineStates::default());
-        let states = EvalVisit::visits_mut(&mut vc).expect("Eval variant holds EvalVisits");
+        let mut line_visits = LineVisits::Eval(VisitsOf::default());
+        let states =
+            EvalVisit::visits_mut(&mut line_visits).expect("Eval variant holds EvalVisits");
         states.push(FrameId::MAX, EvalVisit::new(JsValue::from(1), timestamp_at(1)));
         states.push(FrameId::MAX, EvalVisit::new(JsValue::from(2), timestamp_at(2)));
 
-        assert_eq!(vc.visited_count(), 2);
-        let last = EvalVisit::visits_mut(&mut vc)
+        assert_eq!(line_visits.visited_count(), 2);
+        let last = EvalVisit::visits_mut(&mut line_visits)
             .and_then(|s| s.last())
             .unwrap();
         assert_eq!(last.value(), &JsValue::from(2));
         assert_eq!(last.visited_at(), timestamp_at(2));
 
-        let mut exit = VisitingCounting::Exit;
+        let mut exit = LineVisits::Exit;
         assert!(EvalVisit::visits_mut(&mut exit).is_none());
     }
 }

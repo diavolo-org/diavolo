@@ -18,18 +18,18 @@ pub(crate) use r#return::ReturnVisit;
 pub(crate) use selection::SelectionVisit;
 pub use selection::TotalRange;
 
-use crate::visiting_states::{LineStates, VisitingCounting};
+use crate::visit_log::{LineVisits, VisitsOf};
 
-/// One visit to a line: what happened on it, kept in the `VisitingCounting` variant for its
+/// One visit to a line: what happened on it, kept in the `LineVisits` variant for its
 /// line type.
 pub(crate) trait Visit: Sized {
-    /// This type's visits, if `vc` is the variant that holds them.
-    fn visits_mut(vc: &mut VisitingCounting) -> Option<&mut LineStates<Self>>;
+    /// This type's visits, if `line_visits` is the variant that holds them.
+    fn visits_mut(line_visits: &mut LineVisits) -> Option<&mut VisitsOf<Self>>;
     /// When the line was visited. Read it through this method, not a field.
     fn visited_at(&self) -> crate::clock::Timestamp;
 }
 
-/// Implements `Visit` for a type kept in the given `VisitingCounting` variant.
+/// Implements `Visit` for a type kept in the given `LineVisits` variant.
 /// Invoke it in the type's own module, so `visited_at` may stay a private field.
 /// `visited_at = |s| expr` reads the visit time from elsewhere than a `visited_at` field.
 macro_rules! impl_visit {
@@ -39,10 +39,10 @@ macro_rules! impl_visit {
     ($ty:ty, $variant:ident, visited_at = |$s:ident| $visited_at:expr) => {
         impl $crate::visit::Visit for $ty {
             fn visits_mut(
-                vc: &mut $crate::visiting_states::VisitingCounting,
-            ) -> Option<&mut $crate::visiting_states::LineStates<Self>> {
-                match vc {
-                    $crate::visiting_states::VisitingCounting::$variant(s) => Some(s),
+                line_visits: &mut $crate::visit_log::LineVisits,
+            ) -> Option<&mut $crate::visit_log::VisitsOf<Self>> {
+                match line_visits {
+                    $crate::visit_log::LineVisits::$variant(s) => Some(s),
                     _ => None,
                 }
             }

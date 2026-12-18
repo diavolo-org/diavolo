@@ -1,7 +1,7 @@
 use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use crate::engine::config::TypingConfig;
-use crate::visit::{Visit, MessageState};
+use crate::visit::{MessageState, Visit};
 use dialogue::{MessageKind, TypingSpeedFactor};
 use language_tags::LanguageTag;
 

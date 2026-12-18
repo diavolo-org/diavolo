@@ -333,14 +333,14 @@ impl BoaCtx {
                       -> JsResult<JsValue> {
                     tracing::debug!("Accessing 'lines' property from BoaCtx");
                     let data = data.borrow();
-                    let line_visits = data.line_visits_or_panic();
+                    let node_visits = data.node_visits_or_panic();
                     // Visits by nested calls of this node (when it calls itself) are left out:
                     // each line shows what this call, or an earlier one, did there.
                     let frame = data.call_stack.current_frame_id();
                     let current_index = data.call_stack.current_line_position().index();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
 
-                    for (index, (line_id, visiting_counting)) in line_visits.iter().enumerate() {
+                    for (index, (line_id, line_visits)) in node_visits.iter().enumerate() {
                         let line_obj = JsObject::with_object_proto(context.intrinsics());
 
                         let key = js_string!("id");
@@ -351,15 +351,15 @@ impl BoaCtx {
                         line_obj.set(key, value, true, context)?;
 
                         let key = js_string!("visited");
-                        let value = visiting_counting.is_visited();
+                        let value = line_visits.is_visited();
                         line_obj.set(key, value, true, context)?;
 
                         let key = js_string!("visited_count");
-                        let value = visiting_counting.visited_count();
+                        let value = line_visits.visited_count();
                         line_obj.set(key, value, true, context)?;
 
                         // The same, counting only this call's own visits.
-                        let visited_count_in_call = visiting_counting.visited_count_in(frame);
+                        let visited_count_in_call = line_visits.visited_count_in(frame);
 
                         let key = js_string!("visited_in_call");
                         line_obj.set(key, visited_count_in_call > 0, true, context)?;
@@ -369,7 +369,7 @@ impl BoaCtx {
 
                         if with_entered_count && current_index == Some(index) {
                             let entered_counts = [
-                                ("entered_count", visiting_counting.visited_count()),
+                                ("entered_count", line_visits.visited_count()),
                                 ("entered_count_in_call", visited_count_in_call),
                             ];
                             for (name, visited_count) in entered_counts {
@@ -399,11 +399,11 @@ impl BoaCtx {
                             }
                         }
 
-                        use super::visiting_states::VisitingCounting;
+                        use super::visit_log::LineVisits;
 
-                        match visiting_counting {
-                            VisitingCounting::Message(_state) => {}
-                            VisitingCounting::Confirm(state) => {
+                        match line_visits {
+                            LineVisits::Message(_state) => {}
+                            LineVisits::Confirm(state) => {
                                 if let Some(approved) = state.confirmed(frame) {
                                     let key = js_string!("approved");
                                     line_obj.set(key, approved, true, context)?;
@@ -411,7 +411,7 @@ impl BoaCtx {
                                     line_obj.set(key, !approved, true, context)?;
                                 }
                             }
-                            VisitingCounting::Choice(state) => {
+                            LineVisits::Choice(state) => {
                                 if let Some(selected) = state.selected(frame) {
                                     let key = js_string!("selected");
                                     let value = js_string!(selected.choice_key.as_str());
@@ -428,7 +428,7 @@ impl BoaCtx {
                             }
                             // Only once committed: the keys selected while waiting are not the
                             // line's answer yet.
-                            VisitingCounting::Selection(state) => {
+                            LineVisits::Selection(state) => {
                                 if let Some(committed) = state.committed(frame) {
                                     let keys = committed
                                         .keys()
@@ -460,13 +460,13 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
-                            VisitingCounting::Eval(state) => {
+                            LineVisits::Eval(state) => {
                                 if let Some(value) = state.value(frame) {
                                     let key = js_string!("value");
                                     line_obj.set(key, value.clone(), true, context)?;
                                 }
                             }
-                            VisitingCounting::Goto(state) => {
+                            LineVisits::Goto(state) => {
                                 // As written in a dialogue file: a number for an index, a
                                 // string for an id, so `lines[target]` is the line jumped to.
                                 if let Some(target) = state.target(frame) {
@@ -480,7 +480,7 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
-                            VisitingCounting::Call(state) => {
+                            LineVisits::Call(state) => {
                                 if let Some(target) = state.target(frame) {
                                     let key = js_string!("target");
                                     let value = js_string!(target.to_string());
@@ -506,8 +506,8 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
-                            VisitingCounting::Return(_state) => {}
-                            VisitingCounting::Exit => {}
+                            LineVisits::Return(_state) => {}
+                            LineVisits::Exit => {}
                         }
 
                         line_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;

@@ -518,21 +518,21 @@ impl Runner {
 
         match current_line_type {
             LineType::Message(_) => data
-                .visiting_state_mut::<MessageState>()
+                .latest_visit_mut::<MessageState>()
                 .map(|message_state| message_state.commit_fast_forward(elapsed))
-                .ok_or("No message visiting state found"),
+                .ok_or("No message visit found"),
             LineType::Confirm(_) => data
-                .visiting_state_mut::<ConfirmVisit>()
+                .latest_visit_mut::<ConfirmVisit>()
                 .map(|cs| cs.message_state.commit_fast_forward(elapsed))
-                .ok_or("No confirm visiting state found"),
+                .ok_or("No confirm visit found"),
             LineType::Choice(_) => data
-                .visiting_state_mut::<ChoiceVisit>()
+                .latest_visit_mut::<ChoiceVisit>()
                 .map(|cs| cs.message_mut().commit_fast_forward(elapsed))
-                .ok_or("No choice visiting state found"),
+                .ok_or("No choice visit found"),
             LineType::Selection(_) => data
-                .visiting_state_mut::<SelectionVisit>()
+                .latest_visit_mut::<SelectionVisit>()
                 .map(|ss| ss.message_mut().commit_fast_forward(elapsed))
-                .ok_or("No selection visiting state found"),
+                .ok_or("No selection visit found"),
             _ => Err("Cannot commit fast forward on non-message line".into()),
         }?;
 
@@ -587,7 +587,7 @@ pub enum Action {
 mod tests {
     use super::*;
     use crate::visit::TotalRange;
-    use crate::visiting_states::VisitingCounting;
+    use crate::visit_log::LineVisits;
     use crate::{ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
     use dialogue::MessageKind;
@@ -2253,8 +2253,8 @@ nodes:
 
         let data = runner.store.data.borrow();
         let returned = |node_key: &NodeKey, line: usize| -> Vec<Option<JsValue>> {
-            let visits = data.visiting_states.line_visits(node_key).unwrap();
-            let VisitingCounting::Call(states) = &visits[line].1 else {
+            let visits = data.visit_log.node_visits(node_key).unwrap();
+            let LineVisits::Call(states) = &visits[line].1 else {
                 panic!("line {line} of {node_key} should be a call");
             };
             states
