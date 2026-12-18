@@ -1,6 +1,7 @@
 //! Evaluating a selection line when it is reached: its items, the range of each, what each
 //! starts with, and the range of the total.
 
+use super::RunError;
 use super::eval_items;
 use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
 use crate::visit::TotalRange;
@@ -10,9 +11,15 @@ use dialogue::{
     ChoiceTexts, ItemKey, Items, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,
     Selection,
 };
-use std::error::Error;
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+type Result<T> = std::result::Result<T, RunError>;
+
+/// A selection's items, the range of each, and the quantities they start with.
+type EvaluatedItems = (
+    EvaluatedChoiceTexts,
+    Vec<QuantityRange>,
+    Vec<(ItemKey, i64)>,
+);
 
 /// The items of `selection` and what its visit starts with, every expression evaluated now: the
 /// items' if they come from one, then the line's `quantity.min` and `max`, each item's own
@@ -101,32 +108,27 @@ fn eval_items(
     ctx: &mut BoaCtx,
     selection: &Selection,
     source: &JsExpression,
-) -> Result<(
-    EvaluatedChoiceTexts,
-    Vec<QuantityRange>,
-    Vec<(ItemKey, i64)>,
-)> {
+) -> Result<EvaluatedItems> {
     let value = ctx.eval_expression(source)?;
     let line = eval_line_range(ctx, selection)?;
-    let items = read_items(ctx, &value, selection.has_quantity(), line)
-        .map_err(|error| format!("selection items from '{source}': {error}"))?;
+    let items = read_items(ctx, &value, selection.has_quantity(), line).map_err(|error| {
+        RunError::InvalidValue(format!("selection items from '{source}': {error}"))
+    })?;
 
     let count = items.len();
     if selection.min() > count {
-        return Err(format!(
+        return Err(RunError::InvalidValue(format!(
             "selection min {} is above the {count} items '{source}' gave, so it could never be committed",
             selection.min()
-        )
-        .into());
+        )));
     }
     let selected = items.iter().filter(|item| item.initial != 0).count();
     if let Some(max) = selection.max()
         && selected > max
     {
-        return Err(format!(
+        return Err(RunError::InvalidValue(format!(
             "selection items from '{source}' start with {selected} selected, but max is {max}"
-        )
-        .into());
+        )));
     }
 
     let mut texts = Vec::with_capacity(count);
@@ -213,10 +215,9 @@ fn eval_total_range(ctx: &mut BoaCtx, selection: &Selection) -> Result<TotalRang
     if let (Some(min), Some(max)) = (min, max)
         && min > max
     {
-        return Err(format!(
+        return Err(RunError::InvalidValue(format!(
             "selection quantity.total.min ({min}) must not be above quantity.total.max ({max})"
-        )
-        .into());
+        )));
     }
     Ok(TotalRange { min, max })
 }
@@ -276,10 +277,9 @@ fn eval_quantity_bound(
     };
     let value = ctx.eval_expression(source)?;
     quantity_on(&value, side).map_err(|rule| {
-        format!(
+        RunError::InvalidValue(format!(
             "selection {place} must be an integer {rule}, but '{source}' evaluated to {}",
             value.display()
-        )
-        .into()
+        ))
     })
 }

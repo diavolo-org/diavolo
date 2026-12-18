@@ -2,9 +2,9 @@ use super::args_state::ArgsState;
 use super::call_stack::{CallParams, CallSite, CallStack};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
-use super::visit::*;
 use super::playback::Playback;
-use super::runner::EvaluatedLine;
+use super::runner::{EvaluatedLine, RunError, StartError};
+use super::visit::*;
 use super::visit_log::{NodeVisits, ShownVisit, VisitLog};
 
 use boa_engine::JsValue;
@@ -38,13 +38,13 @@ impl Data {
     }
 
     /// Starts `main`, before any node is running.
-    pub(crate) fn start_main(&mut self, nodes: &Nodes) -> Result<(), Box<dyn std::error::Error>> {
+    pub(crate) fn start_main(&mut self, nodes: &Nodes) -> Result<(), StartError> {
         debug_assert!(self.call_stack.is_empty(), "main is already running");
         // Parsing refuses it, but nodes changed by hand may not have been checked again.
         if !nodes.main().params().is_empty() {
             return Err(dialogue::NodesError::MainHasParams.into());
         }
-        self.enter(NodeKey::main(), None, CallParams::new(), nodes)
+        Ok(self.enter(NodeKey::main(), None, CallParams::new(), nodes)?)
     }
 
     /// Calls `target` with `params` from the current `call` line, whose visit has index
@@ -55,7 +55,7 @@ impl Data {
         params: CallParams,
         visit_index: usize,
         nodes: &Nodes,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<(), RunError> {
         let call_site = CallSite {
             cursor: self.call_stack.cursor().clone(),
             visit_index,
@@ -69,10 +69,10 @@ impl Data {
         call_site: Option<CallSite>,
         params: CallParams,
         nodes: &Nodes,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let node = nodes
-            .get(&node_key)
-            .ok_or_else(|| format!("node '{node_key}' does not exist"))?;
+    ) -> Result<(), RunError> {
+        let Some(node) = nodes.get(&node_key) else {
+            return Err(RunError::CallTarget(node_key));
+        };
         self.call_stack.call(node_key.clone(), call_site, params)?;
         self.visit_log.ensure_node(node_key, node);
         Ok(())

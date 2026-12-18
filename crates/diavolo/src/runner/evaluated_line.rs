@@ -22,7 +22,35 @@ pub(crate) enum EvaluatedLine {
     Return(JsValue),
 }
 
+/// What the runner does after visiting a line.
+pub(crate) enum Next {
+    /// Waits for the player: a message, confirm, choice or selection.
+    Wait,
+    /// Runs on to the next line: an eval.
+    RunOn,
+    /// Jumps to this line of the current node, and runs it.
+    Goto(usize),
+    /// Calls the node with the params.
+    Call(NodeKey, CallParams),
+    /// Ends the current call, returning the value.
+    Return(JsValue),
+}
+
 impl EvaluatedLine {
+    /// What the runner does after visiting this line.
+    pub(crate) fn next(&self) -> Next {
+        match self {
+            Self::Message(_) | Self::Choice(..) | Self::Selection(..) | Self::Confirm(..) => {
+                Next::Wait
+            }
+            Self::Eval(_) => Next::RunOn,
+            Self::Goto(_, line_index) => Next::Goto(*line_index),
+            // The visit keeps the params as `args`, so the call gets its own copy.
+            Self::Call(target, params) => Next::Call(target.clone(), params.clone()),
+            Self::Return(value) => Next::Return(value.clone()),
+        }
+    }
+
     pub(crate) fn into_message_or_panic(self) -> EvaluatedTexts {
         match self {
             EvaluatedLine::Message(texts) => texts,

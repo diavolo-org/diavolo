@@ -12,8 +12,8 @@ pub use diavolo::dialogue::{
 /// The crate of [`Config::language`]'s type.
 pub use diavolo::language_tags;
 pub use diavolo::{
-    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, InvalidConfigValue,
-    SelectionView, TotalRange, TypingConfig, View,
+    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, InvalidConfigValue, RunError,
+    SelectionView, StartError, TotalRange, TypingConfig, View,
 };
 
 use diavolo::{DialogueCtx, Runner};
@@ -30,7 +30,7 @@ pub enum Error {
     #[error("failed to parse dialogue: {0}")]
     Parse(#[from] ParseDialogueError),
     #[error("failed to instantiate runner: {0}")]
-    Instantiate(String),
+    Instantiate(#[source] StartError),
     #[error("invalid args: {0}")]
     Args(String),
     #[error("no dialogue is playing")]
@@ -208,8 +208,7 @@ impl Player {
             .build();
 
         let dialogue = data.raw_dialogue.parse()?;
-        Runner::new(self.engine.clone(), dialogue, dialogue_ctx)
-            .map_err(|e| Error::Instantiate(e.to_string()))
+        Runner::new(self.engine.clone(), dialogue, dialogue_ctx).map_err(Error::Instantiate)
     }
 
     /// Makes `runner` the current dialogue under a new id, ending the previous one, if it
@@ -430,13 +429,20 @@ impl Player {
             .as_mut()
             .expect("runner must be present when dispatching action")
             .dispatch(ra);
+        let accepted = match dispatched {
+            Ok(dispatched) => dispatched.is_accepted(),
+            Err(error) => {
+                self.end_current(EndReason::Failed(error));
+                return None;
+            }
+        };
         // The next line may be another choice that has already expired (e.g. with a
         // zero timeout), which never shows a view that has not; report it again.
-        if dispatched && moves_on {
+        if accepted && moves_on {
             self.timeout_reported = false;
         }
         // Show the action's effect without letting time pass.
-        dispatched.then_some(Input::Tick(Duration::ZERO))
+        accepted.then_some(Input::Tick(Duration::ZERO))
     }
 }
 
@@ -1323,6 +1329,38 @@ nodes:
                 finished(second, 3),
             ]
         );
+    }
+
+    #[test]
+    fn a_dialogue_that_fails_on_an_input_ends_as_failed() {
+        let (mut player, session) = Player::new();
+        let data = RawDialogueData::new("nodes:\n  main:\n  - confirm: OK?\n  - eval: nowhere()\n");
+        let id = run(
+            &mut player,
+            data,
+            vec![Input::Tick(Duration::from_secs(10)), Input::Confirm],
+        );
+        let events = events_except_view(&session);
+        let [
+            first,
+            PlayerEvent::Ended {
+                id: ended,
+                reason: EndReason::Failed(error),
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!((first, *ended), (&started(id), id));
+        assert!(
+            matches!(error, RunError::Js(message) if message.contains("nowhere")),
+            "{error:?}"
+        );
+
+        // Nothing more happens to it.
+        player.dispatch(Input::Confirm);
+        player.dispatch(Input::Tick(FRAME));
+        assert!(events_except_view(&session).is_empty());
     }
 
     #[test]

@@ -38,9 +38,9 @@ pub(crate) struct Frame {
     pub params: CallParams,
 }
 
-/// Calls nested deeper than [`CallStack::MAX_DEPTH`], e.g. by a node calling itself endlessly.
+/// Calls nested deeper than the maximum depth (1024), e.g. by a node calling itself endlessly.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CallStackOverflow;
+pub struct CallStackOverflow;
 
 impl std::fmt::Display for CallStackOverflow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

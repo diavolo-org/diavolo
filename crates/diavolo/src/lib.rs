@@ -26,6 +26,7 @@ pub extern crate serde_json;
 
 pub use arg_value::{ArgValue, PathError, ValueError};
 pub use args_state::{ArgChange, ArgError, ArgsError};
+pub use call_stack::CallStackOverflow;
 pub use clock::Timestamp;
 pub use dialogue::Dialogue;
 pub use dialogue_ctx::{
@@ -33,9 +34,9 @@ pub use dialogue_ctx::{
 };
 pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
-pub use visit::TotalRange;
-pub use runner::{Action, Runner};
+pub use runner::{Action, Dispatched, Rejection, RunError, Runner, StartError};
 pub use view::{
     ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, Selectable, SelectionItem,
     SelectionView, View,
 };
+pub use visit::{SelectionError, TotalRange};

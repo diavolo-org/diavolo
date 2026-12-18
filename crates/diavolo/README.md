@@ -37,11 +37,12 @@ nodes:
             println!("{view:?}");
         }
         match runner.view() {
+            // A rejected action changes nothing; an error means the dialogue failed.
             View::Message(message) if message.is_completed() => {
-                runner.dispatch(Action::Advance);
+                runner.dispatch(Action::Advance)?;
             }
             View::Confirm(confirm) if confirm.can_answer() => {
-                runner.dispatch(Action::Confirm(true));
+                runner.dispatch(Action::Confirm(true))?;
             }
             _ => {}
         }
@@ -67,7 +68,7 @@ nodes:
 1. **Start.** `Runner::new` checks the context against the dialogue (actor count, args, and system messages if the context refuses them), then runs from the start of `main` until the first line that waits for the player.
 2. **Advance time.** The dialogue never reads the wall clock: typing, fast-forward and choice timeouts only progress by `Runner::advance_time`, e.g. by each frame's delta. Stop calling it to pause, and tests are deterministic.
 3. **Update the view.** `Runner::update_view` applies the elapsed time and returns the new `View` if it changed, or `None` if not. `Runner::view` returns the current one.
-4. **Dispatch actions.** `Runner::dispatch` returns `false` (and logs a warning) when the action does not fit the current view, e.g. `Select` on a message.
+4. **Dispatch actions.** `Runner::dispatch` returns `Ok(Dispatched::Accepted)` when it carries the action out, and `Ok(Dispatched::Rejected(rejection))` when the action does not apply now, e.g. `Select` on a message, or `Advance` while the message is typing: a `Rejection` says why, and changes nothing, so a host may ignore it. It returns `Err(RunError)` when the dialogue fails to run on from the action, e.g. its JavaScript throws or a `goto` names no line: the dialogue cannot go on, `Runner::failure` keeps the error, and every later action is rejected with `Rejection::Failed`. `Runner::new` fails with a `StartError`: the context does not fit the dialogue (`ActorCount`, `SystemMessagesRefused`, `Args`), or a `RunError` before the first line that waits.
 5. **Finish.** `Runner::exit_code` is `Some(code)` once the dialogue ends, by `exit:` or by reaching the end of `main` (`0`).
 
 ### Messages

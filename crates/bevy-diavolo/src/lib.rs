@@ -230,7 +230,7 @@ pub struct DialogueViewChanged {
 }
 
 /// 会話が終わった。各会話の最後のメッセージで、会話ごとにちょうど 1 回届く。
-#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct DialogueEnded {
     pub id: PlayId,
     pub reason: EndReason,
@@ -660,10 +660,10 @@ nodes:
         app.update();
 
         assert_eq!(*view(&app), DialogueView::default());
-        let [DialogueEnded { reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
+        let [DialogueEnded { ref reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
             panic!("the dialogue must end once");
         };
-        assert_eq!(reason, EndReason::Stopped);
+        assert_eq!(*reason, EndReason::Stopped);
     }
 
     #[test]
@@ -788,10 +788,10 @@ nodes:
             timed_out.extend(drain::<DialogueChoiceTimedOut>(&mut app));
             ended.extend(drain::<DialogueEnded>(&mut app));
         }
-        let [DialogueEnded { id, reason }] = ended[..] else {
+        let [DialogueEnded { id, ref reason }] = ended[..] else {
             panic!("the dialogue must end exactly once");
         };
-        assert_eq!(reason, EndReason::Finished { exit_code: 1 });
+        assert_eq!(*reason, EndReason::Finished { exit_code: 1 });
         assert_eq!(
             timed_out,
             [DialogueChoiceTimedOut {
@@ -891,7 +891,7 @@ nodes:
         };
         let texts: Vec<_> = timed_out.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(texts, ["First A", "Second D"]);
-        let reasons: Vec<_> = ended.iter().map(|e| e.reason).collect();
+        let reasons: Vec<_> = ended.iter().map(|e| e.reason.clone()).collect();
         assert_eq!(reasons, [EndReason::Finished { exit_code: 3 }]);
     }
 }

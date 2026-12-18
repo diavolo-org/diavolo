@@ -1,12 +1,12 @@
 //! Reading the items a JavaScript expression gives a choice or a selection, and a choice's.
 
+use super::RunError;
 use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{JsObject, JsString, JsValue};
 use dialogue::{Choice, ItemKey, JsExpression, LangMap};
 use language_tags::LanguageTag;
 use std::collections::HashMap;
-use std::error::Error;
 
 /// One item an expression gave: its key and text, and its object, for the other properties
 /// its line reads.
@@ -168,24 +168,23 @@ pub(super) fn eval_choice_items(
     ctx: &mut BoaCtx,
     choice: &Choice,
     source: &JsExpression,
-) -> Result<EvaluatedChoiceTexts, Box<dyn Error>> {
+) -> Result<EvaluatedChoiceTexts, RunError> {
     let value = ctx.eval_expression(source)?;
-    let items = read_items(ctx, &value, &[])
-        .map_err(|error| format!("choice items from '{source}': {error}"))?;
+    let items = read_items(ctx, &value, &[]).map_err(|error| {
+        RunError::InvalidValue(format!("choice items from '{source}': {error}"))
+    })?;
     if items.is_empty() {
-        return Err(format!(
+        return Err(RunError::InvalidValue(format!(
             "choice items from '{source}': it gave none, but a choice needs at least one"
-        )
-        .into());
+        )));
     }
     let default = choice.options.as_ref().and_then(|o| o.default.as_ref());
     if let Some(default) = default
         && !items.iter().any(|item| item.key == *default)
     {
-        return Err(format!(
+        return Err(RunError::InvalidValue(format!(
             "choice items from '{source}' have no '{default}', which options.default names"
-        )
-        .into());
+        )));
     }
     let texts = items
         .into_iter()

@@ -112,10 +112,10 @@ fn args_are_passed_with_the_asset() {
     send(&mut app, DialogueCommand::PlayAsset(data));
     app.update();
 
-    let [DialogueEnded { reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
+    let [DialogueEnded { ref reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
         panic!("the dialogue must finish");
     };
-    assert_eq!(reason, EndReason::Finished { exit_code: 1 });
+    assert_eq!(*reason, EndReason::Finished { exit_code: 1 });
 }
 
 #[test]
@@ -205,10 +205,10 @@ fn example_shop_dialogue_plays() {
             gold.extend(changed.changes.iter().map(|c| c.new.clone()));
         }
     }
-    let [DialogueEnded { reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
+    let [DialogueEnded { ref reason, .. }] = drain::<DialogueEnded>(&mut app)[..] else {
         panic!("the dialogue must finish");
     };
-    assert_eq!(reason, EndReason::Finished { exit_code: 0 });
+    assert_eq!(*reason, EndReason::Finished { exit_code: 0 });
     assert_eq!(gold, [ArgValue::Integer(70), ArgValue::Integer(20)]);
 }
 

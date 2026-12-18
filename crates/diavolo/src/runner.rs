@@ -1,4 +1,5 @@
 mod action_handler_impl;
+mod error;
 mod eval_items;
 mod eval_selection;
 mod evaluated_line;
@@ -11,13 +12,16 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
-use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
 use super::store::Store;
 use super::view::View;
+use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
 use dialogue::{
     CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey,
 };
+use error::ActionError;
+pub use error::{Dispatched, Rejection, RunError, StartError};
 pub(crate) use evaluated_line::EvaluatedLine;
+use evaluated_line::Next;
 
 use boa_engine::JsValue;
 
@@ -28,6 +32,8 @@ pub struct Runner {
     dialogue: Dialogue,
     boa_ctx: BoaCtx,
     view: View,
+    /// The error the dialogue failed with while handling an action, if it has.
+    failure: Option<RunError>,
 }
 
 impl Runner {
@@ -35,15 +41,11 @@ impl Runner {
     ///
     /// Checks `ctx` against the dialogue (actor count, args), then runs from the start of
     /// `main` until the first line that waits for the player.
-    pub fn new(
-        engine: Engine,
-        dialogue: Dialogue,
-        ctx: DialogueCtx,
-    ) -> Result<Runner, Box<dyn std::error::Error>> {
+    pub fn new(engine: Engine, dialogue: Dialogue, ctx: DialogueCtx) -> Result<Runner, StartError> {
         Self::instantiate(Store::new(engine, Data::with_ctx(ctx)), dialogue)
     }
 
-    fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, Box<dyn std::error::Error>> {
+    fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, StartError> {
         // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
         // checked for syntax errors too: a `JsExpression`, a `JsScript` and a `Text` are only
         // made from valid code.
@@ -52,23 +54,19 @@ impl Runner {
             dialogue,
             boa_ctx: BoaCtx::default(),
             view: View::default(),
+            failure: None,
         }
         .init()
     }
 
+    /// Whether the dialogue has finished, by `exit:` or by reaching the end: the same as
+    /// [`Runner::exit_code`] being `Some`.
     pub fn is_terminated(&self) -> bool {
-        matches!(
-            View::new(
-                &self.store.engine,
-                &mut self.store.data.borrow_mut(),
-                &self.dialogue.nodes(),
-            ),
-            View::Terminated(_)
-        )
+        self.exit_code().is_some()
     }
 
     /// The exit code if the dialogue has finished (by `exit:` or by reaching the end),
-    /// `None` while it is still running.
+    /// `None` while it is still running, or after it failed ([`Runner::failure`]).
     ///
     /// Unlike [`Runner::view`], this does not depend on [`Runner::update_view`] being called.
     pub fn exit_code(&self) -> Option<u8> {
@@ -131,21 +129,42 @@ impl Runner {
         self.store.data.borrow().clock.now()
     }
 
+    /// Updates the view to the current time, returning it if it changed.
+    ///
+    /// After the dialogue has failed ([`Runner::failure`]), the view stays as it was.
     pub fn update_view(&mut self) -> Option<&View> {
+        if self.failure.is_some() {
+            return None;
+        }
         let mut data = self.store.data.borrow_mut();
 
         let updated = self
             .view
-            .update(&self.store.engine, &mut data, &self.dialogue.nodes());
+            .update(&self.store.engine, &mut data, self.dialogue.nodes());
 
         updated.then_some(&self.view)
     }
 
-    pub fn dispatch(&mut self, action: Action) -> bool {
+    /// The error the dialogue failed with, if [`Runner::dispatch`] returned one. The dialogue
+    /// cannot go on: every later action is rejected with [`Rejection::Failed`].
+    pub fn failure(&self) -> Option<&RunError> {
+        self.failure.as_ref()
+    }
+
+    /// Carries out `action` of the player.
+    ///
+    /// Returns whether it was carried out, or why it does not apply now: a rejection is part
+    /// of normal play, and changes nothing. Fails if the dialogue failed to run on from it
+    /// (e.g. a JavaScript exception in a line it moved on to); the error is kept as
+    /// [`Runner::failure`], and the dialogue goes no further.
+    pub fn dispatch(&mut self, action: Action) -> Result<Dispatched, RunError> {
+        if self.failure.is_some() {
+            return Ok(Dispatched::Rejected(Rejection::Failed));
+        }
         Self::settle_message(
             &self.store.engine,
             &mut self.store.data.borrow_mut(),
-            &self.dialogue.nodes(),
+            self.dialogue.nodes(),
         );
         let result = match action {
             Action::Advance => self.handle_advance(),
@@ -159,43 +178,48 @@ impl Runner {
         };
 
         match result {
-            Ok(_) => true,
-            Err(e) => {
-                tracing::warn!("Error handling action {:?}: {}", action, e);
-                false
+            Ok(()) => Ok(Dispatched::Accepted),
+            Err(ActionError::Rejected(rejection)) => {
+                tracing::debug!("Action {action:?} rejected: {rejection}");
+                Ok(Dispatched::Rejected(rejection))
+            }
+            Err(ActionError::Failed(error)) => {
+                tracing::warn!("The dialogue failed on action {action:?}: {error}");
+                self.failure = Some(error.clone());
+                Err(error)
             }
         }
     }
 }
 
 impl Runner {
-    fn init(mut self) -> Result<Self, Box<dyn std::error::Error>> {
+    fn init(mut self) -> Result<Self, StartError> {
         let mut data = self.store.data.borrow_mut();
 
         let actor_count = data.dialogue_ctx.actors().count();
         if self.dialogue.actor_count() != actor_count {
-            return Err(format!(
-                "Dialogue expects {} actors, but DialogueCtx has {} actors",
-                self.dialogue.actor_count(),
-                actor_count
-            )
-            .into());
+            return Err(StartError::ActorCount {
+                expected: self.dialogue.actor_count(),
+                given: actor_count,
+            });
         }
 
         if !data.dialogue_ctx.allows_system_messages() && self.dialogue.has_system_messages() {
-            return Err("Dialogue has system messages, but DialogueCtx does not allow them".into());
+            return Err(StartError::SystemMessagesRefused);
         }
 
         let language = self.store.engine.config().language().clone();
         self.boa_ctx
-            .define_properties(self.store.data.clone(), language)?;
+            .define_properties(self.store.data.clone(), language)
+            .map_err(RunError::from)?;
 
         let types = std::rc::Rc::new(self.dialogue.types().clone());
         let args = data
             .dialogue_ctx
             .args_state(self.dialogue.params(), types)?;
         // Only defines properties; no JS is evaluated while `data` is locked here.
-        args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)?;
+        args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)
+            .map_err(RunError::from)?;
         data.args = args;
 
         data.start_main(self.dialogue.nodes())?;
@@ -209,8 +233,8 @@ impl Runner {
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
-    fn advance(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut skipped: Option<()> = None;
+    fn advance(&mut self) -> Result<(), RunError> {
+        let mut skipped = false;
         let mut lines_run = 0;
 
         loop {
@@ -220,18 +244,16 @@ impl Runner {
                 break Ok(());
             }
 
-            if let None = skipped.take() {
-                if let Err(e) = Self::try_commit_fast_forward(
+            if !std::mem::take(&mut skipped) {
+                Self::commit_fast_forward(
                     &self.store.engine,
                     &mut data,
-                    &self.dialogue.nodes(),
+                    self.dialogue.nodes(),
                     true,
-                ) {
-                    tracing::debug!("Failed to commit fast forward: {}", e);
-                };
+                );
             }
 
-            if data.has_no_next_line(&self.dialogue.nodes()) {
+            if data.has_no_next_line(self.dialogue.nodes()) {
                 tracing::debug!("Cannot advance further, returning to caller");
                 // Ending without a `return` line run in this call returns `undefined`.
                 data.ret(JsValue::undefined());
@@ -241,7 +263,7 @@ impl Runner {
             drop(data);
 
             match self.evaluate(&mut lines_run)? {
-                ControlFlow::Continue(ContinueReason::Skip) => skipped = Some(()),
+                ControlFlow::Continue(ContinueReason::Skip) => skipped = true,
                 ControlFlow::Continue(ContinueReason::ControlLine) => (),
                 ControlFlow::Break(_) => break Ok(()),
             }
@@ -252,182 +274,178 @@ impl Runner {
     fn evaluate(
         &mut self,
         lines_run: &mut usize,
-    ) -> Result<ControlFlow<(), ContinueReason>, Box<dyn std::error::Error>> {
+    ) -> Result<ControlFlow<(), ContinueReason>, RunError> {
         loop {
             *lines_run += 1;
             if *lines_run > MAX_LINES_WITHOUT_WAITING {
                 let data = self.store.data.borrow();
                 let cursor = data.call_stack.cursor();
-                let index = cursor.line_position.index().unwrap_or_default();
-                return Err(format!(
-                    "{MAX_LINES_WITHOUT_WAITING} lines ran without waiting for the player \
-                     (the last at {}[{index}]): the dialogue may loop forever",
-                    cursor.node_key
-                )
-                .into());
+                return Err(RunError::NeverWaits {
+                    node: cursor.node_key.clone(),
+                    index: cursor.line_position.index().unwrap_or_default(),
+                });
             }
 
-            let line_if = {
-                self.store
-                    .data
-                    .borrow()
-                    .current_line_if(&self.dialogue.nodes())
-            };
-            let line_if_result = match line_if {
-                Some(line_if) => {
-                    self.store.data.borrow_mut().evaluating_if = true;
-                    let result = self.boa_ctx.eval_if(line_if);
-                    self.store.data.borrow_mut().evaluating_if = false;
-                    result?
-                }
-                None => true,
-            };
-
-            if !line_if_result {
+            if !self.eval_current_if()? {
                 tracing::debug!("Line if condition evaluated to false, skipping line");
-                break Ok(ControlFlow::Continue(ContinueReason::Skip));
+                return Ok(ControlFlow::Continue(ContinueReason::Skip));
             }
 
-            let data = self.store.data.borrow();
-            let line_type = data
-                .current_line_type(&self.dialogue.nodes())
+            let line_type = self
+                .store
+                .data
+                .borrow()
+                .current_line_type(self.dialogue.nodes())
                 .expect("Current line type should exist");
-            drop(data);
-
-            let ctx = &mut self.boa_ctx;
-
-            let evaluated_line = {
-                match line_type {
-                    LineType::Message(message) => {
-                        EvaluatedLine::Message(ctx.eval_texts(&message.texts)?)
-                    }
-                    LineType::Confirm(confirm) => {
-                        let texts = ctx.eval_texts(&confirm.message.texts)?;
-                        let response_texts = confirm
-                            .response()
-                            .map(|response_texts| {
-                                Ok::<_, boa_engine::JsError>(EvaluatedResponse {
-                                    yes: ctx.eval_texts(&response_texts.yes)?,
-                                    no: ctx.eval_texts(&response_texts.no)?,
-                                })
-                            })
-                            .transpose()?;
-                        EvaluatedLine::Confirm(texts, response_texts)
-                    }
-                    LineType::Choice(choice) => {
-                        let choice_texts = match &choice.items {
-                            Items::Fixed(texts) => ctx.eval_choice_texts(texts)?,
-                            Items::Expression(source) => {
-                                eval_items::eval_choice_items(ctx, choice, source)?
-                            }
-                        };
-                        let texts = choice
-                            .message()
-                            .map(|message| ctx.eval_texts(&message.texts))
-                            .transpose()?;
-                        EvaluatedLine::Choice(choice_texts, texts)
-                    }
-                    LineType::Selection(selection) => {
-                        let texts = selection
-                            .message()
-                            .map(|message| ctx.eval_texts(&message.texts))
-                            .transpose()?;
-                        let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
-                        EvaluatedLine::Selection(items, texts, bounds)
-                    }
-                    LineType::Eval(eval) => {
-                        tracing::debug!("Evaluating Eval line: {}", eval.script);
-                        EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
-                    }
-                    LineType::Goto(goto) => {
-                        let target = match &goto.value {
-                            GotoValue::Target(target) => target.clone(),
-                            GotoValue::Template(template) => {
-                                ctx.eval_template(template)?.parse()?
-                            }
-                        };
-                        let data = self.store.data.borrow();
-                        let node_key = data.call_stack.current_node_key();
-                        let node = self
-                            .dialogue
-                            .nodes()
-                            .get(node_key)
-                            .expect("Current node should exist");
-                        let line_index = target.resolve(node).ok_or_else(|| {
-                            format!("goto target '{target}' is not a line of node '{node_key}'")
-                        })?;
-                        EvaluatedLine::Goto(target, line_index)
-                    }
-                    LineType::Call(call) => {
-                        let node_key: NodeKey = match &call.target {
-                            CallTarget::Node(node_key) => node_key.clone(),
-                            CallTarget::Template(template) => {
-                                NodeKey::try_from(ctx.eval_template(template)?)
-                                    .map_err(|e| format!("call target '{template}': {e}"))?
-                            }
-                        };
-                        let Some(called) = self.dialogue.nodes().get(&node_key) else {
-                            return Err(format!("call target '{node_key}' is not a node").into());
-                        };
-                        let types = self.dialogue.types();
-                        let params =
-                            Self::eval_call_args(ctx, types, &node_key, called, &call.args)?;
-                        EvaluatedLine::Call(node_key, params)
-                    }
-                    LineType::Return(r#return) => {
-                        EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
-                    }
-                    LineType::Exit(exit) => {
-                        use dialogue::ExitValue;
-                        let code = match &exit.value {
-                            ExitValue::Expression(source) => {
-                                let value = ctx.eval_expression(source)?;
-                                exit_code_of(&value).ok_or_else(|| {
-                                    format!(
-                                        "an exit code must be an integer from 0 to 255, \
-                                         but '{source}' evaluated to {}",
-                                        value.display()
-                                    )
-                                })?
-                            }
-                            ExitValue::ExitCode(code) => *code,
-                        };
+            let evaluated_line =
+                match Self::eval_line(&mut self.boa_ctx, &self.store, &self.dialogue, line_type)? {
+                    LineOutcome::Visit(evaluated_line) => evaluated_line,
+                    LineOutcome::Exit(code) => {
                         self.store.data.borrow_mut().exit(code);
-                        break Ok(ControlFlow::Continue(ContinueReason::ControlLine));
+                        return Ok(ControlFlow::Continue(ContinueReason::ControlLine));
                     }
-                }
-            };
+                };
 
-            // What a control line does is taken from its evaluation here, not read back
-            // from the visit history.
-            let jump = match &evaluated_line {
-                EvaluatedLine::Goto(_, line_index) => Jump::Goto(*line_index),
-                EvaluatedLine::Call(target, params) => Jump::Call(target.clone(), params.clone()),
-                EvaluatedLine::Return(value) => Jump::Return(value.clone()),
-                _ => Jump::None,
-            };
-
+            // What the line does next is taken from its evaluation, not read back from the
+            // visit history.
+            let next = evaluated_line.next();
             let mut data = self.store.data.borrow_mut();
             let visit_index = data.visit_line(evaluated_line);
-
-            match jump {
-                Jump::Goto(line_index) => data.goto(line_index),
-                Jump::Call(target, params) => {
+            match next {
+                Next::Wait => return Ok(ControlFlow::Break(())),
+                Next::RunOn => {}
+                Next::Goto(line_index) => {
+                    data.goto(line_index);
+                    continue;
+                }
+                Next::Call(target, params) => {
                     let visit_index = visit_index.expect("A call line keeps its visits");
                     data.call(target, params, visit_index, self.dialogue.nodes())?;
                 }
-                Jump::Return(value) => data.ret(value),
-                Jump::None => (),
+                Next::Return(value) => data.ret(value),
             }
-
-            match line_type {
-                LineType::Goto(_) => continue,
-                LineType::Eval(_) | LineType::Call(_) | LineType::Return(_) => {
-                    break Ok(ControlFlow::Continue(ContinueReason::ControlLine));
-                }
-                _ => break Ok(ControlFlow::Break(())),
-            }
+            return Ok(ControlFlow::Continue(ContinueReason::ControlLine));
         }
+    }
+
+    /// Evaluates the current line's `if`: `true` if it has none.
+    fn eval_current_if(&mut self) -> Result<bool, RunError> {
+        let line_if = self
+            .store
+            .data
+            .borrow()
+            .current_line_if(self.dialogue.nodes());
+        let Some(line_if) = line_if else {
+            return Ok(true);
+        };
+        self.store.data.borrow_mut().evaluating_if = true;
+        let result = self.boa_ctx.eval_if(line_if);
+        self.store.data.borrow_mut().evaluating_if = false;
+        Ok(result?)
+    }
+
+    /// Evaluates every expression of `line_type`, the current line, for its visit.
+    fn eval_line(
+        ctx: &mut BoaCtx,
+        store: &Store,
+        dialogue: &Dialogue,
+        line_type: &LineType,
+    ) -> Result<LineOutcome, RunError> {
+        let evaluated_line = match line_type {
+            LineType::Message(message) => EvaluatedLine::Message(ctx.eval_texts(&message.texts)?),
+            LineType::Confirm(confirm) => {
+                let texts = ctx.eval_texts(&confirm.message.texts)?;
+                let response_texts = confirm
+                    .response()
+                    .map(|response_texts| {
+                        Ok::<_, boa_engine::JsError>(EvaluatedResponse {
+                            yes: ctx.eval_texts(&response_texts.yes)?,
+                            no: ctx.eval_texts(&response_texts.no)?,
+                        })
+                    })
+                    .transpose()?;
+                EvaluatedLine::Confirm(texts, response_texts)
+            }
+            LineType::Choice(choice) => {
+                let choice_texts = match &choice.items {
+                    Items::Fixed(texts) => ctx.eval_choice_texts(texts)?,
+                    Items::Expression(source) => {
+                        eval_items::eval_choice_items(ctx, choice, source)?
+                    }
+                };
+                let texts = choice
+                    .message()
+                    .map(|message| ctx.eval_texts(&message.texts))
+                    .transpose()?;
+                EvaluatedLine::Choice(choice_texts, texts)
+            }
+            LineType::Selection(selection) => {
+                let texts = selection
+                    .message()
+                    .map(|message| ctx.eval_texts(&message.texts))
+                    .transpose()?;
+                let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
+                EvaluatedLine::Selection(items, texts, bounds)
+            }
+            LineType::Eval(eval) => {
+                tracing::debug!("Evaluating Eval line: {}", eval.script);
+                EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
+            }
+            LineType::Goto(goto) => {
+                let target = match &goto.value {
+                    GotoValue::Target(target) => target.clone(),
+                    GotoValue::Template(template) => ctx
+                        .eval_template(template)?
+                        .parse()
+                        .map_err(|e| RunError::InvalidValue(format!("{e}")))?,
+                };
+                let data = store.data.borrow();
+                let node_key = data.call_stack.current_node_key();
+                let node = dialogue
+                    .nodes()
+                    .get(node_key)
+                    .expect("Current node should exist");
+                let line_index = target.resolve(node).ok_or_else(|| RunError::GotoTarget {
+                    target: target.clone(),
+                    node: node_key.clone(),
+                })?;
+                EvaluatedLine::Goto(target, line_index)
+            }
+            LineType::Call(call) => {
+                let node_key: NodeKey = match &call.target {
+                    CallTarget::Node(node_key) => node_key.clone(),
+                    CallTarget::Template(template) => {
+                        NodeKey::try_from(ctx.eval_template(template)?).map_err(|e| {
+                            RunError::InvalidValue(format!("call target '{template}': {e}"))
+                        })?
+                    }
+                };
+                let Some(called) = dialogue.nodes().get(&node_key) else {
+                    return Err(RunError::CallTarget(node_key));
+                };
+                let params =
+                    Self::eval_call_args(ctx, dialogue.types(), &node_key, called, &call.args)?;
+                EvaluatedLine::Call(node_key, params)
+            }
+            LineType::Return(r#return) => {
+                EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
+            }
+            LineType::Exit(exit) => {
+                use dialogue::ExitValue;
+                let code = match &exit.value {
+                    ExitValue::Expression(source) => {
+                        let value = ctx.eval_expression(source)?;
+                        exit_code_of(&value).ok_or_else(|| RunError::ExitCode {
+                            expression: source.to_string(),
+                            value: value.display().to_string(),
+                        })?
+                    }
+                    ExitValue::ExitCode(code) => *code,
+                };
+                return Ok(LineOutcome::Exit(code));
+            }
+        };
+        Ok(LineOutcome::Visit(evaluated_line))
     }
 
     /// Evaluates the `args` of a call of `called` (named `node_key`), in the order written, and
@@ -440,26 +458,32 @@ impl Runner {
         node_key: &NodeKey,
         called: &Node,
         args: &CallArgs,
-    ) -> Result<CallParams, Box<dyn std::error::Error>> {
+    ) -> Result<CallParams, RunError> {
         let params = called.params();
         if let Some(arg) = args.keys().find(|arg| !params.contains_key(arg)) {
-            return Err(format!(
-                "call of '{node_key}' gives arg '{arg}', which is not one of its params"
-            )
-            .into());
+            return Err(RunError::UnknownCallArg {
+                node: node_key.clone(),
+                arg: arg.to_string(),
+            });
         }
         if let Some(param) = params.keys().find(|param| args.get(param).is_none()) {
-            return Err(
-                format!("call of '{node_key}' gives no arg for its param '{param}'").into(),
-            );
+            return Err(RunError::MissingCallArg {
+                node: node_key.clone(),
+                param: param.to_string(),
+            });
         }
 
         let mut values = Vec::with_capacity(args.len());
         for (name, expression) in args {
             let value = ctx.eval_expression(expression)?;
             let param_type = params.get(name).expect("every arg is a param").param_type();
-            let value = ArgValue::from_js(&value, param_type, types, ctx)?
-                .map_err(|error| format!("arg '{name}' of the call of '{node_key}' {error}"))?;
+            let value = ArgValue::from_js(&value, param_type, types, ctx)?.map_err(|error| {
+                RunError::CallArgType {
+                    node: node_key.clone(),
+                    arg: name.to_string(),
+                    error: Box::new(error),
+                }
+            })?;
             values.push((name, value));
         }
         Ok(params
@@ -487,68 +511,66 @@ impl Runner {
         let completed_at = View::new(engine, data, nodes)
             .as_message()
             .and_then(|message| message.completed_at());
-        if let Some(completed_at) = completed_at {
-            if let Some(message) = data.current_message_mut(nodes) {
-                if !message.is_completed() {
-                    message.complete(completed_at);
-                }
-            }
+        if let Some(completed_at) = completed_at
+            && let Some(message) = data.current_message_mut(nodes)
+            && !message.is_completed()
+        {
+            message.complete(completed_at);
         }
     }
 
-    fn try_commit_fast_forward(
+    /// Ends the current stretch of fast forward, adding the time it ran to the current line's
+    /// message. Re-entering keeps fast forward on, counting again from now; otherwise it is
+    /// released. Does nothing outside fast forward.
+    fn commit_fast_forward(
         engine: &Engine,
         data: &mut super::data::Data,
         nodes: &dialogue::Nodes,
         re_enter: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) {
         Self::settle_message(engine, data, nodes);
         let now = data.clock.now();
-        // Re-entering keeps fast forward on, counting from `now`; otherwise it is released.
         let start = if re_enter {
             data.playback.restart_fast_forward(now)
         } else {
             data.playback.release_fast_forward()
-        }
-        .ok_or("Not in fast forward state")?;
+        };
+        let Some(start) = start else {
+            return;
+        };
         let elapsed = now.since(start);
 
-        let msg = "No current line to commit fast forward. Probably the first line has not been visited yet";
-        let current_line_type = data.current_line_type(nodes).ok_or(msg)?;
-
-        match current_line_type {
-            LineType::Message(_) => data
+        // A line without a message (or none yet, before the first line) has nothing to add
+        // the time to.
+        let committed = match data.current_line_type(nodes) {
+            Some(LineType::Message(_)) => data
                 .latest_visit_mut::<MessageVisit>()
-                .map(|visit| visit.message_mut().commit_fast_forward(elapsed))
-                .ok_or("No message visit found"),
-            LineType::Confirm(_) => data
+                .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
+            Some(LineType::Confirm(_)) => data
                 .latest_visit_mut::<ConfirmVisit>()
-                .map(|cs| cs.message.commit_fast_forward(elapsed))
-                .ok_or("No confirm visit found"),
-            LineType::Choice(_) => data
+                .map(|visit| visit.message.commit_fast_forward(elapsed)),
+            Some(LineType::Choice(_)) => data
                 .latest_visit_mut::<ChoiceVisit>()
-                .map(|cs| cs.message_mut().commit_fast_forward(elapsed))
-                .ok_or("No choice visit found"),
-            LineType::Selection(_) => data
+                .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
+            Some(LineType::Selection(_)) => data
                 .latest_visit_mut::<SelectionVisit>()
-                .map(|ss| ss.message_mut().commit_fast_forward(elapsed))
-                .ok_or("No selection visit found"),
-            _ => Err("Cannot commit fast forward on non-message line".into()),
-        }?;
-
-        Ok(())
+                .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
+            _ => return,
+        };
+        if committed.is_none() {
+            tracing::debug!("No visit of the current line to commit fast forward to");
+        }
     }
 }
 
 /// How many lines may run, each `goto` jump counted, before one waits for the player.
 const MAX_LINES_WITHOUT_WAITING: usize = 10_000;
 
-/// Where a visited line moves execution, besides on to the next line.
-enum Jump {
-    None,
-    Goto(usize),
-    Call(NodeKey, CallParams),
-    Return(JsValue),
+/// What evaluating a line gives: a visit to record, or the end of the dialogue.
+enum LineOutcome {
+    Visit(EvaluatedLine),
+    /// An `exit` line ends the dialogue with this code; it is not recorded as a visit.
+    Exit(u8),
 }
 
 #[derive(Debug)]
@@ -586,16 +608,13 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::visit::TotalRange;
+    use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
     use crate::{ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
     use dialogue::MessageKind;
 
-    fn runner_with_args(
-        raw_dialogue: &str,
-        args: &str,
-    ) -> Result<Runner, Box<dyn std::error::Error>> {
+    fn runner_with_args(raw_dialogue: &str, args: &str) -> Result<Runner, StartError> {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
         Runner::new(Engine::default(), dialogue, ctx)
@@ -633,8 +652,8 @@ nodes:
         );
         assert!(runner.take_arg_changes().is_empty());
 
-        runner.dispatch(Action::Skip);
-        runner.dispatch(Action::Confirm(true));
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Confirm(true)).unwrap();
         assert_eq!(
             runner.take_arg_changes(),
             vec![ArgChange {
@@ -822,11 +841,8 @@ nodes:
         let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .err()
             .expect("a declared arg must be given");
-        let error = error
-            .downcast::<ArgsError>()
-            .expect("an args error is an ArgsError");
         assert!(
-            matches!(*error, ArgsError::Invalid(ref errors) if errors == &[ArgError::Missing("hp".into())]),
+            matches!(error, StartError::Args(ArgsError::Invalid(ref errors)) if errors == &[ArgError::Missing("hp".into())]),
             "{error:?}"
         );
 
@@ -846,9 +862,14 @@ nodes:
             .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
 
-        assert!(runner.dispatch(Action::ToggleFastForward));
+        assert!(
+            runner
+                .dispatch(Action::ToggleFastForward)
+                .unwrap()
+                .is_accepted()
+        );
         runner.advance_time(std::time::Duration::from_secs(60));
-        assert!(runner.dispatch(Action::Advance));
+        assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
 
         let data = runner.store.data.borrow();
@@ -865,12 +886,18 @@ nodes:
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
 
         assert!(
-            runner.dispatch(Action::ToggleFastForward),
+            runner
+                .dispatch(Action::ToggleFastForward)
+                .unwrap()
+                .is_accepted(),
             "entering fast forward"
         );
         assert!(runner.store.data.borrow().playback.is_fast_forward());
         assert!(
-            runner.dispatch(Action::ToggleFastForward),
+            runner
+                .dispatch(Action::ToggleFastForward)
+                .unwrap()
+                .is_accepted(),
             "releasing fast forward"
         );
         assert!(!runner.store.data.borrow().playback.is_fast_forward());
@@ -905,22 +932,54 @@ nodes:
         };
 
         // The items wait for the message to be shown in full.
-        assert!(!runner.dispatch(Action::SetSelected(key("sword"), true)));
-        assert!(runner.dispatch(Action::Skip));
+        assert_eq!(
+            runner.dispatch(Action::SetSelected(key("sword"), true)),
+            Ok(Dispatched::Rejected(Rejection::Typing))
+        );
+        assert!(runner.dispatch(Action::Skip).unwrap().is_accepted());
         assert_eq!(selected(&mut runner), ["potion"]);
         runner
             .boa_ctx
             .eval_for_assert(r#"assert_eq(lines.pick.selected, undefined, "not committed yet");"#);
 
-        assert!(runner.dispatch(Action::SetSelected(key("sword"), true)));
-        // `max` is 2.
-        assert!(!runner.dispatch(Action::SetSelected(key("shield"), true)));
-        assert!(!runner.dispatch(Action::SetSelected(key("axe"), true)));
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("sword"), true))
+                .unwrap()
+                .is_accepted()
+        );
+        let rejected = |rejection| Ok(Dispatched::Rejected(rejection));
+        assert_eq!(
+            runner.dispatch(Action::SetSelected(key("shield"), true)),
+            rejected(Rejection::Selection(SelectionError::MaxReached { max: 2 }))
+        );
+        assert_eq!(
+            runner.dispatch(Action::SetSelected(key("axe"), true)),
+            rejected(Rejection::Selection(SelectionError::UnknownKey(key("axe"))))
+        );
         // Not committed, so the line waits.
-        assert!(!runner.dispatch(Action::Advance));
-        assert!(runner.dispatch(Action::SetSelected(key("potion"), false)));
-        assert!(runner.dispatch(Action::SetSelected(key("potion"), false)));
-        assert!(runner.dispatch(Action::SetSelected(key("shield"), true)));
+        assert_eq!(
+            runner.dispatch(Action::Advance),
+            rejected(Rejection::NotCommitted)
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("potion"), false))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("potion"), false))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("shield"), true))
+                .unwrap()
+                .is_accepted()
+        );
         assert_eq!(selected(&mut runner), ["sword", "shield"]);
         {
             let view = runner.view.as_selection().unwrap();
@@ -928,9 +987,13 @@ nodes:
             assert!(!view.can_select_more());
         }
 
-        assert!(runner.dispatch(Action::Commit));
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
+        assert_eq!(
+            runner.dispatch(Action::Commit),
+            rejected(Rejection::NoSelection)
+        );
         runner.boa_ctx.eval_for_assert(
             r#"
             assert_eq(JSON.stringify(prev.selected), '["sword","shield"]', "committed keys");
@@ -938,7 +1001,6 @@ nodes:
             assert_eq(JSON.stringify(prev.quantities), '{"sword":1,"shield":1}', "each is 1");
         "#,
         );
-        assert!(!runner.dispatch(Action::Commit));
     }
 
     #[test]
@@ -977,15 +1039,55 @@ nodes:
             assert!(view.can_increase(&key("ether")));
         }
 
-        assert!(runner.dispatch(Action::SetQuantity(key("potion"), -20)));
-        assert!(!runner.dispatch(Action::SetQuantity(key("potion"), -21)));
-        assert!(!runner.dispatch(Action::SetQuantity(key("ether"), -1)));
-        assert!(runner.dispatch(Action::SetQuantity(key("ether"), 5)));
-        assert!(runner.dispatch(Action::SetQuantity(key("ether"), 5)));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("potion"), -20))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            !runner
+                .dispatch(Action::SetQuantity(key("potion"), -21))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            !runner
+                .dispatch(Action::SetQuantity(key("ether"), -1))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("ether"), 5))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("ether"), 5))
+                .unwrap()
+                .is_accepted()
+        );
         // Selecting an item that has a quantity keeps it.
-        assert!(runner.dispatch(Action::SetSelected(key("ether"), true)));
-        assert!(runner.dispatch(Action::SetSelected(key("elixir"), true)));
-        assert!(runner.dispatch(Action::SetQuantity(key("elixir"), 0)));
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("ether"), true))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetSelected(key("elixir"), true))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("elixir"), 0))
+                .unwrap()
+                .is_accepted()
+        );
 
         runner.update_view();
         {
@@ -993,7 +1095,7 @@ nodes:
             assert!(!view.can_increase(&key("ether")));
             assert!(!view.can_decrease(&key("potion")));
         }
-        assert!(runner.dispatch(Action::Commit));
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
         runner.boa_ctx.eval_for_assert(
@@ -1013,9 +1115,14 @@ nodes:
 
         runner.update_view();
         assert!(!runner.view.as_selection().unwrap().can_commit());
-        assert!(!runner.dispatch(Action::Commit));
-        assert!(runner.dispatch(Action::SetSelected("1".parse().unwrap(), true)));
-        assert!(runner.dispatch(Action::Commit));
+        assert!(!runner.dispatch(Action::Commit).unwrap().is_accepted());
+        assert!(
+            runner
+                .dispatch(Action::SetSelected("1".parse().unwrap(), true))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         let message = runner.view.as_message().expect("a message is shown");
         assert_eq!(message.text(), "b", "prev.selected has \"1\"");
@@ -1059,15 +1166,25 @@ nodes:
             assert!(view.can_increase(&key("potion")));
             assert!(!view.can_decrease(&key("potion")));
         }
-        assert!(!runner.dispatch(Action::Commit));
+        assert!(!runner.dispatch(Action::Commit).unwrap().is_accepted());
         // Over the total's max.
-        assert!(!runner.dispatch(Action::SetQuantity(key("potion"), 5)));
-        assert!(runner.dispatch(Action::SetQuantity(key("potion"), 4)));
+        assert!(
+            !runner
+                .dispatch(Action::SetQuantity(key("potion"), 5))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("potion"), 4))
+                .unwrap()
+                .is_accepted()
+        );
 
         // 4 potions cost 200: refused, and the selection stays open.
         runner.update_view();
         assert!(runner.view.as_selection().unwrap().can_commit());
-        assert!(runner.dispatch(Action::Commit));
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         {
             let view = runner.view.as_selection().expect("still the selection");
@@ -1079,11 +1196,21 @@ nodes:
             .eval_for_assert("assert_eq(self.selected, undefined, 'not committed');");
 
         // Selling an ether makes room for one more potion, and pays for them.
-        assert!(runner.dispatch(Action::SetQuantity(key("ether"), -1)));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("ether"), -1))
+                .unwrap()
+                .is_accepted()
+        );
         runner.update_view();
         assert!(!runner.view.as_selection().unwrap().is_rejected());
-        assert!(runner.dispatch(Action::SetQuantity(key("potion"), 5)));
-        assert!(runner.dispatch(Action::Commit));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("potion"), 5))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         assert!(matches!(runner.view, View::Message(_)), "{:?}", runner.view);
         runner.boa_ctx.eval_for_assert(
@@ -1102,11 +1229,16 @@ nodes:
             Runner::new(Engine::default(), dialogue, DialogueCtx::default())
         };
 
+        // Not a refusal: the dialogue fails, with the commit undone.
         let mut runner = run("      valid: '1'").unwrap();
-        assert!(!runner.dispatch(Action::Commit));
-        runner.update_view();
-        let view = runner.view.as_selection().expect("still the selection");
-        assert!(!view.is_committed() && !view.is_rejected());
+        let error = runner.dispatch(Action::Commit).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "selection valid must evaluate to a boolean, but '1' evaluated to 1 (number)"
+        );
+        runner
+            .boa_ctx
+            .eval_for_assert("assert_eq(self.selected, undefined, 'the commit is undone');");
 
         for (options, expected) in [
             (
@@ -1159,7 +1291,12 @@ nodes:
             choices(&mut runner),
             [pair("wolves", "Wolves"), pair("later", "Later")]
         );
-        assert!(runner.dispatch(Action::Select("wolves".parse().unwrap())));
+        assert!(
+            runner
+                .dispatch(Action::Select("wolves".parse().unwrap()))
+                .unwrap()
+                .is_accepted()
+        );
         assert_eq!(
             choices(&mut runner),
             [
@@ -1171,7 +1308,7 @@ nodes:
         // The default is picked when the time is up.
         runner.advance_time(std::time::Duration::from_secs(3));
         runner.update_view();
-        assert!(runner.dispatch(Action::Advance));
+        assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
         assert_eq!(runner.view, View::Terminated(1));
     }
@@ -1262,9 +1399,19 @@ nodes:
                 ("ether".to_owned(), "Ether".to_owned(), (-1, 0), -1),
             ]
         );
-        assert!(runner.dispatch(Action::SetQuantity(key("potion"), -3)));
-        assert!(!runner.dispatch(Action::SetQuantity(key("elixir"), -1)));
-        assert!(runner.dispatch(Action::Commit));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("potion"), -3))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(
+            !runner
+                .dispatch(Action::SetQuantity(key("elixir"), -1))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner
             .boa_ctx
             .eval_for_assert(r#"assert_eq(sold, '{"potion":-3,"ether":-1}', "quantities");"#);
@@ -1272,7 +1419,12 @@ nodes:
         // Reached again, with what the bag holds then.
         let keys: Vec<String> = items(&mut runner).into_iter().map(|item| item.0).collect();
         assert_eq!(keys, ["potion", "ether", "elixir"]);
-        assert!(runner.dispatch(Action::SetQuantity(key("elixir"), -2)));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("elixir"), -2))
+                .unwrap()
+                .is_accepted()
+        );
     }
 
     #[test]
@@ -1367,7 +1519,7 @@ nodes:
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         runner.update_view();
         assert!(runner.view.as_selection().unwrap().items().is_empty());
-        assert!(runner.dispatch(Action::Commit));
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
         runner.update_view();
         assert_eq!(runner.view, View::Terminated(3));
     }
@@ -1406,12 +1558,22 @@ nodes:
         // -3 is brought within -stock.
         assert_eq!(range(&mut runner, "potion"), (-2, 20, -2));
         assert_eq!(range(&mut runner, "ether"), (0, 2, 0));
-        assert!(!runner.dispatch(Action::SetQuantity(key("ether"), 3)));
-        assert!(runner.dispatch(Action::Commit));
+        assert!(
+            !runner
+                .dispatch(Action::SetQuantity(key("ether"), 3))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
 
         // Reached again, with more in stock.
         assert_eq!(range(&mut runner, "potion"), (-5, 20, -3));
-        assert!(runner.dispatch(Action::SetQuantity(key("potion"), -5)));
+        assert!(
+            runner
+                .dispatch(Action::SetQuantity(key("potion"), -5))
+                .unwrap()
+                .is_accepted()
+        );
     }
 
     #[test]
@@ -1480,8 +1642,8 @@ nodes:
 
         let engine = Engine::default();
         let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
-        runner.dispatch(Action::Skip);
-        runner.dispatch(Action::Confirm(true));
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Confirm(true)).unwrap();
         dbg!(runner.update_view());
         assert!(matches!(runner.view(), View::Terminated(_)));
     }
@@ -1500,9 +1662,13 @@ nodes:
             }
             let name = view.actor().map(|actor| actor.name().to_owned());
             speakers.push((name, view.message_kind().unwrap()));
-            runner.dispatch(Action::Skip);
-            if !runner.dispatch(Action::Confirm(true)) {
-                runner.dispatch(Action::Advance);
+            runner.dispatch(Action::Skip).unwrap();
+            if !runner
+                .dispatch(Action::Confirm(true))
+                .unwrap()
+                .is_accepted()
+            {
+                runner.dispatch(Action::Advance).unwrap();
             }
         }
         panic!("the dialogue did not end: {speakers:?}");
@@ -1569,10 +1735,10 @@ nodes:
             if runner.view().message().is_none() {
                 return texts;
             }
-            runner.dispatch(Action::Skip);
+            runner.dispatch(Action::Skip).unwrap();
             runner.update_view();
             texts.push(runner.view().message().unwrap().to_owned());
-            runner.dispatch(Action::Advance);
+            runner.dispatch(Action::Advance).unwrap();
         }
         panic!("the dialogue did not end: {texts:?}");
     }
@@ -2215,8 +2381,8 @@ nodes:
                 "{:?}",
                 runner.view()
             );
-            runner.dispatch(Action::Skip);
-            runner.dispatch(Action::Advance);
+            runner.dispatch(Action::Skip).unwrap();
+            runner.dispatch(Action::Advance).unwrap();
         }
         assert_eq!(runner.exit_code(), Some(0));
     }
@@ -2472,8 +2638,10 @@ nodes:
         "#;
         runner.boa_ctx.eval_for_assert(source);
 
-        runner.dispatch(Action::Select("foo".parse().unwrap()));
-        runner.dispatch(Action::Advance);
+        runner
+            .dispatch(Action::Select("foo".parse().unwrap()))
+            .unwrap();
+        runner.dispatch(Action::Advance).unwrap();
 
         let source = r#"
             assert_eq(lines.line1.selected, "foo", "Line ID should be line1");
@@ -2580,7 +2748,7 @@ nodes:
         )
         .unwrap();
         runner.advance_time(std::time::Duration::from_secs(60));
-        assert!(runner.dispatch(Action::Advance));
+        assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
         assert_eq!(runner.view().message(), Some(""));
     }
@@ -2602,9 +2770,19 @@ nodes:
                     Duration::from_millis(300),
                     step.min(Duration::from_millis(300)),
                 );
-                assert!(runner.dispatch(Action::ToggleFastForward));
+                assert!(
+                    runner
+                        .dispatch(Action::ToggleFastForward)
+                        .unwrap()
+                        .is_accepted()
+                );
                 tick(runner, Duration::from_secs(60), step);
-                assert!(runner.dispatch(Action::ToggleFastForward));
+                assert!(
+                    runner
+                        .dispatch(Action::ToggleFastForward)
+                        .unwrap()
+                        .is_accepted()
+                );
             }
         };
         let at_once = typed_out_at(fast_forward(Duration::from_secs(60)));
@@ -2645,7 +2823,7 @@ nodes:
         assert!(!choice.is_expired());
         assert_eq!(choice.selected(), None);
         assert_eq!(choice.remaining_time(), std::time::Duration::from_secs(1));
-        assert!(!runner.dispatch(Action::Advance));
+        assert!(!runner.dispatch(Action::Advance).unwrap().is_accepted());
     }
 
     #[test]
@@ -2671,8 +2849,13 @@ nodes:
         assert!(!view.has_available_selectable());
         assert!(view.choices().is_none());
         assert!(view.selectable().is_none());
-        assert!(!runner.dispatch(Action::Select("a".parse().unwrap())));
-        assert!(runner.dispatch(Action::Advance));
+        assert!(
+            !runner
+                .dispatch(Action::Select("a".parse().unwrap()))
+                .unwrap()
+                .is_accepted()
+        );
+        assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
     }
 
     #[test]
@@ -2684,5 +2867,58 @@ nodes:
         runner.update_view();
         assert!(runner.view().has_available_selection());
         assert!(runner.view().has_available_selectable());
+    }
+
+    #[test]
+    fn a_choice_rejects_a_key_it_does_not_have() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - choice: [a, b]\n".parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let unknown: ItemKey = "c".parse().unwrap();
+        assert_eq!(
+            runner.dispatch(Action::Select(unknown.clone())),
+            Ok(Dispatched::Rejected(Rejection::UnknownChoice(unknown)))
+        );
+        assert_eq!(
+            runner.dispatch(Action::Select("1".parse().unwrap())),
+            Ok(Dispatched::Accepted)
+        );
+        assert_eq!(runner.exit_code(), Some(0));
+        assert_eq!(
+            runner.dispatch(Action::Advance),
+            Ok(Dispatched::Rejected(Rejection::Terminated(0)))
+        );
+    }
+
+    /// A failure while running on from an action is returned, not taken for a rejection, and
+    /// the dialogue goes no further.
+    #[test]
+    fn a_failure_in_dispatch_is_returned_and_kept() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - message: hi\n  - eval: nowhere()\n  - message: never\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        assert_eq!(
+            runner.dispatch(Action::Advance),
+            Ok(Dispatched::Rejected(Rejection::Typing))
+        );
+        assert!(runner.dispatch(Action::Skip).unwrap().is_accepted());
+        runner.update_view();
+
+        let error = runner.dispatch(Action::Advance).unwrap_err();
+        assert!(
+            matches!(&error, RunError::Js(message) if message.contains("nowhere")),
+            "{error:?}"
+        );
+        assert_eq!(runner.failure(), Some(&error));
+        // The view stays the message it failed from.
+        assert_eq!(runner.update_view(), None);
+        assert_eq!(runner.view().message(), Some("hi"));
+        assert!(!runner.is_terminated());
+        assert_eq!(
+            runner.dispatch(Action::Skip),
+            Ok(Dispatched::Rejected(Rejection::Failed))
+        );
+        assert_eq!(runner.exit_code(), None);
     }
 }

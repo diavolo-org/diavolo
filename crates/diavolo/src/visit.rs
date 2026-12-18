@@ -16,7 +16,7 @@ pub(crate) use goto::GotoVisit;
 pub(crate) use message::{MessageVisit, ShownMessage};
 pub(crate) use r#return::ReturnVisit;
 pub(crate) use selection::SelectionVisit;
-pub use selection::TotalRange;
+pub use selection::{SelectionError, TotalRange};
 
 use crate::visit_log::{LineVisits, VisitsOf};
 

@@ -371,7 +371,7 @@ impl Committed {
 /// Why an action on a selection failed. A failed action on its message is a
 /// [`MessageError`](super::optional_message::MessageError).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SelectionError {
+pub enum SelectionError {
     /// The key is not one of the items.
     UnknownKey(ItemKey),
     /// The quantity is outside the item's range.

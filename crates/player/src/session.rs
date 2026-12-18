@@ -55,10 +55,13 @@ pub enum PlayerEvent {
 }
 
 /// Why a played dialogue ended, as reported by [`PlayerEvent::Ended`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EndReason {
     /// The dialogue finished, by `exit:` or by reaching its end.
     Finished { exit_code: u8 },
+    /// The dialogue failed to run on from an input, e.g. its JavaScript threw. It cannot go
+    /// on; its last view stays as it was.
+    Failed(diavolo::RunError),
     /// [`Player::stop`](crate::Player::stop) was called.
     Stopped,
     /// Another dialogue was started with [`Player::play`](crate::Player::play).
