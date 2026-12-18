@@ -2,8 +2,8 @@ use super::args_state::ArgsState;
 use super::call_stack::{CallParams, CallSite, CallStack};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
-use super::fast_forward::FastForward;
 use super::line_state::*;
+use super::playback::Playback;
 use super::runner::EvaluatedLine;
 use super::visiting_states::{LineVisits, ShownState, VisitingStates};
 
@@ -15,7 +15,7 @@ pub(crate) struct Data {
     pub(crate) dialogue_ctx: DialogueCtx,
     /// Where the dialogue is: the called nodes, each with the line it runs.
     pub(crate) call_stack: CallStack,
-    pub(crate) fast_forward: FastForward,
+    pub(crate) playback: Playback,
     pub(crate) visiting_states: VisitingStates,
     pub(crate) exit_code: Option<u8>,
     pub(crate) args: ArgsState,
@@ -140,7 +140,7 @@ impl Data {
         self.visiting_states.visit_line(
             self.call_stack.cursor(),
             self.call_stack.current_frame_id(),
-            self.fast_forward.is_on(),
+            self.playback.is_fast_forward(),
             evaluated_line,
             self.clock.now(),
         )

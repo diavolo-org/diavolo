@@ -506,9 +506,9 @@ impl Runner {
         let now = data.clock.now();
         // Re-entering keeps fast forward on, counting from `now`; otherwise it is released.
         let start = if re_enter {
-            data.fast_forward.restart(now)
+            data.playback.restart_fast_forward(now)
         } else {
-            data.fast_forward.release()
+            data.playback.release_fast_forward()
         }
         .ok_or("Not in fast forward state")?;
         let elapsed = now.since(start);
@@ -854,7 +854,7 @@ nodes:
         let data = runner.store.data.borrow();
         assert_eq!(data.call_stack.current_line_position().index(), Some(1));
         assert!(
-            data.fast_forward.is_on(),
+            data.playback.is_fast_forward(),
             "fast forward is still held on the next line"
         );
     }
@@ -868,12 +868,12 @@ nodes:
             runner.dispatch(Action::ToggleFastForward),
             "entering fast forward"
         );
-        assert!(runner.store.data.borrow().fast_forward.is_on());
+        assert!(runner.store.data.borrow().playback.is_fast_forward());
         assert!(
             runner.dispatch(Action::ToggleFastForward),
             "releasing fast forward"
         );
-        assert!(!runner.store.data.borrow().fast_forward.is_on());
+        assert!(!runner.store.data.borrow().playback.is_fast_forward());
     }
 
     #[test]

@@ -67,9 +67,9 @@ impl Runner {
         tracing::debug!("Toggle fast forward requested");
         let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
-        if !data.fast_forward.is_on() {
+        if !data.playback.is_fast_forward() {
             tracing::debug!("Enter fast forward");
-            data.fast_forward.enter(now);
+            data.playback.enter_fast_forward(now);
         } else {
             tracing::debug!("Release fast forward");
             Self::try_commit_fast_forward(
