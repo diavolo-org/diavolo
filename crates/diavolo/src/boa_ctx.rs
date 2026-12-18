@@ -46,8 +46,7 @@ impl BoaCtx {
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
     /// or falsy, is a `TypeError`.
     pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> JsResult<bool> {
-        let result = self.eval_expression(line_if.expression())?;
-        result.as_boolean().ok_or_else(|| {
+        self.eval_boolean(line_if.expression())?.map_err(|result| {
             JsNativeError::typ()
                 .with_message(format!(
                     "if must evaluate to a boolean, but `{line_if}` evaluated to {} ({})",
@@ -56,6 +55,16 @@ impl BoaCtx {
                 ))
                 .into()
         })
+    }
+
+    /// Evaluates `expression`, which should give a boolean: `Err` holds the value it gave
+    /// instead, for the caller to say what it was for.
+    pub(crate) fn eval_boolean(
+        &mut self,
+        expression: &JsExpression,
+    ) -> JsResult<Result<bool, JsValue>> {
+        let value = self.eval_expression(expression)?;
+        Ok(value.as_boolean().ok_or(value))
     }
 
     /// Evaluates `expression` as one expression: `{a: 1}` is an object, not a block.

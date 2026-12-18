@@ -1,4 +1,4 @@
-mod action_handler_impl;
+mod actions;
 mod error;
 mod eval_items;
 mod eval_selection;
@@ -158,6 +158,7 @@ impl Runner {
     /// (e.g. a JavaScript exception in a line it moved on to); the error is kept as
     /// [`Runner::failure`], and the dialogue goes no further.
     pub fn dispatch(&mut self, action: Action) -> Result<Dispatched, RunError> {
+        tracing::debug!("Dispatching {action:?}");
         if self.failure.is_some() {
             return Ok(Dispatched::Rejected(Rejection::Failed));
         }
@@ -2920,5 +2921,80 @@ nodes:
             Ok(Dispatched::Rejected(Rejection::Failed))
         );
         assert_eq!(runner.exit_code(), None);
+    }
+
+    /// Skipping a message shown in full is rejected, whichever line shows it.
+    #[test]
+    fn skip_is_rejected_once_the_message_is_shown_in_full() {
+        let skip_twice = |line: &str| {
+            let dialogue: Dialogue = format!("nodes:\n  main:\n{line}").parse().unwrap();
+            let mut runner =
+                Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+            let first = runner.dispatch(Action::Skip);
+            (first, runner.dispatch(Action::Skip))
+        };
+        for line in [
+            "  - message: hi\n",
+            "  - confirm: OK?\n",
+            "  - choice: [a]\n    options:\n      message:\n        texts: Pick\n",
+            "  - selection: [a]\n    options:\n      message:\n        texts: Pick\n",
+        ] {
+            assert_eq!(
+                skip_twice(line),
+                (
+                    Ok(Dispatched::Accepted),
+                    Ok(Dispatched::Rejected(Rejection::AlreadyCompleted))
+                ),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            skip_twice("  - choice: [a]\n").0,
+            Ok(Dispatched::Rejected(Rejection::NoMessage))
+        );
+    }
+
+    /// A choice that timed out was selected when the time was up, not when the player
+    /// advanced.
+    #[test]
+    fn a_timed_out_choice_is_selected_when_the_time_was_up() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - choice: [a, b]\n    options:\n      timeout: 2.0\n  - message: done\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let visited_at = runner.now();
+        runner.advance_time(std::time::Duration::from_secs(10));
+        runner.update_view();
+        assert_eq!(
+            runner
+                .view()
+                .as_choice()
+                .and_then(crate::ChoiceView::expires_at),
+            Some(visited_at.after(std::time::Duration::from_secs(2)))
+        );
+        assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
+
+        let data = runner.store.data.borrow();
+        let visits = data.visit_log.node_visits(&NodeKey::main()).unwrap();
+        let LineVisits::Choice(visits) = &visits[0].1 else {
+            panic!("line 0 should be a choice");
+        };
+        let selected = visits.iter().next().unwrap().selected().unwrap();
+        assert_eq!(selected.choice_key, "0".parse::<ItemKey>().unwrap());
+        assert_eq!(
+            selected.selected_at,
+            visited_at.after(std::time::Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn fast_forward_is_rejected_once_the_dialogue_has_ended() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - exit: 2\n".parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        assert_eq!(
+            runner.dispatch(Action::ToggleFastForward),
+            Ok(Dispatched::Rejected(Rejection::Terminated(2)))
+        );
     }
 }

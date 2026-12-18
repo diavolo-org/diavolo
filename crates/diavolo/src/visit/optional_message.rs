@@ -37,37 +37,7 @@ impl OptionalMessage {
             message.commit_fast_forward(duration);
         }
     }
-
-    /// Skips the message to its end.
-    pub(crate) fn try_skip(&mut self, now: Timestamp) -> Result<(), MessageError> {
-        let message = self.0.as_mut().ok_or(MessageError::NoMessage)?;
-        if message.is_completed() {
-            return Err(MessageError::AlreadyCompleted);
-        }
-        message.skip(now);
-        Ok(())
-    }
 }
-
-/// Why an action on a line's [`OptionalMessage`] failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MessageError {
-    /// The line has no message.
-    NoMessage,
-    /// The message has already completed, so it cannot be skipped.
-    AlreadyCompleted,
-}
-
-impl std::fmt::Display for MessageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoMessage => f.write_str("The line has no message"),
-            Self::AlreadyCompleted => f.write_str("Message already completed, cannot skip"),
-        }
-    }
-}
-
-impl std::error::Error for MessageError {}
 
 #[cfg(test)]
 mod tests {
@@ -86,16 +56,6 @@ mod tests {
     }
 
     #[test]
-    fn actions_fail_without_a_message() {
-        let mut message = OptionalMessage::new(false, None, timestamp_at(1));
-        assert_eq!(
-            message.try_skip(timestamp_at(2)),
-            Err(MessageError::NoMessage)
-        );
-        assert!(message.shown_mut().is_none());
-    }
-
-    #[test]
     fn commit_fast_forward_adds_to_the_message_only_if_there_is_one() {
         let mut message = OptionalMessage::new(false, None, timestamp_at(1));
         message.commit_fast_forward(Duration::from_secs(1));
@@ -106,19 +66,5 @@ mod tests {
         message.commit_fast_forward(Duration::from_secs(2));
         let state = message.shown().unwrap();
         assert_eq!(state.total_fast_forward, Duration::from_secs(3));
-    }
-
-    #[test]
-    fn skip_fails_once_the_message_completed() {
-        let mut message = some_message();
-        assert_eq!(message.try_skip(timestamp_at(2)), Ok(()));
-        assert_eq!(
-            message.shown().unwrap().completed_at(),
-            Some(timestamp_at(2))
-        );
-        assert_eq!(
-            message.try_skip(timestamp_at(3)),
-            Err(MessageError::AlreadyCompleted)
-        );
     }
 }

@@ -162,15 +162,18 @@ impl View {
             None => Some(cs.visited_at()),
             Some(message) => message.completed_at(),
         };
-        let remaining = options.and_then(|options| options.timeout).map(|timeout| {
-            let timeout = timeout.as_duration();
-            match started_at {
-                Some(started_at) => timeout.saturating_sub(data.clock.now().since(started_at)),
-                None => timeout,
-            }
+        let timeout = options
+            .and_then(|options| options.timeout)
+            .map(|timeout| timeout.as_duration());
+        let expires_at = timeout
+            .zip(started_at)
+            .map(|(timeout, started_at)| started_at.after(timeout));
+        let remaining = timeout.map(|timeout| match expires_at {
+            Some(expires_at) => expires_at.since(data.clock.now()),
+            None => timeout,
         });
 
-        ChoiceView::new(items, default, remaining, selected, message)
+        ChoiceView::new(items, default, remaining, expires_at, selected, message)
     }
 
     fn selection_view(

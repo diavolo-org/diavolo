@@ -368,8 +368,7 @@ impl Committed {
     }
 }
 
-/// Why an action on a selection failed. A failed action on its message is a
-/// [`MessageError`](super::optional_message::MessageError).
+/// Why an action on a selection failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionError {
     /// The key is not one of the items.

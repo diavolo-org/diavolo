@@ -105,14 +105,14 @@ impl ShownMessage {
         self.progress = Progress::Completed(now);
     }
 
-    pub(crate) fn skip(&mut self, now: Timestamp) {
-        match self.progress {
-            Progress::Skipped(_) => tracing::warn!("Already in skip state"),
-            Progress::Completed(_) => {
-                tracing::warn!("Already in complete state, skipping has no effect")
-            }
-            Progress::Typing => self.progress = Progress::Skipped(now),
+    /// Shows the whole text at once, completing the message at `now`. Returns `false`,
+    /// changing nothing, if it has already completed.
+    pub(crate) fn skip(&mut self, now: Timestamp) -> bool {
+        if self.is_completed() {
+            return false;
         }
+        self.progress = Progress::Skipped(now);
+        true
     }
 }
 
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(visit.message().shown_at(), timestamp_at(1));
         assert!(visit.message().initial_fast_forward);
 
-        visit.message_mut().skip(timestamp_at(2));
+        assert!(visit.message_mut().skip(timestamp_at(2)));
         assert_eq!(visit.message().completed_at(), Some(timestamp_at(2)));
     }
 
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn skip_completes_at_once() {
         let mut state = message(timestamp_at(1));
-        state.skip(timestamp_at(2));
+        assert!(state.skip(timestamp_at(2)));
         assert_eq!(state.progress, Progress::Skipped(timestamp_at(2)));
         assert_eq!(state.completed_at(), Some(timestamp_at(2)));
 
@@ -207,8 +207,12 @@ mod tests {
     fn skip_after_complete_has_no_effect() {
         let mut state = message(timestamp_at(1));
         state.complete(timestamp_at(2));
-        state.skip(timestamp_at(3));
+        assert!(!state.skip(timestamp_at(3)));
         assert_eq!(state.progress, Progress::Completed(timestamp_at(2)));
+        assert!(
+            !state.skip(timestamp_at(4)),
+            "a message is skipped only once"
+        );
     }
 
     #[test]

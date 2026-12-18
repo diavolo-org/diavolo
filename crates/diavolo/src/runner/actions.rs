@@ -1,0 +1,218 @@
+//! The player's actions: each checks that it applies to what is shown now, rejecting it with
+//! nothing changed if not, then changes the current line's visit and runs on if it moves on.
+
+use super::Runner;
+use super::error::{ActionError, Rejection, RunError};
+use crate::data::Data;
+use crate::view::View;
+use crate::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit};
+
+use dialogue::{ItemKey, JsExpression, LineType};
+use std::cell::RefMut;
+
+/// What an action handler ends with: carried out, rejected, or failed.
+type Handled = Result<(), ActionError>;
+
+impl Runner {
+    pub(super) fn handle_advance(&mut self) -> Handled {
+        {
+            let mut data = self.store.data.borrow_mut();
+            match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+                View::None => return Err(Rejection::NothingShown.into()),
+                View::Terminated(code) => return Err(Rejection::Terminated(code).into()),
+                View::Message(message) => {
+                    if !message.is_completed() {
+                        return Err(Rejection::Typing.into());
+                    }
+                }
+                View::Confirm(confirm) => {
+                    if !confirm.is_answered() {
+                        return Err(Rejection::NotAnswered.into());
+                    }
+                }
+                View::Choice(choice) => {
+                    let selected = choice.selected().ok_or(Rejection::NotSelected)?;
+                    // Recorded now, as the view only works it out: without this,
+                    // `prev.selected` would be undefined after a timeout. It was selected
+                    // when the time was up, however long the player took to advance.
+                    if !choice.is_selected_manually() {
+                        let expired_at = choice
+                            .expires_at()
+                            .expect("a choice selected by its timeout has expired");
+                        tracing::debug!("Choice timed out, selecting {selected:?}");
+                        data.latest_visit_mut_or_panic::<ChoiceVisit>()
+                            .select(selected, expired_at)
+                            .expect("a choice that timed out has not been selected manually");
+                    }
+                }
+                View::Selection(selection) => {
+                    if !selection.is_committed() {
+                        return Err(Rejection::NotCommitted.into());
+                    }
+                }
+            }
+        }
+
+        Ok(self.advance()?)
+    }
+
+    pub(super) fn handle_toggle_fast_forward(&mut self) -> Handled {
+        let mut data = self.store.data.borrow_mut();
+        if let View::Terminated(code) = View::new(&self.store.engine, &data, self.dialogue.nodes())
+        {
+            return Err(Rejection::Terminated(code).into());
+        }
+        if data.playback.is_fast_forward() {
+            tracing::debug!("Release fast forward");
+            Self::commit_fast_forward(&self.store.engine, &mut data, self.dialogue.nodes(), false);
+        } else {
+            tracing::debug!("Enter fast forward");
+            let now = data.clock.now();
+            data.playback.enter_fast_forward(now);
+        }
+        Ok(())
+    }
+
+    /// Shows the whole text of the current line's message at once, whichever line shows it.
+    pub(super) fn handle_skip(&mut self) -> Handled {
+        let mut data = self.store.data.borrow_mut();
+        let now = data.clock.now();
+        let message = data
+            .current_message_mut(self.dialogue.nodes())
+            .ok_or(Rejection::NoMessage)?;
+        if !message.skip(now) {
+            return Err(Rejection::AlreadyCompleted.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_confirm(&mut self, approved: bool) -> Handled {
+        {
+            let mut data = self.store.data.borrow_mut();
+            let View::Confirm(confirm) =
+                View::new(&self.store.engine, &data, self.dialogue.nodes())
+            else {
+                return Err(Rejection::NoConfirm.into());
+            };
+            if confirm.is_answered() {
+                return Err(Rejection::AlreadyAnswered.into());
+            }
+            if !confirm.is_available() {
+                return Err(Rejection::Typing.into());
+            }
+            data.latest_visit_mut_or_panic::<ConfirmVisit>()
+                .confirmed
+                .replace(approved);
+        }
+
+        // Answered, so the line moves on.
+        Ok(self.advance()?)
+    }
+
+    pub(super) fn handle_select(&mut self, choice_key: &ItemKey) -> Handled {
+        {
+            let mut data = self.store.data.borrow_mut();
+            let View::Choice(choice) = View::new(&self.store.engine, &data, self.dialogue.nodes())
+            else {
+                return Err(Rejection::NoChoice.into());
+            };
+            if !choice.is_available() {
+                return Err(Rejection::Typing.into());
+            }
+            if choice.is_selected() {
+                return Err(Rejection::AlreadySelected.into());
+            }
+            if choice.is_expired() {
+                return Err(Rejection::Expired.into());
+            }
+            if choice.item(choice_key).is_none() {
+                return Err(Rejection::UnknownChoice(choice_key.clone()).into());
+            }
+
+            let now = data.clock.now();
+            data.latest_visit_mut_or_panic::<ChoiceVisit>()
+                .select(choice_key, now)
+                .map_err(|_| Rejection::AlreadySelected)?;
+        }
+
+        // Selected, so the line moves on.
+        Ok(self.advance()?)
+    }
+
+    pub(super) fn handle_set_selected(&mut self, key: &ItemKey, selected: bool) -> Handled {
+        self.available_selection()?
+            .latest_visit_mut_or_panic::<SelectionVisit>()
+            .set_selected(key, selected)?;
+        Ok(())
+    }
+
+    pub(super) fn handle_set_quantity(&mut self, key: &ItemKey, quantity: i64) -> Handled {
+        self.available_selection()?
+            .latest_visit_mut_or_panic::<SelectionVisit>()
+            .set_quantity(key, quantity)?;
+        Ok(())
+    }
+
+    /// Commits the selection, and moves on, unless its `valid` refuses or fails.
+    ///
+    /// The commit is made before `valid` runs, so that `self.selected` and `self.quantities`
+    /// are what it decides on, and undone if it does not accept.
+    pub(super) fn handle_commit(&mut self) -> Handled {
+        let valid = {
+            let mut data = self.available_selection()?;
+            let now = data.clock.now();
+            data.latest_visit_mut_or_panic::<SelectionVisit>()
+                .commit(now)?;
+            match data.current_line_type(self.dialogue.nodes()) {
+                Some(LineType::Selection(selection)) => selection.valid().cloned(),
+                _ => None,
+            }
+        };
+
+        if let Some(valid) = valid {
+            let verdict = self.eval_valid(&valid);
+            if !matches!(verdict, Ok(true)) {
+                let refused = verdict.is_ok();
+                self.store
+                    .data
+                    .borrow_mut()
+                    .latest_visit_mut_or_panic::<SelectionVisit>()
+                    .undo_commit(refused);
+            }
+            match verdict {
+                Ok(true) => {}
+                // Not a rejection: the selection stays open and says so, and the player
+                // changes the quantities.
+                Ok(false) => {
+                    tracing::debug!("Selection commit refused by valid: {valid}");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        // Committed, so the line moves on.
+        Ok(self.advance()?)
+    }
+
+    /// Evaluates a selection's `valid`, which must give a boolean.
+    fn eval_valid(&mut self, valid: &JsExpression) -> Result<bool, RunError> {
+        self.boa_ctx.eval_boolean(valid)?.map_err(|value| {
+            RunError::InvalidValue(format!(
+                "selection valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
+                value.display(),
+                value.type_of()
+            ))
+        })
+    }
+
+    /// The data, borrowed, while a selection is shown whose message has been shown in full.
+    fn available_selection(&self) -> Result<RefMut<'_, Data>, Rejection> {
+        let data = self.store.data.borrow_mut();
+        match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+            View::Selection(selection) if selection.is_available() => Ok(data),
+            View::Selection(_) => Err(Rejection::Typing),
+            _ => Err(Rejection::NoSelection),
+        }
+    }
+}

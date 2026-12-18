@@ -75,8 +75,7 @@ pub(crate) struct Selected {
     pub choice_key: ItemKey,
 }
 
-/// Why selecting a choice failed. A failed action on its message is a
-/// [`MessageError`](super::optional_message::MessageError).
+/// Why selecting a choice failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChoiceError {
     /// A choice has already been selected, so another cannot be.

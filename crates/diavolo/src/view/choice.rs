@@ -2,6 +2,8 @@ use dialogue::ItemKey;
 
 use super::message::MessageView;
 
+use crate::clock::Timestamp;
+
 use std::time::Duration;
 
 /// A choice line as shown: its items, the one selected, its timeout and its message.
@@ -12,6 +14,8 @@ pub struct ChoiceView {
     timeout_key: ItemKey,
     /// The time left before the timeout, as of when the view was made. `None` without one.
     remaining: Option<Duration>,
+    /// When the time is up: `None` without a timeout, or while the message is typing.
+    expires_at: Option<Timestamp>,
     /// The item selected by an action, not by the timeout.
     selected: Option<ItemKey>,
     message_view: Option<MessageView>,
@@ -41,11 +45,12 @@ impl ChoiceItem {
 impl ChoiceView {
     /// A choice showing `items`, at least one. `default` is `options.default`, which is one
     /// of them; the timeout selects the first item without it. `remaining` is the time left
-    /// before the timeout, `None` without one.
+    /// before the timeout, `None` without one, and `expires_at` when it is up, once known.
     pub(crate) fn new(
         items: Vec<ChoiceItem>,
         default: Option<ItemKey>,
         remaining: Option<Duration>,
+        expires_at: Option<Timestamp>,
         selected: Option<ItemKey>,
         message_view: Option<MessageView>,
     ) -> Self {
@@ -59,6 +64,7 @@ impl ChoiceView {
             items,
             timeout_key,
             remaining,
+            expires_at,
             selected,
             message_view,
         }
@@ -138,5 +144,11 @@ impl ChoiceView {
     /// still shown, and `Duration::MAX` without a timeout.
     pub fn remaining_time(&self) -> Duration {
         self.remaining.unwrap_or(Duration::MAX)
+    }
+
+    /// When the time is up, in the dialogue's time: `None` without a timeout, or while the
+    /// message is still shown, as the timeout counts from when it completed.
+    pub fn expires_at(&self) -> Option<Timestamp> {
+        self.expires_at
     }
 }
