@@ -1957,7 +1957,7 @@ nodes:
 nodes:
   main:
   - call: foo
-  foo:
+  foo: []
 "#
         .parse()
         .unwrap();
@@ -2546,7 +2546,7 @@ nodes:
         let mut runner = Runner::new(engine.clone(), dialogue2, DialogueCtx::default()).unwrap();
         assert_eq!(runner.update_view(), Some(&View::Terminated(3)));
 
-        let dialogue3: Dialogue = "nodes:\n  main:".parse().unwrap();
+        let dialogue3: Dialogue = "nodes:\n  main: []".parse().unwrap();
         let mut runner = Runner::new(engine.clone(), dialogue3, DialogueCtx::default()).unwrap();
         assert_eq!(runner.update_view(), Some(&View::Terminated(0)));
     }

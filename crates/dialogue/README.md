@@ -101,7 +101,7 @@ nodes:
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
 | `types` | no | Record types the params use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
-| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
+| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
 
 ## Names
 
@@ -377,6 +377,7 @@ Items are written as a [`choice`](#choice)'s are, with the same keys, or given b
 | `options.initial` | What is selected when the line is reached: a list of keys, or with `quantity` a map of key to quantity. Each key must be one of the keys, written once, and no more than `max` selected. |
 | `options.min` | How many items must be selected to commit (default 0). Not above `max`, nor above the number of items. |
 | `options.max` | How many items may be selected at once (default: every item). At least 1. |
+| `options.valid` | A JavaScript expression checked when the player commits (see [Quantities](#quantities)). |
 
 The committed keys are available as `lines.<id>.selected`, an array in the order the items are written (`["sword", "potion"]`), so `lines.<id>.selected.includes("sword")` tells whether one was committed.
 
@@ -612,13 +613,17 @@ The times (`selected_at`, `returned_at`) are on the dialogue's time, as `Tempora
 Parsing fails when:
 
 - `nodes.main` is missing or takes params, or a node name is written twice.
+- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
 - A node name, line id, item key or param name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
-- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `confirm`.
-- A choice list or map is empty, or a choice map has the same key twice.
+- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `selection` / `confirm`.
+- A choice or selection list or map is empty, or a map has the same key twice.
 - A param type is unknown, or names a record type not declared under `types`.
-- A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, or a record type contains itself.
+- A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, a field is declared twice (`due` and `due?`), or a record type contains itself.
+- A selection's options contradict themselves or its items: `max` is 0, `min` is above `max` or above the number of items, `initial` names a key that is not an item, names one twice or selects more than `max`, `initial` is a map without `quantity` or a list with it, a quantity range leaves out 0, a quantity in `initial` is outside its range, `quantity.items` names a key that is not an item, or `quantity.total.min` is above `quantity.total.max`.
+- A selection whose items come from an expression has `options.initial` or `options.quantity.items`.
+- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities) is written with a decimal point (`1.0`).
 - `args` is used with a line other than `call`.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
@@ -655,15 +660,19 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its item keys.
+- A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
 - Two lines in the same node have the same `id`.
-- A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
-- A `goto` with a fixed index or id names no line of its node.
+- A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a field is declared twice (`due` and `due?`), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
+- A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
-- An `exit` code is written with a decimal point (`1.0`).
+- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, and a selection's `min`, `max` and quantities.
+- An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
 - A param or a field names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 
-Both reject an optional key written with no value (`name:`, `speed: null`): leave the key out instead. And both take only a string where one is expected: quote `name: '1'`.
+The schema does check that a selection's `options.initial` is a list without `options.quantity` and a map with it, and that a selection whose items come from an expression has neither `options.initial` nor `options.quantity.items`.
+
+Both reject a key written with no value (`name:`, `speed: null`, `params:`, `main:`, `args:`): leave an optional key out instead, and write an empty map or list as `{}` or `[]`. And both take only a string where one is expected: quote `name: '1'`.
 
 `tests/schema.rs` checks the README examples, the tester example and a list of valid and invalid cases against both the schema and the parser. When the format changes, update the schema until those tests pass.

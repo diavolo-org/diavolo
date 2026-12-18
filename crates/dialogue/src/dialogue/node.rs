@@ -1,3 +1,4 @@
+use super::de::strict::NotNull;
 use super::line::{Line, LineId};
 use super::params::{ParamName, Params};
 
@@ -159,10 +160,12 @@ impl<'de> Deserialize<'de> for Node {
                 formatter.write_str("a list of lines, or a map of `params` and `lines`")
             }
 
-            /// An empty value (`main:`) is a node with no lines, as it was read before nodes
-            /// could be maps.
+            /// An empty value (`main:`) is no node: a node with no lines is written `main: []`,
+            /// as the schema says.
             fn visit_unit<E: de::Error>(self) -> Result<Node, E> {
-                Ok(Node::default())
+                Err(E::custom(
+                    "a node must have a value: write `[]` for a node with no lines",
+                ))
             }
 
             fn visit_none<E: de::Error>(self) -> Result<Node, E> {
@@ -179,8 +182,12 @@ impl<'de> Deserialize<'de> for Node {
                 let mut lines: Option<Vec<Line>> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "params" if params.is_none() => params = Some(map.next_value()?),
-                        "lines" if lines.is_none() => lines = Some(map.next_value()?),
+                        "params" if params.is_none() => {
+                            params = Some(map.next_value_seed(NotNull::new())?);
+                        }
+                        "lines" if lines.is_none() => {
+                            lines = Some(map.next_value_seed(NotNull::new())?);
+                        }
                         "params" | "lines" => {
                             return Err(de::Error::custom(format!("duplicate '{key}' key found")));
                         }
@@ -296,8 +303,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_value_is_a_node_without_lines() {
-        let node: Node = serde_yaml::from_str("~").unwrap();
+    fn an_empty_value_is_no_node() {
+        for yaml in ["~", "null", "", "params:\nlines: []\n", "lines:\n"] {
+            let error = serde_yaml::from_str::<Node>(yaml).unwrap_err().to_string();
+            assert!(error.contains("must have a value"), "{yaml:?}: {error}");
+        }
+        let node: Node = serde_yaml::from_str("[]").unwrap();
         assert_eq!(node, Node::default());
     }
 

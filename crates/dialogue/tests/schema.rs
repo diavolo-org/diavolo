@@ -230,6 +230,22 @@ fn valid_cases_are_accepted() {
             "selection quantity bounds left out",
             in_main("- selection: [a]\n  options:\n    quantity: {}"),
         ),
+        (
+            "selection quantity item with no bounds",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      items:\n        '0': {}"),
+        ),
+        (
+            "selection initial empty list",
+            in_main("- selection: [a]\n  options:\n    initial: []"),
+        ),
+        (
+            "selection initial empty map with quantity",
+            in_main("- selection: [a]\n  options:\n    quantity: {}\n    initial: {}"),
+        ),
+        (
+            "empty maps written as such",
+            "types:\n  Empty: {}\nparams: {}\nnodes:\n  main:\n  - call: foo\n    args: {}\n  foo:\n    params: {}\n    lines: []\n".into(),
+        ),
         ("eval", in_main("- eval: score += 1")),
         ("goto number", in_main("- goto: 0")),
         ("goto id", in_main("- id: top\n  goto: top")),
@@ -805,6 +821,63 @@ fn invalid_cases_are_rejected() {
         ),
         ("options null", in_main("- message: a\n  options: null")),
         ("owner null", in_main("- message: a\n  owner: null")),
+        // A map or a list written with no value is no empty one.
+        ("params null", "params:\nnodes:\n  main: []\n".into()),
+        ("types null", "types:\nnodes:\n  main: []\n".into()),
+        (
+            "record type null",
+            "types:\n  Quest:\nnodes:\n  main: []\n".into(),
+        ),
+        ("main null", "nodes:\n  main:\n".into()),
+        ("node null", "nodes:\n  main: []\n  foo:\n".into()),
+        (
+            "node params null",
+            "nodes:\n  main: []\n  foo:\n    params:\n    lines: []\n".into(),
+        ),
+        (
+            "node lines null",
+            "nodes:\n  main: []\n  foo:\n    lines:\n".into(),
+        ),
+        (
+            "args null",
+            "nodes:\n  main:\n  - call: foo\n    args:\n  foo: []\n".into(),
+        ),
+        (
+            "selection quantity items null",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      items:"),
+        ),
+        (
+            "selection quantity item null",
+            in_main("- selection: [a]\n  options:\n    quantity:\n      items:\n        '0':"),
+        ),
+        // The form of a selection's `initial` follows `quantity`.
+        (
+            "selection initial quantities without quantity",
+            in_main("- selection: [a, b]\n  options:\n    initial: { '0': 1 }"),
+        ),
+        (
+            "selection initial empty map without quantity",
+            in_main("- selection: [a, b]\n  options:\n    initial: {}"),
+        ),
+        (
+            "selection initial keys with quantity",
+            in_main(
+                "- selection: [a, b]\n  options:\n    quantity: { max: 9 }\n    initial: ['0']",
+            ),
+        ),
+        // Items from an expression cannot be named by the options.
+        (
+            "selection items expression with initial",
+            in_main("- selection: items\n  options:\n    initial: []"),
+        ),
+        (
+            "selection items expression with quantity initial",
+            in_main("- selection: items\n  options:\n    quantity: { max: 9 }\n    initial: {}"),
+        ),
+        (
+            "selection items expression with quantity items",
+            in_main("- selection: items\n  options:\n    quantity:\n      items: {}"),
+        ),
     ];
     for (name, yaml) in cases {
         assert_both_reject(name, yaml);
@@ -970,14 +1043,6 @@ fn semantic_rules_are_parser_only() {
             in_main("- selection: [a]\n  options:\n    quantity:\n      total: { min: 3, max: 2 }"),
         ),
         (
-            "selection initial quantities without quantity",
-            in_main("- selection: [a, b]\n  options:\n    initial: { '0': 1 }"),
-        ),
-        (
-            "selection initial keys with quantity",
-            in_main("- selection: [a, b]\n  options:\n    quantity: { max: 9 }\n    initial: ['0']"),
-        ),
-        (
             "selection initial quantity out of range",
             in_main("- selection: [a, b]\n  options:\n    quantity: { max: 9 }\n    initial: { '0': 10 }"),
         ),
@@ -1009,6 +1074,46 @@ fn semantic_rules_are_parser_only() {
         ),
         // JSON Schema's `integer` takes 1.0, as JSON does not tell it from 1.
         ("exit with a decimal point", in_main("- exit: 1.0")),
+        ("owner with a decimal point", in_main_2actors("- message: a\n  owner: 1.0")),
+        (
+            "actor count with a decimal point",
+            "actor:\n  count: 1.0\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "font weight with a decimal point",
+            in_main("- message: a\n  options:\n    font:\n      weight: 700.0"),
+        ),
+        (
+            "listener with a decimal point",
+            in_main("- message: a\n  options:\n    listeners: [0.0]"),
+        ),
+        ("goto with a decimal point", in_main("- goto: 0.0")),
+        (
+            "selection max with a decimal point",
+            in_main("- selection: [a]\n  options:\n    max: 1.0"),
+        ),
+        (
+            "selection quantity with a decimal point",
+            in_main("- selection: [a]\n  options:\n    quantity: { max: 2.0 }"),
+        ),
+        (
+            "selection initial quantity with a decimal point",
+            in_main("- selection: [a]\n  options:\n    quantity: { max: 2 }\n    initial: { '0': 1.0 }"),
+        ),
+        (
+            "selection min above max with items of an expression",
+            in_main("- selection: items\n  options:\n    min: 2\n    max: 1"),
+        ),
+        (
+            "choice timeout rounding to 2^64",
+            in_main("- choice: [a]\n  options:\n    timeout: 18446744073709551615"),
+        ),
+        (
+            "field declared twice",
+            "types:\n  Quest:\n    due: integer\n    due?: integer\nnodes:\n  main: []\n".into(),
+        ),
+        ("goto escaped to no target", in_main("- goto: 'a\\x2Db'")),
+        ("call escaped to no node name", in_main("- call: 'a\\x2Db'")),
         (
             "undeclared type",
             "params:\n  a: list<Quest>\nnodes:\n  main: []\n".into(),

@@ -139,7 +139,9 @@ impl<'de> de::Visitor<'de> for LineVisitor {
                 "owner" => read_once(&mut map, &mut raw.owner, "owner", |map| map.next_value())?,
                 // Only a `call` takes `args`, whatever kind of line it turns out to be: that is
                 // checked once the kind is known.
-                "args" => read_once(&mut map, &mut raw.args, "args", |map| map.next_value())?,
+                "args" => read_once(&mut map, &mut raw.args, "args", |map| {
+                    map.next_value_seed(strict::NotNull::new())
+                })?,
                 "options" => {
                     if raw.options_written {
                         return Err(de::Error::custom("duplicate 'options' key found"));

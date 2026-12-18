@@ -245,6 +245,26 @@
           ]
         },
         "options": { "$ref": "#/$defs/selectionOptions" }
+      },
+      "if": {
+        "required": ["selection"],
+        "properties": { "selection": { "type": "string" } }
+      },
+      "then": {
+        "description": "Items from an expression are known only when the line is reached: options that name them cannot be written.",
+        "properties": {
+          "options": {
+            "not": {
+              "anyOf": [
+                { "required": ["initial"] },
+                {
+                  "required": ["quantity"],
+                  "properties": { "quantity": { "required": ["items"] } }
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "evalLine": {
@@ -459,6 +479,19 @@
     "selectionOptions": {
       "type": "object",
       "additionalProperties": false,
+      "dependentSchemas": {
+        "initial": {
+          "if": { "required": ["quantity"] },
+          "then": {
+            "description": "With `quantity`, `initial` is a map of key to quantity.",
+            "properties": { "initial": { "type": "object" } }
+          },
+          "else": {
+            "description": "Without `quantity`, `initial` is a list of keys.",
+            "properties": { "initial": { "type": "array" } }
+          }
+        }
+      },
       "properties": {
         "message": {
           "description": "A message shown with the items. Its text goes under `texts`.",

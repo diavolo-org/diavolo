@@ -1,7 +1,7 @@
 //! The record types a dialogue declares (`types` in a dialogue file), which its params use by
 //! name.
 
-use super::de::strict::StringOf;
+use super::de::strict::{NotNull, StringOf};
 use super::ident::{IDENT_RULE, Ident, ident_newtype};
 use super::params::ParamType;
 
@@ -259,7 +259,8 @@ impl<'de> Deserialize<'de> for Types {
                             return Err(de::Error::custom(DuplicateTypeError(entry.key().clone())));
                         }
                         Entry::Vacant(entry) => {
-                            entry.insert(map.next_value::<RecordType>()?);
+                            // `Quest:` with no fields is written `Quest: {}`, as the schema says.
+                            entry.insert(map.next_value_seed(NotNull::<RecordType>::new())?);
                         }
                     }
                 }

@@ -54,9 +54,17 @@ pub struct Dialogue {
     name: Option<DialogueName>,
     #[serde(default, skip_serializing_if = "ActorInfo::is_unspecified")]
     actor: ActorInfo,
-    #[serde(default, skip_serializing_if = "Types::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Types::is_empty"
+    )]
     types: Types,
-    #[serde(default, skip_serializing_if = "Params::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Params::is_empty"
+    )]
     params: Params,
     nodes: Nodes,
 }
@@ -202,7 +210,7 @@ impl Dialogue {
     }
 
     /// Whether any line shows a system message (`options.kind: system`): a `message`, a
-    /// `confirm`, or a `choice`'s `options.message`. A host that runs dialogues it did not write
+    /// `confirm`, or a `choice`'s or a `selection`'s `options.message`. A host that runs dialogues it did not write
     /// itself (e.g. written by an AI agent) refuses these, so that only the game shows system
     /// messages.
     pub fn has_system_messages(&self) -> bool {

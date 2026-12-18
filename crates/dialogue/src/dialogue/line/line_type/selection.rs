@@ -272,7 +272,7 @@ pub struct QuantityOptions {
     /// out is the line's.
     #[serde(
         default,
-        deserialize_with = "strict::some",
+        deserialize_with = "some_item_quantities",
         skip_serializing_if = "Option::is_none"
     )]
     pub items: Option<IndexMap<ItemKey, ItemQuantity>>,
@@ -284,6 +284,27 @@ pub struct QuantityOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub total: Option<TotalQuantity>,
+}
+
+/// `options.quantity.items`, as [`strict::some`], each item's range included: `potion:` with
+/// no value is an error, as the schema says; an item with neither bound is written `potion: {}`.
+fn some_item_quantities<'de, D>(
+    deserializer: D,
+) -> Result<Option<IndexMap<ItemKey, ItemQuantity>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: IndexMap<ItemKey, Option<ItemQuantity>> = strict::not_null(deserializer)?;
+    items
+        .into_iter()
+        .map(|(key, quantity)| match quantity {
+            Some(quantity) => Ok((key, quantity)),
+            None => Err(de::Error::custom(format!(
+                "'quantity.items.{key}' must have a value: write `{{}}` to keep the line's range"
+            ))),
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// `options.quantity.total` of a selection: the range of the sum of the quantities. Unlike an

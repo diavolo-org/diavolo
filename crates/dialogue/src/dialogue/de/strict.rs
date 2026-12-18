@@ -2,6 +2,7 @@
 
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 use std::fmt;
+use std::marker::PhantomData;
 
 /// For an optional field (`#[serde(default, deserialize_with = "strict::some")]`): a key that
 /// is written must have a value, so `key: null` (in YAML also `key:` and `key: ~`) is an error,
@@ -24,6 +25,23 @@ where
     Option::<T>::deserialize(deserializer)?.ok_or_else(|| {
         de::Error::custom("a key that is written must have a value: leave the key out instead")
     })
+}
+
+/// [`not_null`] as a seed, for a value read by hand with `MapAccess::next_value_seed`.
+pub(crate) struct NotNull<T>(PhantomData<T>);
+
+impl<T> NotNull<T> {
+    pub(crate) fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for NotNull<T> {
+    type Value = T;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        not_null(deserializer)
+    }
 }
 
 /// A string, and only a string.
