@@ -10,7 +10,7 @@ use super::visit_log::{NodeVisits, ShownVisit, VisitLog};
 use boa_engine::JsValue;
 use dialogue::{Line, LineIf, LineType, Node, NodeKey, Nodes};
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Data {
     pub(crate) dialogue_ctx: DialogueCtx,
     /// Where the dialogue is: the called nodes, each with the line it runs.
@@ -24,11 +24,25 @@ pub(crate) struct Data {
     pub(crate) evaluating_if: bool,
 }
 
+/// A dialogue with no actor nor arg, started at the Unix epoch.
+#[cfg(test)]
+impl Default for Data {
+    fn default() -> Self {
+        Self::new(DialogueCtx::default(), Clock::default())
+    }
+}
+
 impl Data {
-    pub(crate) fn with_ctx(dialogue_ctx: DialogueCtx) -> Self {
+    pub(crate) fn new(dialogue_ctx: DialogueCtx, clock: Clock) -> Self {
         Self {
             dialogue_ctx,
-            ..Default::default()
+            call_stack: CallStack::default(),
+            playback: Playback::default(),
+            visit_log: VisitLog::default(),
+            exit_code: None,
+            args: ArgsState::default(),
+            clock,
+            evaluating_if: false,
         }
     }
 

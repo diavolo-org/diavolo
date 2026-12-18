@@ -3,6 +3,7 @@ mod evaluated;
 pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 
 use super::arg_value::ArgValue;
+use super::clock::Clock;
 use super::data::Data;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
@@ -20,7 +21,7 @@ use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BoaCtx {
     context: Context,
     /// The language of the text being evaluated, while [`BoaCtx::eval_texts`] evaluates the
@@ -43,6 +44,18 @@ impl DerefMut for BoaCtx {
 }
 
 impl BoaCtx {
+    /// A context whose `Date` and `Temporal` read the time of `clock`, the dialogue's.
+    pub(crate) fn new(clock: Clock) -> Self {
+        let context = Context::builder()
+            .clock(Rc::new(clock))
+            .build()
+            .expect("a context with the default intrinsics builds");
+        Self {
+            context,
+            text_language: Rc::default(),
+        }
+    }
+
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
     /// or falsy, is a `TypeError`.
     pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> JsResult<bool> {
@@ -427,8 +440,8 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
 
                                     let key = js_string!("selected_at");
-                                    let value = Self::create_date(
-                                        data.clock.to_system_time(selected.selected_at),
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(selected.selected_at),
                                         context,
                                     )?;
 
@@ -462,8 +475,8 @@ impl BoaCtx {
                                     line_obj.set(key, quantities, true, context)?;
 
                                     let key = js_string!("selected_at");
-                                    let value = Self::create_date(
-                                        data.clock.to_system_time(committed.committed_at),
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(committed.committed_at),
                                         context,
                                     )?;
                                     line_obj.set(key, value, true, context)?;
@@ -508,8 +521,8 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
 
                                     let key = js_string!("returned_at");
-                                    let value = Self::create_date(
-                                        data.clock.to_system_time(returned.returned_at),
+                                    let value = Self::create_instant(
+                                        data.clock.epoch_millis(returned.returned_at),
                                         context,
                                     )?;
                                     line_obj.set(key, value, true, context)?;
@@ -548,20 +561,24 @@ impl BoaCtx {
         }
     }
 
-    /// A JS `Date` of `time`.
-    fn create_date(time: std::time::SystemTime, context: &mut Context) -> JsResult<JsObject> {
-        let timestamp_ms = time
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("Time went backwards")
-            .as_millis();
-
-        let date_ctor = context
+    /// A JS `Temporal.Instant` of `epoch_millis`, the milliseconds since the Unix epoch: the
+    /// same precision as `Temporal.Now.instant()`, so an instant taken now equals it.
+    fn create_instant(epoch_millis: i64, context: &mut Context) -> JsResult<JsValue> {
+        let instant = context
             .global_object()
-            .get(js_string!("Date"), context)?
-            .as_constructor()
-            .unwrap();
-
-        date_ctor.construct(&[JsValue::from(timestamp_ms as f64)], None, context)
+            .get(js_string!("Temporal"), context)?
+            .to_object(context)?
+            .get(js_string!("Instant"), context)?
+            .to_object(context)?;
+        let from_epoch_millis = instant
+            .get(js_string!("fromEpochMilliseconds"), context)?
+            .as_callable()
+            .expect("Temporal.Instant.fromEpochMilliseconds is a function");
+        from_epoch_millis.call(
+            &instant.into(),
+            &[JsValue::from(epoch_millis as f64)],
+            context,
+        )
     }
 }
 
@@ -599,7 +616,7 @@ mod tests {
 
     #[test]
     fn runtime_globals_are_defined() {
-        let mut boa_ctx = BoaCtx::default();
+        let mut boa_ctx = BoaCtx::new(Clock::default());
         boa_ctx
             .define_properties(
                 Rc::new(RefCell::new(Data::default())),

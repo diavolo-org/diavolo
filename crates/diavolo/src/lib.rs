@@ -15,6 +15,7 @@ mod store;
 mod view;
 mod visit;
 mod visit_log;
+mod wall_clock;
 
 pub extern crate dialogue;
 /// The crate of [`Config::language`]'s type, so that a host sets it without depending on the
@@ -40,3 +41,4 @@ pub use view::{
     SelectionView, View,
 };
 pub use visit::{SelectionError, TotalRange};
+pub use wall_clock::{SystemClock, WallClock};

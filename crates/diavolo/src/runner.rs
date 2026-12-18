@@ -8,7 +8,7 @@ use super::arg_value::ArgValue;
 use super::args_state::{ArgChange, ArgsError};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::call_stack::CallParams;
-use super::clock::Timestamp;
+use super::clock::{Clock, Timestamp};
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
@@ -42,17 +42,21 @@ impl Runner {
     /// Checks `ctx` against the dialogue (actor count, args), then runs from the start of
     /// `main` until the first line that waits for the player.
     pub fn new(engine: Engine, dialogue: Dialogue, ctx: DialogueCtx) -> Result<Runner, StartError> {
-        Self::instantiate(Store::new(engine, Data::with_ctx(ctx)), dialogue)
+        // The real time is read once: the dialogue's time runs from it as the host advances it.
+        let clock = Clock::new(engine.wall_clock().now());
+        Self::instantiate(Store::new(engine, Data::new(ctx, clock)), dialogue)
     }
 
     fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, StartError> {
+        // JavaScript reads the dialogue's time, through a clock sharing it.
+        let boa_ctx = BoaCtx::new(store.data.borrow().clock.clone());
         // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
         // checked for syntax errors too: a `JsExpression`, a `JsScript` and a `Text` are only
         // made from valid code.
         Self {
             store,
             dialogue,
-            boa_ctx: BoaCtx::default(),
+            boa_ctx,
             view: View::default(),
             failure: None,
         }
@@ -119,7 +123,9 @@ impl Runner {
     /// Advances the dialogue's time by `delta`, e.g. the time since the last frame.
     ///
     /// The dialogue never reads the wall clock: typing, fast-forward and choice timeouts
-    /// only progress by this. Call [`Runner::update_view`] afterwards to see the effect.
+    /// only progress by this, and so does the time its JavaScript reads (`Date.now()`,
+    /// `new Date()`, `Temporal.Now`). Call [`Runner::update_view`] afterwards to see the
+    /// effect.
     pub fn advance_time(&mut self, delta: std::time::Duration) {
         self.store.data.borrow_mut().clock.advance(delta);
     }
@@ -998,7 +1004,7 @@ nodes:
         runner.boa_ctx.eval_for_assert(
             r#"
             assert_eq(JSON.stringify(prev.selected), '["sword","shield"]', "committed keys");
-            assert_eq(prev.selected_at instanceof Date, true, "selected_at is a Date");
+            assert_eq(prev.selected_at instanceof Temporal.Instant, true, "selected_at is an Instant");
             assert_eq(JSON.stringify(prev.quantities), '{"sword":1,"shield":1}', "each is 1");
         "#,
         );
@@ -2093,8 +2099,8 @@ nodes:
         let source = r#"
             assert_eq(lines[0].returned, undefined, "Returned value should be undefined");
             assert_eq(lines[1].returned, 42, "Returned value should be 42");
-            assert(lines[0].returned_at instanceof Date, "returned_at should be a Date");
-            assert(lines[1].returned_at instanceof Date, "returned_at should be a Date");
+            assert(lines[0].returned_at instanceof Temporal.Instant, "returned_at should be an Instant");
+            assert(lines[1].returned_at instanceof Temporal.Instant, "returned_at should be an Instant");
             assert_eq(lines[2].returned_at, undefined, "A message has no returned_at");
             assert_eq(lines[0].target, "foo", "A call target should be the node name");
             assert_eq(lines[1].target, "bar", "A call target should be the node name");
@@ -2152,7 +2158,7 @@ nodes:
             r#"
             assert_eq(lines[1].returned, 42, "The first call ran the return line");
             assert_eq(lines[2].returned, undefined, "The second call ended without returning");
-            assert(lines[2].returned_at instanceof Date, "The second call has returned");
+            assert(lines[2].returned_at instanceof Temporal.Instant, "The second call has returned");
             "#,
         );
     }
@@ -2995,6 +3001,94 @@ nodes:
         assert_eq!(
             runner.dispatch(Action::ToggleFastForward),
             Ok(Dispatched::Rejected(Rejection::Terminated(2)))
+        );
+    }
+
+    /// JavaScript reads the dialogue's time, not the wall clock: it moves only when the host
+    /// advances it, and the instants the runner gives are on the same time.
+    #[test]
+    fn javascript_reads_the_dialogue_time() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - eval: 'globalThis.start = Date.now()'
+  - id: pick
+    choice:
+      a: A
+      b: B
+  - message: done
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            const now = Date.now();
+            for (let i = 0; i < 100000; i++) {}
+            assert_eq(Date.now(), now, "the time does not move while a script runs");
+            assert_eq(now, start, "nor while no time is advanced");
+            assert_eq(new Date().getTime(), now, "new Date() is now");
+            assert_eq(Temporal.Now.instant().epochMilliseconds, now, "so is Temporal.Now");
+            "#,
+        );
+
+        runner.advance_time(std::time::Duration::from_millis(2500));
+        assert!(
+            runner
+                .dispatch(Action::Select("a".parse().unwrap()))
+                .unwrap()
+                .is_accepted()
+        );
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(Date.now() - start, 2500, "the time the host advanced");
+            assert(lines.pick.selected_at.equals(Temporal.Now.instant()), "selected now");
+            assert_eq(
+                lines.pick.selected_at.since(Temporal.Instant.fromEpochMilliseconds(start)).total("milliseconds"),
+                2500,
+                "on the time Date.now() gives",
+            );
+            "#,
+        );
+    }
+
+    /// The dialogue's time starts at the real time the engine's wall clock gives when it
+    /// starts, and runs from there as the host advances it.
+    #[test]
+    fn the_dialogue_time_starts_at_the_wall_clock() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: pick
+    choice:
+      a: A
+  - message: done
+"#
+        .parse()
+        .unwrap();
+        // 2026-01-01T00:00:00Z
+        let started_at =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600);
+        let engine = Engine::with_wall_clock(crate::Config::default(), move || started_at);
+        let mut runner = Runner::new(engine, dialogue, DialogueCtx::default()).unwrap();
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(Date.now(), 1767225600000, "the wall clock's time");
+            assert_eq(Temporal.Now.instant().toString(), "2026-01-01T00:00:00Z", "the same");
+            "#,
+        );
+
+        runner.advance_time(std::time::Duration::from_millis(1500));
+        assert!(
+            runner
+                .dispatch(Action::Select("a".parse().unwrap()))
+                .unwrap()
+                .is_accepted()
+        );
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(lines.pick.selected_at.toString(), "2026-01-01T00:00:01.5Z", "1.5 s later");
+            "#,
         );
     }
 }

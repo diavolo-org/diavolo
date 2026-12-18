@@ -588,19 +588,21 @@ Each line object has:
 | `visited_in_call` / `visited_count_in_call` | all | The same, counting only the current call's own visits: not those of an earlier call of the node, nor of its nested calls when it calls itself. |
 | `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
 | `selected` | `choice` | Selected item key, a string (`"0"` for the first item of a list choice). |
-| `selected_at` | `choice` | `Date` of the selection. |
+| `selected_at` | `choice` | `Temporal.Instant` of the selection. |
 | `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |
 | `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
-| `selected_at` | `selection` | `Date` of the commit. |
+| `selected_at` | `selection` | `Temporal.Instant` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
 | `value` | `eval` | Value of the script on the last visit: that of its last statement. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
 | `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
 | `returned` | `call` | Value returned by the called node. |
-| `returned_at` | `call` | `Date` of the return. |
+| `returned_at` | `call` | `Temporal.Instant` of the return. |
 
 Properties that have no value yet (e.g. `selected` before a selection) are `undefined`.
+
+The times (`selected_at`, `returned_at`) are on the dialogue's time, as `Temporal.Now.instant()` and `Date.now()` are: it only moves as the host advances it. An instant cannot be subtracted with `-`: take the time between two with `until`/`since`, e.g. `lines.b.selected_at.since(lines.a.selected_at).total('seconds')`, and compare them with `Temporal.Instant.compare(a, b)`.
 
 `visited`, `visited_count` and `entered_count` count every visit to the line; their `_in_call` forms count only the current call's. The other properties come from the line's latest visit by the current call of the node or by an earlier call; a node that calls itself does not see its nested calls' visits there, so after `call` returns, `returned` is what this call received.
 
