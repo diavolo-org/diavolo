@@ -1990,6 +1990,37 @@ nodes:
         );
     }
 
+    /// An `eval` line's `value` is its script's value on the latest visit, and `undefined`
+    /// before the line is visited.
+    #[test]
+    fn eval_value_is_visible_to_js() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: count
+    eval: 'globalThis.n = (globalThis.n ?? 0) + 1; n * 10'
+  - if: n < 3
+    goto: count
+  - if: lines.count.value === 30
+    message: ok
+  - id: later
+    eval: '"never yet"'
+"#
+        .parse()
+        .unwrap();
+
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert!(matches!(runner.view(), View::Message(_)));
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(lines.count.value, 30, "The latest visit's value");
+            assert_eq(lines.later.value, undefined, "An eval line not visited yet");
+            assert_eq(lines[1].value, undefined, "A goto has no value");
+            "#,
+        );
+    }
+
     #[test]
     fn a_called_node_reads_its_params() {
         let dialogue: Dialogue = r#"

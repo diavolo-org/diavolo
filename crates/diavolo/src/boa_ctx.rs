@@ -460,7 +460,12 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
-                            VisitingCounting::Eval(_state) => {}
+                            VisitingCounting::Eval(state) => {
+                                if let Some(value) = state.value(frame) {
+                                    let key = js_string!("value");
+                                    line_obj.set(key, value.clone(), true, context)?;
+                                }
+                            }
                             VisitingCounting::Goto(state) => {
                                 // As written in a dialogue file: a number for an index, a
                                 // string for an id, so `lines[target]` is the line jumped to.

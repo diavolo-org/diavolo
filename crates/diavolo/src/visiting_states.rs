@@ -6,6 +6,7 @@ use super::line_state::*;
 use super::runner::EvaluatedLine;
 use super::call_stack::{CallParams, FrameId};
 use super::call_stack::cursor::Cursor;
+use boa_engine::JsValue;
 use dialogue::{GotoTarget, LineId, LineType, NodeKey};
 
 use std::collections::HashMap;
@@ -392,6 +393,13 @@ impl ChoiceStates {
 impl SelectionStates {
     pub(crate) fn committed(&self, frame: FrameId) -> Option<&Committed> {
         self.latest(frame).and_then(|s| s.committed())
+    }
+}
+
+impl EvalStates {
+    /// The value of the script on the visit.
+    pub(crate) fn value(&self, frame: FrameId) -> Option<&JsValue> {
+        self.latest(frame).map(|s| s.value())
     }
 }
 

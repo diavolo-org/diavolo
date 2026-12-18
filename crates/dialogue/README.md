@@ -593,6 +593,7 @@ Each line object has:
 | `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
 | `selected_at` | `selection` | `Date` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
+| `value` | `eval` | Value of the script on the last visit: that of its last statement. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
 | `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
