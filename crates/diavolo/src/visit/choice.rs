@@ -132,12 +132,12 @@ mod tests {
     #[test]
     fn the_message_is_kept_if_given() {
         let state = ChoiceVisit::new(false, texts(), None, timestamp_at(1));
-        assert!(state.message().state().is_none());
+        assert!(state.message().shown().is_none());
 
         let message = EvaluatedTexts::Universal(String::new());
         let state = ChoiceVisit::new(true, texts(), Some(message), timestamp_at(1));
-        let message_state = state.message().state().unwrap();
-        assert!(message_state.initial_fast_forward);
-        assert_eq!(message_state.visited_at(), timestamp_at(1));
+        let message = state.message().shown().unwrap();
+        assert!(message.initial_fast_forward);
+        assert_eq!(message.shown_at(), timestamp_at(1));
     }
 }

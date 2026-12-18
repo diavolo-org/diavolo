@@ -152,22 +152,24 @@ impl Data {
             .expect("Line visits should exist for the current node key")
     }
 
-    /// The state of the current line's message, if it shows one: a message's, a confirm's, or
+    /// The current line's message, if it shows one: a message's, a confirm's, or
     /// a choice's or a selection's `options.message`.
-    pub(crate) fn current_message_state_mut(&mut self, nodes: &Nodes) -> Option<&mut MessageState> {
+    pub(crate) fn current_message_mut(&mut self, nodes: &Nodes) -> Option<&mut ShownMessage> {
         match self.current_line_type(nodes)? {
-            LineType::Message(_) => self.latest_visit_mut::<MessageState>(),
+            LineType::Message(_) => self
+                .latest_visit_mut::<MessageVisit>()
+                .map(MessageVisit::message_mut),
             LineType::Confirm(_) => self
                 .latest_visit_mut::<ConfirmVisit>()
-                .map(|cs| &mut cs.message_state),
+                .map(|cs| &mut cs.message),
             LineType::Choice(_) => self
                 .latest_visit_mut::<ChoiceVisit>()?
                 .message_mut()
-                .state_mut(),
+                .shown_mut(),
             LineType::Selection(_) => self
                 .latest_visit_mut::<SelectionVisit>()?
                 .message_mut()
-                .state_mut(),
+                .shown_mut(),
             _ => None,
         }
     }

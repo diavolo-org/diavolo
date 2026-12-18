@@ -1,4 +1,4 @@
-use super::super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit};
+use super::super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
 use super::super::view::View;
 use super::Runner;
 
@@ -91,12 +91,12 @@ impl Runner {
 
         match view {
             View::Message(_) => {
-                data.latest_visit_mut_or_panic::<MessageState>().skip(now);
+                data.latest_visit_mut_or_panic::<MessageVisit>().message_mut().skip(now);
                 Ok(())
             }
             View::Confirm(_) => {
                 data.latest_visit_mut_or_panic::<ConfirmVisit>()
-                    .message_state
+                    .message
                     .skip(now);
                 Ok(())
             }

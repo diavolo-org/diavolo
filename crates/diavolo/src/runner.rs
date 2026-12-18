@@ -11,7 +11,7 @@ use super::clock::Timestamp;
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
-use super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit};
+use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
 use super::store::Store;
 use super::view::View;
 use dialogue::{
@@ -481,16 +481,16 @@ impl Runner {
     /// out would otherwise move that time.
     fn settle_message(engine: &Engine, data: &mut super::data::Data, nodes: &dialogue::Nodes) {
         // No line has been visited yet (or none is left), so no message is shown.
-        if data.current_message_state_mut(nodes).is_none() {
+        if data.current_message_mut(nodes).is_none() {
             return;
         }
         let completed_at = View::new(engine, data, nodes)
             .as_message()
             .and_then(|message| message.completed_at());
         if let Some(completed_at) = completed_at {
-            if let Some(message_state) = data.current_message_state_mut(nodes) {
-                if !message_state.is_completed() {
-                    message_state.complete(completed_at);
+            if let Some(message) = data.current_message_mut(nodes) {
+                if !message.is_completed() {
+                    message.complete(completed_at);
                 }
             }
         }
@@ -518,12 +518,12 @@ impl Runner {
 
         match current_line_type {
             LineType::Message(_) => data
-                .latest_visit_mut::<MessageState>()
-                .map(|message_state| message_state.commit_fast_forward(elapsed))
+                .latest_visit_mut::<MessageVisit>()
+                .map(|visit| visit.message_mut().commit_fast_forward(elapsed))
                 .ok_or("No message visit found"),
             LineType::Confirm(_) => data
                 .latest_visit_mut::<ConfirmVisit>()
-                .map(|cs| cs.message_state.commit_fast_forward(elapsed))
+                .map(|cs| cs.message.commit_fast_forward(elapsed))
                 .ok_or("No confirm visit found"),
             LineType::Choice(_) => data
                 .latest_visit_mut::<ChoiceVisit>()

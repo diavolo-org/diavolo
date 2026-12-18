@@ -8,7 +8,30 @@ use language_tags::LanguageTag;
 
 use std::{ops::AddAssign, time::Duration};
 
-impl_visit!(MessageState, Message);
+// A message line is visited when its message is shown, so the message keeps the visit time.
+impl_visit!(MessageVisit, Message, visited_at = |s| s.message.shown_at());
+
+/// A visit to a `message` line: the message it shows.
+#[derive(Debug)]
+pub(crate) struct MessageVisit {
+    message: ShownMessage,
+}
+
+impl MessageVisit {
+    pub(crate) fn new(initial_fast_forward: bool, texts: EvaluatedTexts, now: Timestamp) -> Self {
+        Self {
+            message: ShownMessage::new(initial_fast_forward, texts, now),
+        }
+    }
+
+    pub(crate) fn message(&self) -> &ShownMessage {
+        &self.message
+    }
+
+    pub(crate) fn message_mut(&mut self) -> &mut ShownMessage {
+        &mut self.message
+    }
+}
 
 /// How far a message has gone: still typing, or completed by itself or by a skip.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -21,27 +44,34 @@ pub(crate) enum Progress {
     Skipped(Timestamp),
 }
 
+/// A message on screen, whichever line shows it (a message, a confirm, or a choice's or a
+/// selection's `options.message`): its texts, how far it has typed and its fast forward.
 #[derive(Debug)]
-pub(crate) struct MessageState {
-    visited_at: Timestamp,
+pub(crate) struct ShownMessage {
+    shown_at: Timestamp,
     texts: EvaluatedTexts,
-    /// The metrics of each language's text in `texts`, worked out when the message was visited.
+    /// The metrics of each language's text in `texts`, worked out when the message was shown.
     metrics: TextsMetrics,
     progress: Progress,
     pub total_fast_forward: Duration,
     pub initial_fast_forward: bool,
 }
 
-impl MessageState {
+impl ShownMessage {
     pub(crate) fn new(initial_fast_forward: bool, texts: EvaluatedTexts, now: Timestamp) -> Self {
         Self {
-            visited_at: now,
+            shown_at: now,
             metrics: TextsMetrics::of(&texts),
             texts,
             progress: Progress::Typing,
             total_fast_forward: Duration::default(),
             initial_fast_forward,
         }
+    }
+
+    /// When the message was shown: when its line was visited.
+    pub(crate) fn shown_at(&self) -> Timestamp {
+        self.shown_at
     }
 
     /// The text to show for `lang`, found as [`EvaluatedTexts::get`] finds it, with its
@@ -130,14 +160,26 @@ mod tests {
         clock.now()
     }
 
-    fn message(now: Timestamp) -> MessageState {
-        MessageState::new(false, EvaluatedTexts::Universal(String::new()), now)
+    fn message(now: Timestamp) -> ShownMessage {
+        ShownMessage::new(false, EvaluatedTexts::Universal(String::new()), now)
+    }
+
+    #[test]
+    fn a_message_visit_is_visited_when_its_message_is_shown() {
+        let texts = EvaluatedTexts::Universal(String::new());
+        let mut visit = MessageVisit::new(true, texts, timestamp_at(1));
+        assert_eq!(visit.visited_at(), timestamp_at(1));
+        assert_eq!(visit.message().shown_at(), timestamp_at(1));
+        assert!(visit.message().initial_fast_forward);
+
+        visit.message_mut().skip(timestamp_at(2));
+        assert_eq!(visit.message().completed_at(), Some(timestamp_at(2)));
     }
 
     #[test]
     fn starts_typing() {
         let state = message(timestamp_at(1));
-        assert_eq!(state.visited_at(), timestamp_at(1));
+        assert_eq!(state.shown_at(), timestamp_at(1));
         assert!(!state.is_completed());
         assert_eq!(state.progress, Progress::Typing);
     }
@@ -177,7 +219,7 @@ mod tests {
             (tag("ja"), "こんにちは世界".to_owned()),
         ])
         .unwrap();
-        let state = MessageState::new(false, EvaluatedTexts::Multilingual(texts), timestamp_at(1));
+        let state = ShownMessage::new(false, EvaluatedTexts::Multilingual(texts), timestamp_at(1));
         for (lang, text) in [("en", "Hello"), ("ja", "こんにちは世界"), ("fr", "Hello")] {
             let (shown, metrics) = state.text(&tag(lang));
             assert_eq!(shown, text, "{lang}");

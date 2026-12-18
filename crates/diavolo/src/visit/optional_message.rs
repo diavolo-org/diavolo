@@ -1,4 +1,4 @@
-use super::message::MessageState;
+use super::message::ShownMessage;
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
 
@@ -7,7 +7,7 @@ use std::time::Duration;
 /// The message a line may show with what it waits for (`options.message` of a choice or a
 /// selection): the same actions on it, whichever line has it.
 #[derive(Debug)]
-pub(crate) struct OptionalMessage(Option<MessageState>);
+pub(crate) struct OptionalMessage(Option<ShownMessage>);
 
 impl OptionalMessage {
     /// The message of a line visited at `now`, if it has one. `initial_fast_forward` only
@@ -17,34 +17,34 @@ impl OptionalMessage {
         message: Option<EvaluatedTexts>,
         now: Timestamp,
     ) -> Self {
-        Self(message.map(|message| MessageState::new(initial_fast_forward, message, now)))
+        Self(message.map(|message| ShownMessage::new(initial_fast_forward, message, now)))
     }
 
-    /// The message's state, if the line has one.
-    pub(crate) fn state(&self) -> Option<&MessageState> {
+    /// The message, if the line has one.
+    pub(crate) fn shown(&self) -> Option<&ShownMessage> {
         self.0.as_ref()
     }
 
-    /// The message's state, to change, if the line has one.
-    pub(crate) fn state_mut(&mut self) -> Option<&mut MessageState> {
+    /// The message, to change, if the line has one.
+    pub(crate) fn shown_mut(&mut self) -> Option<&mut ShownMessage> {
         self.0.as_mut()
     }
 
     /// Adds `duration` to the message's fast forward. Without a message there is nothing to add
     /// it to, which is not an error: fast forward may be released on any such line.
     pub(crate) fn commit_fast_forward(&mut self, duration: Duration) {
-        if let Some(message_state) = self.0.as_mut() {
-            message_state.commit_fast_forward(duration);
+        if let Some(message) = self.0.as_mut() {
+            message.commit_fast_forward(duration);
         }
     }
 
     /// Skips the message to its end.
     pub(crate) fn try_skip(&mut self, now: Timestamp) -> Result<(), MessageError> {
-        let message_state = self.0.as_mut().ok_or(MessageError::NoMessage)?;
-        if message_state.is_completed() {
+        let message = self.0.as_mut().ok_or(MessageError::NoMessage)?;
+        if message.is_completed() {
             return Err(MessageError::AlreadyCompleted);
         }
-        message_state.skip(now);
+        message.skip(now);
         Ok(())
     }
 }
@@ -92,19 +92,19 @@ mod tests {
             message.try_skip(timestamp_at(2)),
             Err(MessageError::NoMessage)
         );
-        assert!(message.state_mut().is_none());
+        assert!(message.shown_mut().is_none());
     }
 
     #[test]
     fn commit_fast_forward_adds_to_the_message_only_if_there_is_one() {
         let mut message = OptionalMessage::new(false, None, timestamp_at(1));
         message.commit_fast_forward(Duration::from_secs(1));
-        assert!(message.state().is_none());
+        assert!(message.shown().is_none());
 
         let mut message = some_message();
         message.commit_fast_forward(Duration::from_secs(1));
         message.commit_fast_forward(Duration::from_secs(2));
-        let state = message.state().unwrap();
+        let state = message.shown().unwrap();
         assert_eq!(state.total_fast_forward, Duration::from_secs(3));
     }
 
@@ -113,7 +113,7 @@ mod tests {
         let mut message = some_message();
         assert_eq!(message.try_skip(timestamp_at(2)), Ok(()));
         assert_eq!(
-            message.state().unwrap().completed_at(),
+            message.shown().unwrap().completed_at(),
             Some(timestamp_at(2))
         );
         assert_eq!(

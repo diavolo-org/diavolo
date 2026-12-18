@@ -1,7 +1,7 @@
 use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use crate::engine::config::TypingConfig;
-use crate::visit::{MessageState, Visit};
+use crate::visit::ShownMessage;
 use dialogue::{MessageKind, TypingSpeedFactor};
 use language_tags::LanguageTag;
 
@@ -30,7 +30,7 @@ pub enum MessageLifecycle {
 }
 
 impl MessageLifecycle {
-    /// How far the message of `message_state`, shown in `language` on a line whose `speed`
+    /// How far the message of `shown`, shown in `language` on a line whose `speed`
     /// option is `line_speed`, has gone at `now`, with fast forward held since `fast_forward`
     /// if it is: the characters typed so far, or when it completed, by a skip or by typing its
     /// whole text out.
@@ -38,35 +38,35 @@ impl MessageLifecycle {
     /// When it typed out is worked out from the typing speed, not stamped when it is first
     /// seen, so it does not depend on how often the host updates the view.
     pub(crate) fn at(
-        message_state: &MessageState,
+        shown: &ShownMessage,
         typing: &TypingConfig,
         language: &LanguageTag,
         line_speed: TypingSpeedFactor,
         now: Timestamp,
         fast_forward: Option<Timestamp>,
     ) -> Self {
-        if let Some(completed_at) = message_state.completed_at() {
+        if let Some(completed_at) = shown.completed_at() {
             return Self::Completed(completed_at);
         }
 
-        let (_, metrics) = message_state.text(language);
-        let visited_at = message_state.visited_at();
+        let (_, metrics) = shown.text(language);
+        let shown_at = shown.shown_at();
         let factor = typing.fast_forward_factor();
-        let start_delay = if message_state.initial_fast_forward {
+        let start_delay = if shown.initial_fast_forward {
             Duration::ZERO
         } else {
             typing.start_delay()
         };
         let chars_per_second = typing.chars_per_second(metrics, language, *line_speed);
 
-        let mut total_fast_forward = message_state.total_fast_forward;
+        let mut total_fast_forward = shown.total_fast_forward;
         if let Some(start) = fast_forward {
             total_fast_forward += now.since(start);
         }
 
         // Fast-forwarded time counts `fast_forward_factor` times: once as elapsed time, and
         // `fast_forward_factor - 1` more times here.
-        let effective_elapsed = (now.since(visited_at) + total_fast_forward.mul_f32(factor - 1.0))
+        let effective_elapsed = (now.since(shown_at) + total_fast_forward.mul_f32(factor - 1.0))
             .saturating_sub(start_delay);
         let visible_chars = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
 
@@ -74,7 +74,7 @@ impl MessageLifecycle {
             return Self::Typing { visible_chars };
         }
         if metrics.chars == 0 {
-            return Self::Completed(visited_at);
+            return Self::Completed(shown_at);
         }
 
         // The typing time the whole text takes, counted like `effective_elapsed` before the
@@ -84,12 +84,12 @@ impl MessageLifecycle {
         // Fast forward committed to the message has been taken into account by now: it is only
         // committed after the message has been completed if it typed out (see
         // `Runner::settle_message`), so the message typed out after it was.
-        let committed = message_state.total_fast_forward.as_secs_f64() * (factor - 1.0);
+        let committed = shown.total_fast_forward.as_secs_f64() * (factor - 1.0);
         let typed_at = |since_visit: f64| {
             Duration::try_from_secs_f64(since_visit.max(0.0))
-                .map_or(now, |since_visit| visited_at.after(since_visit))
+                .map_or(now, |since_shown| shown_at.after(since_shown))
         };
-        let completed_at = match fast_forward.map(|start| start.since(visited_at).as_secs_f64()) {
+        let completed_at = match fast_forward.map(|start| start.since(shown_at).as_secs_f64()) {
             // Typed out in fast forward: from its start, the typing goes `factor` times as fast.
             Some(start) if start + committed < needed => {
                 typed_at(start + (needed - start - committed) / factor)
@@ -97,7 +97,7 @@ impl MessageLifecycle {
             _ => typed_at(needed - committed),
         };
 
-        Self::Completed(completed_at.clamp(visited_at, now))
+        Self::Completed(completed_at.clamp(shown_at, now))
     }
 }
 

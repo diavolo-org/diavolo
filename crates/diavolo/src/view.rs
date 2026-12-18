@@ -13,7 +13,7 @@ use selection::SelectionStatus;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::visit::{ChoiceVisit, ConfirmVisit, MessageState, SelectionVisit, Visit};
+use super::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit, ShownMessage, Visit};
 use super::visit_log::ShownVisit;
 
 use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
@@ -56,7 +56,7 @@ impl View {
         // own kind, which the runner makes when it visits the line.
         match (line_type, data.shown_visit()) {
             (LineType::Message(message), Some(ShownVisit::Message(state))) => {
-                View::Message(Self::message_view(engine, data, message, state))
+                View::Message(Self::message_view(engine, data, message, state.message()))
             }
             (LineType::Confirm(confirm), Some(ShownVisit::Confirm(state))) => {
                 View::Confirm(Self::confirm_view(engine, data, confirm, state))
@@ -90,7 +90,7 @@ impl View {
         engine: &Engine,
         data: &Data,
         message: &Message,
-        message_state: &MessageState,
+        shown: &ShownMessage,
     ) -> MessageView {
         let config = engine.config();
         let language = config.language();
@@ -102,14 +102,14 @@ impl View {
                 .expect("actor for the message owner should exist")
                 .view_actor(language)
         });
-        let (text, _) = message_state.text(language);
+        let (text, _) = shown.text(language);
         let line_speed = message
             .options
             .as_ref()
             .and_then(|options| options.speed)
             .unwrap_or_default();
         let lifecycle = MessageLifecycle::at(
-            message_state,
+            shown,
             config.typing(),
             language,
             line_speed,
@@ -134,7 +134,7 @@ impl View {
                 response_texts.no.get(language).to_owned(),
             )
         });
-        let message_view = Self::message_view(engine, data, &confirm.message, &cs.message_state);
+        let message_view = Self::message_view(engine, data, &confirm.message, &cs.message);
 
         ConfirmView::new(cs.confirmed, responses, message_view)
     }
@@ -152,7 +152,7 @@ impl View {
         let selected = cs.selected().map(|s| s.choice_key.clone());
         let message = options
             .and_then(|options| options.message.as_ref())
-            .zip(cs.message().state())
+            .zip(cs.message().shown())
             .map(|(message, state)| Self::message_view(engine, data, message, state));
 
         // The timeout counts from when the message completed, or from the visit without one.
@@ -196,7 +196,7 @@ impl View {
             .collect();
         let message = selection
             .message()
-            .zip(ss.message().state())
+            .zip(ss.message().shown())
             .map(|(message, state)| Self::message_view(engine, data, message, state));
         let status = if ss.committed().is_some() {
             SelectionStatus::Committed

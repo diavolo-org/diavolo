@@ -13,7 +13,7 @@ pub(crate) use choice::ChoiceVisit;
 pub(crate) use confirm::ConfirmVisit;
 pub(crate) use eval::EvalVisit;
 pub(crate) use goto::GotoVisit;
-pub(crate) use message::MessageState;
+pub(crate) use message::{MessageVisit, ShownMessage};
 pub(crate) use r#return::ReturnVisit;
 pub(crate) use selection::SelectionVisit;
 pub use selection::TotalRange;

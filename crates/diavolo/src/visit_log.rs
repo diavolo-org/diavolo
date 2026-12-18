@@ -54,7 +54,7 @@ impl VisitLog {
 
         let index = match line_visits {
             LineVisits::Message(visits) => {
-                visits.push(frame, MessageState::new(
+                visits.push(frame, MessageVisit::new(
                     initial_fast_forward,
                     evaluated_line.into_message_or_panic(),
                     now,
@@ -190,7 +190,7 @@ impl DerefMut for NodeVisits {
 /// Every visit to one line, kept as the visits of its line type (an `exit` line keeps none).
 #[derive(Debug)]
 pub(crate) enum LineVisits {
-    Message(VisitsOf<MessageState>),
+    Message(VisitsOf<MessageVisit>),
     Choice(VisitsOf<ChoiceVisit>),
     Selection(VisitsOf<SelectionVisit>),
     Confirm(VisitsOf<ConfirmVisit>),
@@ -204,7 +204,7 @@ pub(crate) enum LineVisits {
 /// The visit to a line that is shown, as the visit of its line type: what a view is made from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ShownVisit<'a> {
-    Message(&'a MessageState),
+    Message(&'a MessageVisit),
     Confirm(&'a ConfirmVisit),
     Choice(&'a ChoiceVisit),
     Selection(&'a SelectionVisit),
@@ -274,7 +274,7 @@ impl LineVisits {
 impl From<&LineType> for LineVisits {
     fn from(line_type: &LineType) -> Self {
         match line_type {
-            LineType::Message(_) => LineVisits::Message(MessageStates::default()),
+            LineType::Message(_) => LineVisits::Message(MessageVisits::default()),
             LineType::Confirm(_) => LineVisits::Confirm(ConfirmVisits::default()),
             LineType::Choice(_) => LineVisits::Choice(ChoiceVisits::default()),
             LineType::Selection(_) => LineVisits::Selection(SelectionVisits::default()),
@@ -352,7 +352,7 @@ impl<T: Visit> VisitsOf<T> {
     }
 }
 
-type MessageStates = VisitsOf<MessageState>;
+type MessageVisits = VisitsOf<MessageVisit>;
 type ConfirmVisits = VisitsOf<ConfirmVisit>;
 type ChoiceVisits = VisitsOf<ChoiceVisit>;
 type SelectionVisits = VisitsOf<SelectionVisit>;
