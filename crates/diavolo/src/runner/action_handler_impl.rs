@@ -71,7 +71,7 @@ impl Runner {
 
         if !state_machine.is_fast_forward() {
             tracing::debug!("Enter fast forward");
-            state_machine.fast_forward.replace(now);
+            state_machine.enter_fast_forward(now);
         } else {
             tracing::debug!("Release fast forward");
             Self::try_commit_fast_forward(

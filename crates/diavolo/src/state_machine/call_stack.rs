@@ -108,6 +108,11 @@ impl CallStack {
         &self.last().cursor
     }
 
+    /// The current frame's cursor, `None` if no node is running.
+    pub(crate) fn try_cursor(&self) -> Option<&Cursor> {
+        self.frames.last().map(|frame| &frame.cursor)
+    }
+
     pub(crate) fn current_frame_id(&self) -> FrameId {
         self.last().id
     }

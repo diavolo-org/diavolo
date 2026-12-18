@@ -233,7 +233,7 @@ impl Runner {
                 };
             }
 
-            if data.state_machine.is_last_line(&self.dialogue.nodes()) {
+            if data.state_machine.has_no_next_line(&self.dialogue.nodes()) {
                 tracing::debug!("Cannot advance further, returning to caller");
                 // Ending without a `return` line run in this call returns `undefined`.
                 data.ret(JsValue::undefined());
@@ -508,15 +508,13 @@ impl Runner {
     ) -> Result<(), Box<dyn std::error::Error>> {
         Self::settle_message(engine, data, nodes);
         let now = data.clock.now();
-        let fast_forward = &mut data.state_machine.fast_forward;
+        let state_machine = &mut data.state_machine;
 
         // Re-entering keeps fast forward on, counting from `now`; otherwise it is released.
         let start = if re_enter {
-            fast_forward
-                .as_mut()
-                .map(|start| std::mem::replace(start, now))
+            state_machine.restart_fast_forward(now)
         } else {
-            fast_forward.take()
+            state_machine.release_fast_forward()
         }
         .ok_or("Not in fast forward state")?;
         let elapsed = now.since(start);

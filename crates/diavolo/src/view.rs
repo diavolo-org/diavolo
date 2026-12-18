@@ -108,7 +108,7 @@ impl View {
             language,
             line_speed,
             data.clock.now(),
-            data.state_machine.fast_forward,
+            data.state_machine.fast_forward_since(),
         );
 
         MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
