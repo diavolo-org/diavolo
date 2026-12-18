@@ -5,12 +5,13 @@ pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTex
 use super::arg_value::ArgValue;
 use super::clock::Clock;
 use super::data::Data;
+use super::engine::Engine;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
 };
 
-use boa_engine::object::IntegrityLevel;
 use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
@@ -176,10 +177,12 @@ impl BoaCtx {
 
     /// Defines the runtime globals. `language` is the engine's: `actors` gives names in it,
     /// but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in that one.
+    /// `realtime` reads the real time from `engine`'s wall clock.
     pub(crate) fn define_properties(
         &mut self,
         data: Rc<RefCell<Data>>,
         language: LanguageTag,
+        engine: Engine,
     ) -> JsResult<()> {
         let lines_getter = Self::lines_getter(data.clone(), false);
         // Only `self` has `entered_count`, so it reads lines built with it.
@@ -191,14 +194,48 @@ impl BoaCtx {
         let params_getter = Self::params_getter(data);
 
         // The names come from `dialogue`, which keeps params from taking them.
-        let [lines, self_, prev, next, actors, params] = dialogue::RUNTIME_GLOBALS;
+        let [lines, self_, prev, next, actors, params, realtime] = dialogue::RUNTIME_GLOBALS;
         Self::define_property(&mut self.context, lines, lines_getter)?;
         Self::define_property(&mut self.context, self_, self_getter)?;
         Self::define_property(&mut self.context, prev, prev_getter)?;
         Self::define_property(&mut self.context, next, next_getter)?;
         Self::define_property(&mut self.context, actors, actors_getter)?;
         Self::define_property(&mut self.context, params, params_getter)?;
+        self.define_realtime(realtime, engine)?;
 
+        Ok(())
+    }
+
+    /// `realtime`: a frozen object whose `now()` gives the real time, as the host's
+    /// [`WallClock`](crate::WallClock) tells it, as a `Temporal.Instant` (in milliseconds, as
+    /// `Temporal.Now.instant()`). Unlike the dialogue's time, it moves while a script runs.
+    fn define_realtime(&mut self, name: &str, engine: Engine) -> JsResult<()> {
+        // SAFETY: the closure holds no GC-managed value, only the engine.
+        let now = unsafe {
+            NativeFunction::from_closure(
+                move |_this: &JsValue,
+                      _args: &[JsValue],
+                      context: &mut Context|
+                      -> JsResult<JsValue> {
+                    let now = crate::clock::epoch_millis(engine.wall_clock().now());
+                    Self::create_instant(now, context)
+                },
+            )
+        };
+        let realtime = ObjectInitializer::new(&mut self.context)
+            .function(now, js_string!("now"), 0)
+            .build();
+        realtime.set_integrity_level(IntegrityLevel::Frozen, &mut self.context)?;
+        self.context.global_object().define_property_or_throw(
+            js_string!(name),
+            PropertyDescriptor::builder()
+                .value(realtime)
+                .writable(false)
+                .enumerable(true)
+                .configurable(false)
+                .build(),
+            &mut self.context,
+        )?;
         Ok(())
     }
 
@@ -621,6 +658,7 @@ mod tests {
             .define_properties(
                 Rc::new(RefCell::new(Data::default())),
                 "en".parse().unwrap(),
+                Engine::default(),
             )
             .unwrap();
         for name in dialogue::RUNTIME_GLOBALS {

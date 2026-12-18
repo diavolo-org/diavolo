@@ -217,7 +217,7 @@ impl Runner {
 
         let language = self.store.engine.config().language().clone();
         self.boa_ctx
-            .define_properties(self.store.data.clone(), language)
+            .define_properties(self.store.data.clone(), language, self.store.engine.clone())
             .map_err(RunError::from)?;
 
         let types = std::rc::Rc::new(self.dialogue.types().clone());
@@ -3088,6 +3088,41 @@ nodes:
         runner.boa_ctx.eval_for_assert(
             r#"
             assert_eq(lines.pick.selected_at.toString(), "2026-01-01T00:00:01.5Z", "1.5 s later");
+            "#,
+        );
+    }
+
+    /// `realtime.now()` reads the engine's wall clock each time, apart from the dialogue's
+    /// time, which stays still.
+    #[test]
+    fn realtime_reads_the_wall_clock() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{Duration, SystemTime};
+
+        let dialogue: Dialogue = "nodes:\n  main:\n  - message: hi\n".parse().unwrap();
+        // 2026-01-01T00:00:00Z, and a second later on each read.
+        let reads = std::sync::Arc::new(AtomicU64::new(0));
+        let engine = Engine::with_wall_clock(crate::Config::default(), {
+            let reads = reads.clone();
+            move || {
+                let read = reads.fetch_add(1, Ordering::Relaxed);
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600 + read)
+            }
+        });
+        let mut runner = Runner::new(engine, dialogue, DialogueCtx::default()).unwrap();
+        // The runner read it once, as the dialogue's start.
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            const a = realtime.now();
+            const b = realtime.now();
+            assert(a instanceof Temporal.Instant, "an Instant");
+            assert_eq(a.toString(), "2026-01-01T00:00:01Z", "the wall clock's time");
+            assert_eq(b.since(a).total("seconds"), 1, "read again on each call");
+            assert_eq(a.toZonedDateTimeISO("UTC").hour, 0, "in a time zone");
+            assert_eq(Temporal.Now.instant().toString(), "2026-01-01T00:00:00Z", "the dialogue's time stays");
+            realtime.now = () => 0;
+            assert_eq(typeof realtime.now(), "object", "realtime is frozen");
             "#,
         );
     }

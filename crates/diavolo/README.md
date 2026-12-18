@@ -96,7 +96,7 @@ Args that do not match the declaration are rejected with an `ArgsError`, by `Run
 
 ## Configuration
 
-Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. `Engine::new` reads the real time from the system (`SystemClock`, which also works on the web); give your own `WallClock`, or any `Fn() -> SystemTime`, with `Engine::with_wall_clock`, e.g. a fixed time so that tests see the same dates every run. A dialogue reads it once, when it starts: that is the date its time starts at. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports. Setters that take a number check it and return an `InvalidConfigValue` for a value out of range:
+Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. `Engine::new` reads the real time from the system (`SystemClock`, which also works on the web); give your own `WallClock`, or any `Fn() -> SystemTime`, with `Engine::with_wall_clock`, e.g. a fixed time so that tests see the same dates every run. A dialogue reads it once, when it starts: that is the date its time starts at. Its JavaScript reads it again on each `realtime.now()`. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports. Setters that take a number check it and return an `InvalidConfigValue` for a value out of range:
 
 ```rust
 use diavolo::language_tags::LanguageTag;

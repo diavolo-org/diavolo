@@ -137,12 +137,12 @@
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
     "paramName": {
-      "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params) or a built-in global (Date, Math, undefined, ...).",
+      "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params, realtime) or a built-in global (Date, Math, undefined, ...).",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
       "not": {
         "enum": [
-          "lines", "self", "prev", "next", "actors", "params",
+          "lines", "self", "prev", "next", "actors", "params", "realtime",
           "await", "break", "case", "catch", "class", "const", "continue", "debugger",
           "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
           "for", "function", "if", "implements", "import", "in", "instanceof", "interface",

@@ -120,6 +120,7 @@ mod tests {
             "self",
             "prev",
             "next",
+            "realtime",
             "undefined",
             "NaN",
             "Date",

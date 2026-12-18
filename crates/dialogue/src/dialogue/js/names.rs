@@ -1,9 +1,12 @@
 //! Rules for names that a dialogue's JavaScript expressions refer to.
 
 /// Globals the runner defines in every dialogue's JavaScript context, in this order:
-/// `lines`, `self` (the current line), `prev`, `next`, `actors` (the actors the host gave) and
-/// `params` (the args the current node was called with).
-pub const RUNTIME_GLOBALS: [&str; 6] = ["lines", "self", "prev", "next", "actors", "params"];
+/// `lines`, `self` (the current line), `prev`, `next`, `actors` (the actors the host gave),
+/// `params` (the args the current node was called with) and `realtime` (the real time, as the
+/// host tells it).
+pub const RUNTIME_GLOBALS: [&str; 7] = [
+    "lines", "self", "prev", "next", "actors", "params", "realtime",
+];
 
 /// Words that cannot name a variable in JavaScript: the reserved words, the literals
 /// `true`/`false`/`null`, the words reserved in strict mode, and `await`.

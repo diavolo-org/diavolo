@@ -125,7 +125,7 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 
 Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
 
-Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
+Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`, `realtime`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
 
 ### Compound types
 
@@ -577,6 +577,7 @@ These globals are available:
 | `prev` | The previous line in the current node. |
 | `next` | The next line in the current node. |
 | `actors` | The actors the host gave, by actor ID (`actors[1]`), each with `id`, `name` and, if the host gave one, `data` (its own data about the actor, e.g. `actors[1].data.portrait`). In the text of one language `name` is the name in that language; elsewhere it is the name in the engine's language. Read-only. |
+| `realtime` | The real time: `realtime.now()` gives it as a `Temporal.Instant`, as the host's clock tells it now (in milliseconds). Unlike `Temporal.Now` and `Date.now()`, which give the dialogue's time, it moves while the game is paused and while a script runs, so it differs from run to run: it is for what really depends on the time of day or the date (`realtime.now().toZonedDateTimeISO('UTC').hour`), not for timing the dialogue. Read-only. |
 
 Each line object has:
 

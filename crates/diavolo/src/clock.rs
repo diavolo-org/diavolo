@@ -82,11 +82,17 @@ impl Clock {
     /// The milliseconds since the Unix epoch of `timestamp`, as JS dates and instants are made
     /// of.
     pub(crate) fn epoch_millis(&self, timestamp: Timestamp) -> i64 {
-        let since_epoch = self
-            .to_system_time(timestamp)
-            .duration_since(UNIX_EPOCH)
-            .expect("the dialogue started after the Unix epoch");
-        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
+        epoch_millis(self.to_system_time(timestamp))
+    }
+}
+
+/// The milliseconds since the Unix epoch of `time`, negative before it: a host's
+/// [`WallClock`](crate::WallClock) may give any time.
+pub(crate) fn epoch_millis(time: SystemTime) -> i64 {
+    let millis = |duration: Duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => millis(after),
+        Err(before) => -millis(before.duration()),
     }
 }
 
@@ -106,6 +112,15 @@ impl boa_engine::context::Clock for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_before_the_epoch_is_negative() {
+        assert_eq!(
+            epoch_millis(UNIX_EPOCH - Duration::from_millis(1500)),
+            -1500
+        );
+        assert_eq!(epoch_millis(UNIX_EPOCH + Duration::from_millis(1500)), 1500);
+    }
 
     #[test]
     fn a_clone_shares_the_time() {
