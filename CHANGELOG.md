@@ -6,7 +6,7 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
-## 0.0.1 - 2026-12-26
+## 0.0.1 - 2026-12-27
 
 The first release, for trying diavolo out. Any 0.0.x may break the Rust API and the dialogue
 format.
