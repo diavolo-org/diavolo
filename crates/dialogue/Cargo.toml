@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Data model, YAML format and JSON Schema for diavolo dialogue scripts"
+keywords = ["dialogue", "gamedev", "yaml", "parser"]
+categories = ["game-development", "parser-implementations"]
 
 [dependencies]
 thiserror.workspace = true

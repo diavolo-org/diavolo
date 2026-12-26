@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Bevy plugin for running diavolo dialogues"
+keywords = ["bevy", "dialogue", "gamedev", "plugin"]
+categories = ["game-development"]
 
 [features]
 default = ["asset", "input"]

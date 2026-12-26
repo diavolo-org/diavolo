@@ -146,7 +146,8 @@ one:
 - a new [format version](crates/dialogue/README.md#format-version) of dialogue files, with its
   number, and while that is the draft `0.0`, any change to the format that can break a file
 - a raised `rust-version`
-- a raised dependency whose types are part of a crate's API, such as `bevy` in `bevy-diavolo`
+- a raised dependency whose types are part of a crate's API, such as `bevy` in `bevy-diavolo`,
+  whose README lists the versions that go together
 
 Nothing in CI asks for an entry.
 

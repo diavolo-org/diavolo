@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "The `diavolo` command: play dialogue files in a terminal and print their JSON Schema"
+keywords = ["dialogue", "gamedev", "cli", "tui", "yaml"]
+categories = ["command-line-utilities", "game-development"]
 
 [[bin]]
 name = "diavolo"
