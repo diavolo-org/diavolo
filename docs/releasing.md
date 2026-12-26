@@ -1,8 +1,5 @@
 # Releasing
 
-Status: nothing is released yet, and [`release.yml`](../.github/workflows/release.yml) has not
-run on GitHub. The [repository settings](#setting-up-the-repository) are made.
-
 A release publishes every crate of the workspace except `xtask` to crates.io, tags the commit
 `v<version>`, and makes a GitHub release of the version's changelog section. There are no
 binaries: the `diavolo` command is installed with `cargo install diavolo-cli`.
@@ -110,23 +107,25 @@ vulnerability, and gets its branch then:
 Before 0.1 there are no older lines: a defect of 0.0.1 is fixed in 0.0.2. Workflows run as they
 are on the branch, and the daily advisory check and Dependabot look at `main` alone.
 
-## The first release
+## A release with a new crate
 
-crates.io sets up trusted publishing for crates that exist, so the first version is published by
-hand. Check these steps against crates.io's documentation when doing them.
+The workflow publishes with crates.io's trusted publishing, which is set up for crates that
+exist. A version that brings a new crate is therefore published by hand, whole, since the other
+crates may depend on the new one. 0.0.1, the first release, was made this way. Check these steps
+against crates.io's documentation when doing them.
 
-1. Prepare and merge the release as above, for 0.0.1: the version is already right, so only the
-   changelog changes, and `README.md` and `crates/cli/README.md`, which say that nothing is
-   published.
-2. On crates.io, create an API token with the `publish-new` scope alone, limited to `diavolo*`
-   and `bevy-diavolo`, that expires the next day. Do not store it.
+1. Prepare and merge the release as [above](#making-a-release), and try it with `dry-run`.
+2. On crates.io, create an API token with the scopes `publish-new` and `publish-update`, limited
+   to `diavolo*` and `bevy-diavolo` (and the new crate, if its name is neither), that expires the
+   next day. Do not store it.
 3. From a clean checkout of the commit CI passed on, with the token in `CARGO_REGISTRY_TOKEN`,
-   run `cargo publish --workspace --locked`. crates.io limits how fast new crates are published:
-   if it stops, wait, and run it again with `--exclude` for each crate already published.
+   run `cargo publish --workspace --locked`. crates.io
+   [limits](https://crates.io/docs/rate-limits) how fast crates are published, new ones above
+   all: if it stops, wait, and run it again with `--exclude` for each crate already published.
 4. Revoke the token.
-5. For each crate on crates.io, add a trusted publisher: GitHub, `diavolo-org/diavolo`, workflow
-   `release.yml`, environment `release`. Add a team of the organization as an owner, so that the
-   crates do not depend on one account.
+5. For each new crate on crates.io, add a trusted publisher: GitHub, `diavolo-org/diavolo`,
+   workflow `release.yml`, environment `release`. Add a team of the organization as an owner, so
+   that the crate does not depend on one account.
 6. Run the Release workflow with `release` on the same commit, before anything else is merged. It
    finds every crate published, and only makes the tag and the GitHub release.
 
