@@ -12,9 +12,9 @@
       "type": "string"
     },
     "version": {
-      "description": "Format version the file is written in, MAJOR.MINOR as a quoted string ('1.0', not 1.0). A parser reads every MINOR of its MAJOR up to its own: declare the version whose features the file uses, so that an older parser reports it is too old. Optional.",
+      "description": "Format version the file is written in, MAJOR.MINOR as a quoted string ('0.0', not 0.0). A parser reads every MINOR of its MAJOR up to its own: declare the version whose features the file uses, so that an older parser reports it is too old. 0.0 is a draft, which may change without a new number. Optional.",
       "type": "string",
-      "enum": ["1.0"]
+      "enum": ["0.0"]
     },
     "name": {
       "description": "Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace.",

@@ -1,6 +1,6 @@
 # A short dialogue that plays on its own, with no actors or args.
 # yaml-language-server: $schema=https://raw.githubusercontent.com/diavolo-org/diavolo/refs/heads/main/crates/dialogue/schema/dialogue.schema.json
-version: '1.0'
+version: '0.0'
 name: The Riddle Gate
 nodes:
   main:

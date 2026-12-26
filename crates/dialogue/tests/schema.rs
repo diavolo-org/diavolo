@@ -110,7 +110,7 @@ fn valid_cases_are_accepted() {
             "$schema",
             "$schema: https://example.com/dialogue.schema.json\nnodes:\n  main: []\n".into(),
         ),
-        ("version", "version: '1.0'\nnodes:\n  main: []\n".into()),
+        ("version", "version: '0.0'\nnodes:\n  main: []\n".into()),
         (
             "node with params, called with args",
             "nodes:\n  main:\n  - call: greet\n    args:\n      name: player\n      times: 2\n      loud: null\n  greet:\n    params:\n      name: string\n      times: integer\n      loud: boolean\n    lines:\n    - message: hi\n".into(),
@@ -366,10 +366,10 @@ fn invalid_cases_are_rejected() {
         ("name null", "name: null\nnodes:\n  main: []\n".into()),
         ("name empty value", "name:\nnodes:\n  main: []\n".into()),
         ("$schema null", "$schema: ~\nnodes:\n  main: []\n".into()),
-        // YAML reads an unquoted `1.0` as a number.
+        // YAML reads an unquoted `0.0` as a number.
         (
             "version number",
-            "version: 1.0\nnodes:\n  main: []\n".into(),
+            "version: 0.0\nnodes:\n  main: []\n".into(),
         ),
         ("version null", "version: ~\nnodes:\n  main: []\n".into()),
         (
@@ -378,11 +378,11 @@ fn invalid_cases_are_rejected() {
         ),
         (
             "version newer minor",
-            "version: '1.1'\nnodes:\n  main: []\n".into(),
+            "version: '0.1'\nnodes:\n  main: []\n".into(),
         ),
         (
             "version newer major",
-            "version: '2.0'\nnodes:\n  main: []\n".into(),
+            "version: '1.0'\nnodes:\n  main: []\n".into(),
         ),
         (
             "version leading zero",
