@@ -144,7 +144,7 @@ one:
 
 - a breaking change to a crate's API, and what to do about it
 - a new [format version](crates/dialogue/README.md#format-version) of dialogue files, with its
-  number
+  number, and while that is the draft `0.0`, any change to the format that can break a file
 - a raised `rust-version`
 - a raised dependency whose types are part of a crate's API, such as `bevy` in `bevy-diavolo`
 

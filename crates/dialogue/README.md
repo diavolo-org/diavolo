@@ -33,7 +33,7 @@ A village shop that uses every line type and most options: types and params, nod
 <!-- allow-non-english: shows multilingual texts -->
 ```yaml
 $schema: ./dialogue.schema.json
-version: '1.0'
+version: '0.0'
 name: Village shop
 actor:
   count: 2  # 0: the player, 1: the shopkeeper
@@ -193,7 +193,7 @@ nodes:
 | Key | Required | Description |
 |---|---|---|
 | `$schema` | no | URL or path of the JSON Schema the file follows. Editor hint only; kept on round-trip, otherwise ignored. |
-| `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '1.0'`. See [Format version](#format-version). |
+| `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '0.0'`. See [Format version](#format-version). |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
 | `types` | no | Record types the params use by name, in declaration order. See [Compound types](#compound-types). |
@@ -202,11 +202,13 @@ nodes:
 
 ## Format version
 
-`version` declares which version of this format the file is written in. A new MINOR only adds to the format (a key, a line type, an option); a new MAJOR may change what a file means. A parser reads every file of its MAJOR up to its own MINOR, so declare the version whose features the file uses: a parser too old for it then says so (`format version 1.3 is not supported: this diavolo reads 1.0 to 1.0; update diavolo to read this file`) instead of failing on a key it does not know. A file with no `version` is read as any version the parser reads.
+`version` declares which version of this format the file is written in. A new MINOR only adds to the format (a key, a line type, an option); a new MAJOR may change what a file means. A parser reads every file of its MAJOR up to its own MINOR, so declare the version whose features the file uses: a parser too old for it then says so (`format version 0.3 is not supported: this diavolo reads 0.0 to 0.0; update diavolo to read this file`) instead of failing on a key it does not know. A file with no `version` is read as any version the parser reads.
 
-The current format version is `1.0`. It is versioned apart from the crates: a crate release changes it only when the format changes.
+The current format version is `0.0`, a draft to which the rules above do not apply yet: the format may change in any way without a new number. A file made for an earlier draft may be refused, or read with another meaning, and its `version` cannot tell. The [changelog](https://github.com/diavolo-org/diavolo/blob/main/CHANGELOG.md) lists each change to the draft.
 
-Quote it: YAML reads `1.0` as the number 1, and `1.10` as `1.1`.
+It is versioned apart from the crates: a crate release changes it only when the format changes.
+
+Quote it: YAML reads `0.0` as the number 0, and `1.10` as `1.1`.
 
 ## Names
 

@@ -24,11 +24,15 @@ binaries: the `diavolo` command is installed with `cargo install diavolo-cli`.
 ### The format version is another number
 
 Dialogue files declare a [format version](../crates/dialogue/README.md#format-version)
-(`version: '1.0'`), which says what the file may contain. It is versioned apart from the
+(`version: '0.0'`), which says what the file may contain. It is versioned apart from the
 crates:
 
 - It is raised by the change that changes the format, not by a release. Releasing the crates
   does not raise it, and neither does reaching crate version 1.0.
+- It is `0.0` for now: a draft, which changes without being raised. Each change to it that can
+  break a file has a changelog entry, which says so first when a file would still be read but
+  mean something else. Whether it becomes `1.0` is decided before crate version 0.1.0. If it
+  becomes `0.1` instead, `FormatVersion` has to stop reading earlier MINORs of MAJOR 0 first.
 - Never tell from a crate version which files it reads. The changelog says which release
   brought a format version.
 - What it asks of the release that brings it:
@@ -36,6 +40,7 @@ crates:
 | Format | Crates |
 |---|---|
 | Unchanged | Any release |
+| Draft `0.0` changed | Any 0.0.x; from 0.1, a release that may break |
 | New MINOR: files made for the old one still read the same | A minor release, or any 0.0.x: a patch release only fixes |
 | New MAJOR: a file may mean something else | A release that may break |
 

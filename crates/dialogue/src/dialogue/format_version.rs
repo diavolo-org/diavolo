@@ -1,4 +1,4 @@
-//! The format version a dialogue file declares (`version: '1.0'`).
+//! The format version a dialogue file declares (`version: '0.0'`).
 
 use super::de::strict::StringOf;
 
@@ -14,6 +14,9 @@ use std::str::FromStr;
 /// it uses, so that a parser too old for it says so instead of failing on a key it does not
 /// know.
 ///
+/// `0.0` is the exception: a draft, which may change in any way without a new number. Files
+/// made for it may stop being read, or mean something else, with any release.
+///
 /// Every value is one this parser reads: parsing a version it does not read fails with
 /// [`UnsupportedVersionError`].
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
@@ -24,7 +27,7 @@ pub struct FormatVersion {
 
 impl FormatVersion {
     /// The latest version this parser reads.
-    pub const CURRENT: FormatVersion = FormatVersion { major: 1, minor: 0 };
+    pub const CURRENT: FormatVersion = FormatVersion { major: 0, minor: 0 };
 
     /// The MAJOR part: a new one may change what a file means.
     pub fn major(self) -> u32 {
@@ -169,12 +172,12 @@ mod tests {
 
     #[test]
     fn parses_the_supported_versions_only() {
-        assert_eq!("1.0".parse(), Ok(FormatVersion::CURRENT));
+        assert_eq!("0.0".parse(), Ok(FormatVersion::CURRENT));
         assert_eq!(
             FormatVersion::supported().collect::<Vec<_>>(),
             [FormatVersion::CURRENT]
         );
-        for text in ["1.1", "2.0", "0.9"] {
+        for text in ["0.1", "1.0", "1.1"] {
             assert!(
                 matches!(
                     text.parse::<FormatVersion>(),
@@ -212,48 +215,43 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_version_says_whether_to_update() {
-        let newer = "1.3".parse::<FormatVersion>().unwrap_err();
+    fn a_newer_version_says_to_update() {
+        let newer = "0.3".parse::<FormatVersion>().unwrap_err();
         assert_eq!(
             newer.to_string(),
-            "format version 1.3 is not supported: this diavolo reads 1.0 to 1.0; update diavolo \
+            "format version 0.3 is not supported: this diavolo reads 0.0 to 0.0; update diavolo \
              to read this file"
-        );
-        let older = "0.9".parse::<FormatVersion>().unwrap_err();
-        assert_eq!(
-            older.to_string(),
-            "format version 0.9 is not supported: this diavolo reads 1.0 to 1.0"
         );
     }
 
     #[test]
     fn is_read_and_written_as_a_string() {
         assert_eq!(
-            serde_yaml::from_str::<FormatVersion>("'1.0'").unwrap(),
+            serde_yaml::from_str::<FormatVersion>("'0.0'").unwrap(),
             FormatVersion::CURRENT
         );
-        let error = serde_yaml::from_str::<FormatVersion>("1.0")
+        let error = serde_yaml::from_str::<FormatVersion>("0.0")
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("'version' must be a string, but it is the number 1"),
+            error.contains("'version' must be a string, but it is the number 0"),
             "{error}"
         );
         assert_eq!(
             serde_yaml::to_string(&FormatVersion::CURRENT).unwrap(),
-            "'1.0'\n"
+            "'0.0'\n"
         );
     }
 
     #[test]
     fn finds_an_unsupported_version_before_the_rest_is_read() {
         assert_eq!(
-            unsupported_in_yaml("nodes: {}\nfuture: 1\nversion: '1.4'\n").map(|e| e.minor()),
+            unsupported_in_yaml("nodes: {}\nfuture: 1\nversion: '0.4'\n").map(|e| e.minor()),
             Some(4)
         );
         for source in [
-            "version: '1.0'\n",
-            "version: 1.4\n",
+            "version: '0.0'\n",
+            "version: 0.4\n",
             "version: x\n",
             "nodes: [",
             "- a\n",

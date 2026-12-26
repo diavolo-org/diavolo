@@ -333,7 +333,7 @@ nodes:
     #[test]
     fn version_round_trips_after_schema() {
         let raw_dialogue =
-            "$schema: ./dialogue.schema.json\nversion: '1.0'\nname: n\nnodes:\n  main: []\n";
+            "$schema: ./dialogue.schema.json\nversion: '0.0'\nname: n\nnodes:\n  main: []\n";
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         assert_eq!(dialogue.version(), Some(FormatVersion::CURRENT));
         assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
@@ -348,8 +348,8 @@ nodes:
     #[test]
     fn a_newer_version_is_reported_before_unknown_keys() {
         for raw_dialogue in [
-            "future: {}\nversion: '1.7'\nnodes:\n  main: []\n",
-            "version: '2.0'\nnodes:\n  main:\n  - future_line: x\n",
+            "future: {}\nversion: '0.7'\nnodes:\n  main: []\n",
+            "version: '1.0'\nnodes:\n  main:\n  - future_line: x\n",
         ] {
             let result = raw_dialogue.parse::<Dialogue>();
             let Err(ParseDialogueError::UnsupportedVersion(error)) = &result else {
@@ -364,11 +364,11 @@ nodes:
             );
         }
         // Through `Deserialize`, where the file is not read ahead, it is a message.
-        let error = serde_yaml::from_str::<Dialogue>("version: '1.7'\nnodes:\n  main: []\n")
+        let error = serde_yaml::from_str::<Dialogue>("version: '0.7'\nnodes:\n  main: []\n")
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("format version 1.7 is not supported"),
+            error.contains("format version 0.7 is not supported"),
             "{error}"
         );
     }
@@ -377,12 +377,12 @@ nodes:
     fn version_must_be_a_quoted_major_dot_minor() {
         for (version, expected) in [
             (
-                "1.0",
-                "'version' must be a string, but it is the number 1; to use it as a string, quote it",
+                "0.0",
+                "'version' must be a string, but it is the number 0; to use it as a string, quote it",
             ),
             (
                 "'1'",
-                "'1' is not a format version: write MAJOR.MINOR, e.g. '1.0'",
+                "'1' is not a format version: write MAJOR.MINOR, e.g. '0.0'",
             ),
             ("'1.0.0'", "'1.0.0' is not a format version"),
             ("~", "a key that is written must have a value"),
