@@ -1,0 +1,88 @@
+# bevy-diavolo
+
+A [Bevy](https://bevyengine.org/) plugin that plays [diavolo](https://github.com/diavolo-org/diavolo) dialogues: YAML files with messages, choices and JavaScript expressions. The plugin runs the dialogue, and your systems draw it.
+
+How dialogues are written is described in [`diavolo-dialogue`](https://github.com/diavolo-org/diavolo/tree/main/crates/dialogue).
+
+## Bevy versions
+
+| `bevy-diavolo` | `bevy` |
+|---|---|
+| 0.0.1 | 0.20 |
+
+## Example
+
+With this in `assets/dialogues/hello.dialogue.yml`:
+
+```yaml
+nodes:
+  main:
+  - message: Hello!
+  - confirm: Shall we go?
+```
+
+```rust,no_run
+use bevy::prelude::*;
+use bevy_diavolo::prelude::*;
+
+fn main() {
+    App::new()
+        .add_plugins((
+            DefaultPlugins,
+            DiavoloPlugin::default(),
+            // Keyboard and gamepad. Leave it out to send every input yourself.
+            DiavoloInputPlugin::default(),
+        ))
+        .add_systems(Startup, start)
+        .add_systems(Update, draw.after(DiavoloSystems::Update))
+        .run();
+}
+
+fn start(assets: Res<AssetServer>, mut commands: MessageWriter<DialogueCommand>) {
+    let dialogue = assets.load("dialogues/hello.dialogue.yml");
+    commands.write(DialogueCommand::PlayAsset(AssetDialogueData::new(dialogue)));
+}
+
+fn draw(
+    mut changed: MessageReader<DialogueViewChanged>,
+    mut errors: MessageReader<DialogueError>,
+    dialogue: Res<DialogueView>,
+) {
+    for error in errors.read() {
+        eprintln!("{}", error.message);
+    }
+    if changed.read().count() == 0 {
+        return;
+    }
+    // Update your UI here. This prints instead.
+    if let Some(message) = dialogue.view.as_ref().and_then(|view| view.as_message()) {
+        println!("{}", message.visible_str());
+    }
+    if let Some(list) = &dialogue.selectable_list {
+        println!("{:?}, cursor at {:?}", list.texts(), list.selected());
+    }
+}
+```
+
+[`examples/ui.rs`](https://github.com/diavolo-org/diavolo/blob/main/crates/bevy-diavolo/examples/ui.rs) is a whole one with `bevy_ui`: a message box, clickable choices, and gold shared between the game and the dialogue. In a clone of the repository:
+
+```sh
+cargo run -p bevy-diavolo --example ui --features examples
+```
+
+## How it works
+
+- **Control** the dialogue by writing `DialogueCommand` messages: `Play`, `PlayAsset`, `Restart`, `Stop`, `SetArgs` and `Input`.
+- **Draw** what the `DialogueView` resource holds, whenever `DialogueViewChanged` comes.
+- **React** to the other messages: `DialogueStarted`, `DialogueArgsChanged` (the dialogue changed values of the game's), `DialogueChoiceTimedOut`, `DialogueEnded` and `DialogueError`.
+- **Pause** with `Time<Virtual>`: the dialogue follows the game's time.
+
+## Features
+
+| Feature | Default | What it adds |
+|---|---|---|
+| `asset` | yes | `DialogueAsset`: loads files named `*.dialogue.yml`. Needs `AssetPlugin`. |
+| `input` | yes | `DiavoloInputPlugin`: bindings for keyboard and gamepad, changed with `DialogueBindings`. |
+| `examples` | no | Only for the examples of this crate. |
+
+For the web, see [WebAssembly](https://github.com/diavolo-org/diavolo/tree/main/crates/diavolo#webassembly).

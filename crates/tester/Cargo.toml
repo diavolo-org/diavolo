@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Terminal UI for playing and testing diavolo dialogue files"
+keywords = ["dialogue", "gamedev", "tui"]
+categories = ["game-development"]
 
 [dependencies]
 diavolo-player.workspace = true

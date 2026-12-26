@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Runtime for diavolo dialogue scripts, evaluating their JavaScript with Boa"
+keywords = ["dialogue", "gamedev", "engine", "scripting", "yaml"]
+categories = ["game-development"]
 
 [dependencies]
 dialogue.workspace = true

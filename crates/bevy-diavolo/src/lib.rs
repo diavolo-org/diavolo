@@ -36,6 +36,11 @@
 //!     .run();
 //! ```
 
+/// Compiles the README's example as a doctest.
+#[cfg(all(doctest, feature = "asset", feature = "input"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 #[cfg(feature = "asset")]
 mod asset;
 #[cfg(feature = "input")]

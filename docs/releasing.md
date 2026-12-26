@@ -111,7 +111,8 @@ crates.io sets up trusted publishing for crates that exist, so the first version
 hand. Check these steps against crates.io's documentation when doing them.
 
 1. Prepare and merge the release as above, for 0.0.1: the version is already right, so only the
-   changelog changes, and `crates/cli/README.md`, which says that the crate is not published.
+   changelog changes, and `README.md` and `crates/cli/README.md`, which say that nothing is
+   published.
 2. On crates.io, create an API token with the `publish-new` scope alone, limited to `diavolo*`
    and `bevy-diavolo`, that expires the next day. Do not store it.
 3. From a clean checkout of the commit CI passed on, with the token in `CARGO_REGISTRY_TOKEN`,

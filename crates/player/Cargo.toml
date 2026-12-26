@@ -7,6 +7,8 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Plays diavolo dialogues in an app or game: sessions, events and views"
+keywords = ["dialogue", "gamedev", "player", "scripting"]
+categories = ["game-development"]
 
 [dependencies]
 diavolo.workspace = true
