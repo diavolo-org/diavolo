@@ -9,13 +9,11 @@ For the dialogue file format itself, see [diavolo-dialogue](../dialogue/README.m
 
 ## Installation
 
-The crate is not published to crates.io. Install it from a checkout of this repository:
-
 ```sh
-cargo install --path crates/cli
+cargo install diavolo-cli
 ```
 
-Or run it without installing:
+Or run it from a checkout of the repository, without installing:
 
 ```sh
 cargo run -p diavolo-cli -- <COMMAND>

@@ -30,11 +30,20 @@ The whole format is described in [diavolo-dialogue](crates/dialogue/README.md).
 
 ## Status
 
-Early development. Nothing is on crates.io yet, and both the Rust API and the dialogue format may change in any way before 0.1. Until the first release, depend on the repository:
+Early development: both the Rust API and the dialogue format may change in any way with each release before 0.1. What changed is in the [changelog](CHANGELOG.md).
 
-```toml
-[dependencies]
-bevy-diavolo = { git = "https://github.com/diavolo-org/diavolo" }
+## Installation
+
+In a Bevy game:
+
+```sh
+cargo add bevy-diavolo
+```
+
+In any other game or app:
+
+```sh
+cargo add diavolo-player
 ```
 
 ## Try it
