@@ -47,22 +47,27 @@ file is read, and a host can check that it handles them all.
 - **Names** follow the rule for names. As an event asks the game to do something, name it so:
   `start_battle`, not `battle_started`, which `await` would seem to wait for without sending it.
 - **`params`** is as a node's: the same types, never `mut`. It may be left out.
-- **`result`** is the type of what the game gives back. It is left out when there is nothing to
-  give, even if the dialogue waits for the event to be done.
+- **`result`** is the type of what the game gives back, as a function's return type is. It is left
+  out when there is nothing to give.
+
+The declaration says what an event is, and nothing of whether a dialogue waits for it: that is up to
+each line that sends it.
 
 ### The lines
 
-| Line | Sends the event | Then | For events |
-|---|---|---|---|
-| `emit` | yes | goes on at once | without `result` |
-| `await` | yes | waits until the host completes it | with or without `result` |
+Both send any event. What comes after differs:
+
+| Line | Event without `result` | Event with `result` |
+|---|---|---|
+| `emit` | goes on at once | goes on at once: the result is not used |
+| `await` | waits until it is done | waits for the result |
 
 - **The value** is a declared name, not a template. `args` is as a `call`'s.
-- **`emit` of an event with a `result`** is an error when the file is read: the result could not be
-  used.
 - **`lines.<id>.result`** is the result, on an `await` line. It is `undefined` before it is given,
-  and for an event without one. `lines.<id>.completed_at` is when it came, and `lines.<id>.args`
-  is what was sent, on both lines.
+  and for an event without one. On an `emit` line, reading it is an error that says to use `await`,
+  rather than an `undefined` that goes unnoticed.
+- **`lines.<id>.completed_at`** is when an `await` was completed, and **`lines.<id>.args`** what was
+  sent, on both lines.
 - **While it waits**, the view is one of its own (`View::Await`), without the message shown before:
   a host that wants to keep that on screen does so itself. The dialogue's time goes on, and the
   player's inputs are rejected.
@@ -305,6 +310,10 @@ The crates do not read files themselves, and still do not:
   default to remember, and one event can be sent either way.
 - **`result`, not `returns`**: `return` is what a node does. The game gives a result, which is a
   noun as `params` is, and has the same name where it is declared and where it is read.
+- **Any event can be sent by either line, with a `result` or not**, as a function can be called
+  without using what it returns: a story may go on whoever wins a game. So `result` is an ordinary
+  optional key, and events need not be declared in two lists, of those with a result and those
+  without.
 - **Waiting for an event sent by an earlier `emit`** is left out for now. `await` can get another
   form for it later.
 - **An imported node cannot change the importing file's `mut` params.** A shop returns what the
