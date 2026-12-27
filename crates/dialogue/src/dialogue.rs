@@ -1,19 +1,24 @@
 pub(crate) mod actor_info;
 mod de;
+pub(crate) mod declarations;
 pub(crate) mod dialogue_name;
 pub(crate) mod events;
 pub(crate) mod format_version;
 pub(crate) mod hidden_char;
 pub(crate) mod ident;
+pub(crate) mod imports;
 pub(crate) mod js;
 pub(crate) mod line;
 pub(crate) mod line_location;
+pub(crate) mod load;
 pub(crate) mod name;
 pub(crate) mod node;
 pub(crate) mod node_key;
 pub(crate) mod nodes;
 pub(crate) mod params;
+pub(crate) mod qualified;
 pub(crate) mod texts;
+pub(crate) mod type_scope;
 pub(crate) mod types;
 mod validate_impl;
 
@@ -22,21 +27,29 @@ pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, Va
 use actor_info::{ActorCount, ActorInfo};
 use de::strict;
 use dialogue_name::DialogueName;
-use events::Events;
+use events::{Event, EventName, Events};
 use format_version::{FormatVersion, UnsupportedVersionError};
+use imports::{DeclaredEvent, Imports};
 use line_location::DialogueLocation;
+use load::{LoadDialogueError, Loader};
+use node::Node;
+use node_key::NodeKey;
 use nodes::Nodes;
 use params::Params;
+use qualified::Qualified;
+use type_scope::TypeScope;
 use types::Types;
 
 use serde::{Deserialize, Serialize};
+use std::error::Error;
 use std::str::FromStr;
 
 /// A dialogue file, always valid: every way to make one checks it.
 ///
-/// Read one with [`Dialogue::from_yaml`] (also `str::parse`), which reports every contradiction
-/// with its position in the text, or through [`Deserialize`], which reports them as a message
-/// only. To change one, take it apart with [`Dialogue::into_parts`]
+/// Read one with [`Dialogue::load`], together with the files it imports, or one without
+/// `imports` with [`Dialogue::from_yaml`] (also `str::parse`). Both report every contradiction
+/// with its position in the text; [`Deserialize`], also only for one without `imports`,
+/// reports them as a message. To change one, take it apart with [`Dialogue::into_parts`]
 /// and put it back with [`Dialogue::from_parts`], which checks it again.
 #[derive(Debug, PartialEq, Clone, Default, Deserialize, Serialize)]
 // `remote = "Self"` makes the derives inherent functions (`Dialogue::deserialize`), wrapped by
@@ -64,6 +77,12 @@ pub struct Dialogue {
     name: Option<DialogueName>,
     #[serde(default, skip_serializing_if = "ActorInfo::is_unspecified")]
     actor: ActorInfo,
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Imports::is_empty"
+    )]
+    imports: Imports,
     #[serde(
         default,
         deserialize_with = "strict::not_null",
@@ -98,6 +117,13 @@ pub enum ParseDialogueError {
     /// anything else in the file, which may use keys this parser does not know.
     #[error(transparent)]
     UnsupportedVersion(#[from] UnsupportedVersionError),
+    /// The file is a declaration file (`.dialogue.d.yml`), which has no `nodes` to play. Read
+    /// one with [`Declarations`](crate::Declarations).
+    #[error(
+        "this is a declaration file, which cannot be played: a dialogue file has `nodes`, \
+         and imports a declaration file"
+    )]
+    Declarations,
 }
 
 /// The parts of a [`Dialogue`], free to change. [`Dialogue::from_parts`] checks them.
@@ -112,6 +138,8 @@ pub struct DialogueParts {
     pub name: Option<DialogueName>,
     /// The `actor` section: how many actors speak.
     pub actor: ActorInfo,
+    /// The files the dialogue imports (`imports`), in the order they are written.
+    pub imports: Imports,
     /// The record types the params use by name (`types`), in the order they are written.
     pub types: Types,
     /// The params the host gives values for (`params`), in the order they are written.
@@ -123,21 +151,79 @@ pub struct DialogueParts {
 }
 
 impl Dialogue {
-    /// Reads a dialogue from YAML and checks it.
+    /// Reads a dialogue without `imports` from YAML and checks it. Use [`Dialogue::load`] for
+    /// one with them, which is refused here: its files are needed to check it.
     ///
     /// # Errors
     ///
     /// [`ParseDialogueError::UnsupportedVersion`] if it declares a format version this parser
-    /// does not read, [`ParseDialogueError::Yaml`] if it is not a dialogue file, [`ParseDialogueError::Validation`] with every
-    /// contradiction, each with its [position](ValidationError::position) in `source`.
+    /// does not read, [`ParseDialogueError::Declarations`] if it is a declaration file,
+    /// [`ParseDialogueError::Yaml`] if it is not a dialogue file, and
+    /// [`ParseDialogueError::Validation`] with every contradiction, each with its [position](ValidationError::position) in `source`.
     pub fn from_yaml(source: &str) -> Result<Self, ParseDialogueError> {
+        Self::read(source)?.checked_in(source)
+    }
+
+    /// Reads the dialogue file at `path`, and every file it imports, and checks them.
+    ///
+    /// This crate reads no files itself: `read` gives the content of the file at a path, first
+    /// of the one at `path`. Paths are written with `/`, with `.` and `..` resolved, and each
+    /// file is read once. `path` may be empty for a dialogue that is in no file: its imports are
+    /// then paths of their own. Which files may be read is up to `read`: an import can lead out
+    /// of the directory of the dialogue (`../`), which matters for one the host does not trust.
+    ///
+    /// ```
+    /// # use diavolo_dialogue::Dialogue;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let directory = std::env::temp_dir().join("diavolo-dialogue-load");
+    /// # std::fs::create_dir_all(&directory)?;
+    /// # std::fs::write(directory.join("game.dialogue.d.yml"), "events:\n  shake: {}\n")?;
+    /// # std::fs::write(
+    /// #     directory.join("intro.dialogue.yml"),
+    /// #     "imports:\n  game: ./game.dialogue.d.yml\nnodes:\n  main:\n  - emit: game.shake\n",
+    /// # )?;
+    /// let dialogue = Dialogue::load("intro.dialogue.yml", |path| {
+    ///     std::fs::read_to_string(directory.join(path))
+    /// })?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The first file that cannot be read or is wrong, and why: as [`Dialogue::from_yaml`].
+    pub fn load<E>(
+        path: &str,
+        read: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<Self, LoadDialogueError>
+    where
+        E: Into<Box<dyn Error + Send + Sync>>,
+    {
+        Loader::new(read).dialogue(path)
+    }
+
+    /// The dialogue as written, its imports still to be read, and nothing checked.
+    fn read(source: &str) -> Result<Self, ParseDialogueError> {
         if let Some(error) = format_version::unsupported_in_yaml(source) {
             return Err(error.into());
         }
         // Not through `Deserialize`, so that a failed check stays a
         // `ParseDialogueError::Validation`.
-        let dialogue = Dialogue::deserialize(serde_yaml::Deserializer::from_str(source))?;
-        Ok(dialogue.checked(|location| de::locate::in_yaml(source, location))?)
+        Dialogue::deserialize(serde_yaml::Deserializer::from_str(source)).map_err(|error| {
+            if load::is_declarations(source) {
+                ParseDialogueError::Declarations
+            } else {
+                error.into()
+            }
+        })
+    }
+
+    fn checked_in(self, source: &str) -> Result<Self, ParseDialogueError> {
+        Ok(self.checked(|location| de::locate::in_yaml(source, location))?)
+    }
+
+    fn imports_mut(&mut self) -> &mut Imports {
+        &mut self.imports
     }
 
     /// Puts a dialogue together from its parts and checks it.
@@ -151,6 +237,7 @@ impl Dialogue {
             version,
             name,
             actor,
+            imports,
             types,
             params,
             events,
@@ -161,6 +248,7 @@ impl Dialogue {
             version,
             name,
             actor,
+            imports,
             types,
             params,
             events,
@@ -177,6 +265,7 @@ impl Dialogue {
             version,
             name,
             actor,
+            imports,
             types,
             params,
             events,
@@ -187,6 +276,7 @@ impl Dialogue {
             version,
             name,
             actor,
+            imports,
             types,
             params,
             events,
@@ -203,9 +293,7 @@ impl Dialogue {
         let Err(mut errors) = self.validate() else {
             return Ok(self);
         };
-        for error in errors.iter_mut() {
-            error.set_position(position(error.location()));
-        }
+        errors.locate(position);
         Err(errors)
     }
 
@@ -231,6 +319,11 @@ impl Dialogue {
         &self.actor
     }
 
+    /// The files the dialogue imports (`imports`), in the order they are written.
+    pub fn imports(&self) -> &Imports {
+        &self.imports
+    }
+
     /// The record types the params use by name (`types`), in the order they are written.
     pub fn types(&self) -> &Types {
         &self.types
@@ -251,21 +344,50 @@ impl Dialogue {
         &self.nodes
     }
 
+    /// The node `name` refers to in this file: one of its own, or of a dialogue it imports.
+    pub fn node(&self, name: &Qualified<NodeKey>) -> Option<&Node> {
+        match &name.import {
+            None => self.nodes.get(&name.name),
+            Some(import) => self.imports.file(import)?.node(&name.name),
+        }
+    }
+
+    /// The event `name` refers to in this file: one of its own, or of a file it imports.
+    pub fn event(&self, name: &Qualified<EventName>) -> Option<&Event> {
+        imports::find_event(name, &self.events, &self.imports)
+    }
+
+    /// What the types written in this file name.
+    pub fn type_scope(&self) -> TypeScope {
+        TypeScope::new(&self.types, &self.imports)
+    }
+
+    /// Every event the dialogue may send to the host: those it and all it imports declare, by
+    /// the name each is declared with. Files that declare an event of the same name declare the
+    /// same one.
+    pub fn all_events(&self) -> Vec<DeclaredEvent<'_>> {
+        imports::all_events(&self.events, &self.type_scope(), &self.imports)
+    }
+
     /// The number of actors, [`ActorCount::DEFAULT`] when `actor.count` is not written.
     pub fn actor_count(&self) -> ActorCount {
         self.actor.count()
     }
 
     /// Whether any line shows a system message (`options.kind: system`): a `message`, a
-    /// `confirm`, or a `choice`'s or a `selection`'s `options.message`. A host that runs dialogues it did not write
+    /// `confirm`, or a `choice`'s or a `selection`'s `options.message`. The lines of every
+    /// dialogue it imports count, called or not. A host that runs dialogues it did not write
     /// itself (e.g. written by an AI agent) refuses these, so that only the game shows system
     /// messages.
     pub fn has_system_messages(&self) -> bool {
-        self.nodes.iter().any(|(_, node)| {
-            node.iter()
-                .filter_map(|line| line.r#type.message())
-                .any(|message| message.is_system())
-        })
+        let imported = self.imports.all_files();
+        let imported = imported.iter().filter_map(|file| file.dialogue());
+        std::iter::once(self)
+            .chain(imported.map(|dialogue| &**dialogue))
+            .flat_map(|dialogue| dialogue.nodes.iter())
+            .flat_map(|(_, node)| node.iter())
+            .filter_map(|line| line.r#type.message())
+            .any(|message| message.is_system())
     }
 }
 

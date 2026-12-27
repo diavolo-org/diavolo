@@ -1,4 +1,4 @@
-use dialogue::NodeKey;
+use crate::files::NodeId;
 
 /// Where execution is within a called node: the node, and the line being run.
 ///
@@ -6,15 +6,15 @@ use dialogue::NodeKey;
 /// line 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cursor {
-    pub node_key: NodeKey,
+    pub node: NodeId,
     pub line_position: LinePosition,
 }
 
 impl Cursor {
-    /// A cursor before the first line of `node_key`.
-    pub(crate) fn start(node_key: NodeKey) -> Self {
+    /// A cursor before the first line of `node`.
+    pub(crate) fn start(node: NodeId) -> Self {
         Cursor {
-            node_key,
+            node,
             line_position: LinePosition::BEFORE_START,
         }
     }
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn cursor_moves() {
-        let mut cursor = Cursor::start(NodeKey::main());
+        let mut cursor = Cursor::start(NodeId::main());
         assert_eq!(cursor.line_position.index(), None);
         cursor.advance();
         assert_eq!(cursor.line_position.index(), Some(0));

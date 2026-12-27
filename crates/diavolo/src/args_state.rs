@@ -10,7 +10,7 @@
 use super::arg_proxy::arg_proxy;
 use super::arg_value::{ArgValue, PathError, Step, path_string, type_at};
 use super::data::Data;
-use dialogue::{ParamType, ParamVar, Types};
+use dialogue::{ParamType, ParamVar, TypeScope};
 
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, js_string};
@@ -80,8 +80,8 @@ struct ArgSlot {
 #[derive(Debug, Default)]
 pub(crate) struct ArgsState {
     slots: IndexMap<String, ArgSlot>,
-    /// The record types the dialogue declares, which the args' types name.
-    types: Rc<Types>,
+    /// What the args' types name.
+    types: TypeScope,
     /// Keys changed since the last `take_changes`, with their value before the first change.
     /// Insertion order is the order in which keys were first changed.
     pending: IndexMap<String, ArgValue>,
@@ -94,7 +94,7 @@ impl ArgsState {
     /// `declared`, and nothing else. Every rejected arg is reported, not only the first.
     pub(crate) fn from_host(
         declared: &dialogue::Params,
-        types: Rc<Types>,
+        types: TypeScope,
         values: &serde_json::Value,
     ) -> Result<Self, ArgsError> {
         let map = values.as_object().ok_or(ArgsError::NotObject)?;
@@ -228,7 +228,7 @@ impl ArgsState {
     ) -> Result<(), String> {
         let slot = self.slots.get_mut(key).expect("only args are changed");
         let record = match type_at(slot.var.param_type(), path, &self.types) {
-            Some(ParamType::Record(record)) => self.types.get(record),
+            Some((ParamType::Record(name), scope)) => scope.record(name).map(|(record, _)| record),
             _ => None,
         };
         let gone = || format!("arg '{key}' has no value at {} any more", path_string(path));
@@ -303,7 +303,7 @@ impl ArgsState {
         data: Rc<RefCell<Data>>,
         key: &str,
         var: &ParamVar,
-        types: Rc<Types>,
+        types: TypeScope,
     ) -> JsResult<()> {
         let data_for_getter = data.clone();
         let key_for_getter = key.to_owned();
@@ -424,7 +424,7 @@ fn undefined_args(
 fn json_to_arg(
     key: &str,
     ty: &ParamType,
-    types: &Types,
+    types: &TypeScope,
     value: &serde_json::Value,
 ) -> Result<ArgValue, ArgError> {
     ArgValue::from_json(value, ty, types).map_err(|error| ArgError::TypeMismatch {
@@ -438,7 +438,7 @@ fn json_to_arg(
 pub(crate) fn js_to_arg(
     key: &str,
     ty: &ParamType,
-    types: &Types,
+    types: &TypeScope,
     value: &JsValue,
     context: &mut Context,
 ) -> JsResult<Result<ArgValue, ArgError>> {
@@ -468,7 +468,7 @@ mod tests {
             declared("params:\n  count: mut integer\n  ratio: mut number\n  name: string\n");
         ArgsState::from_host(
             &declared,
-            Rc::default(),
+            TypeScope::default(),
             &json!({"count": 1, "ratio": 1.0, "name": "a"}),
         )
         .unwrap()
@@ -513,9 +513,12 @@ mod tests {
     #[test]
     fn initial_args_are_read_in_declaration_order() {
         let declared = declared("params:\n  gold: mut integer\n  name: string\n");
-        let state =
-            ArgsState::from_host(&declared, Rc::default(), &json!({"name": "a", "gold": 5.0}))
-                .unwrap();
+        let state = ArgsState::from_host(
+            &declared,
+            TypeScope::default(),
+            &json!({"name": "a", "gold": 5.0}),
+        )
+        .unwrap();
         let values: Vec<_> = state.iter().collect();
         assert_eq!(
             values,
@@ -531,7 +534,7 @@ mod tests {
         let declared = declared("params:\n  gold: mut integer\n  name: string\n  hp: integer\n");
         let error = ArgsState::from_host(
             &declared,
-            Rc::default(),
+            TypeScope::default(),
             &json!({"zz": 1, "gold": 1.5, "aa": 2, "name": null}),
         )
         .unwrap_err();
@@ -557,7 +560,7 @@ mod tests {
     fn initial_args_must_be_an_object() {
         let declared = declared("");
         for values in [json!([1]), json!(null), json!("{}")] {
-            let error = ArgsState::from_host(&declared, Rc::default(), &values).unwrap_err();
+            let error = ArgsState::from_host(&declared, TypeScope::default(), &values).unwrap_err();
             assert!(matches!(error, ArgsError::NotObject), "{values}");
             assert_eq!(error.to_string(), "args must be a JSON object");
         }
@@ -566,10 +569,11 @@ mod tests {
     #[test]
     fn dialogue_without_args_accepts_only_an_empty_object() {
         let declared = declared("");
-        let state = ArgsState::from_host(&declared, Rc::default(), &json!({})).unwrap();
+        let state = ArgsState::from_host(&declared, TypeScope::default(), &json!({})).unwrap();
         assert_eq!(state.iter().count(), 0);
 
-        let error = ArgsState::from_host(&declared, Rc::default(), &json!({"hp": 1})).unwrap_err();
+        let error =
+            ArgsState::from_host(&declared, TypeScope::default(), &json!({"hp": 1})).unwrap_err();
         assert_eq!(invalid(error), [ArgError::Undefined("hp".into())]);
     }
 
@@ -705,7 +709,7 @@ mod tests {
         let declared = declared("params:\n  n: integer\n");
         let error = ArgsState::from_host(
             &declared,
-            Rc::default(),
+            TypeScope::default(),
             &json!({"n": 9_007_199_254_740_992_i64}),
         )
         .unwrap_err();
@@ -721,7 +725,7 @@ mod tests {
             "types:\n  Item:\n    n: integer\n    note?: string\nparams:\n  bag: mut map<Item>\nnodes:\n  main: []\n"
                 .parse()
                 .unwrap();
-        let types = Rc::new(dialogue.types().clone());
+        let types = dialogue.type_scope();
         let mut state = ArgsState::from_host(
             dialogue.params(),
             types,

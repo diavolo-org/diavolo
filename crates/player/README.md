@@ -71,6 +71,21 @@ nodes:
 
 An input that does not apply now does nothing.
 
+## Dialogues of several files
+
+A dialogue that [imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports) others is played with their content. The player reads no files itself:
+
+```rust
+use diavolo_player::RawDialogueData;
+
+let data = RawDialogueData::new("imports: { shop: ./common/shop.dialogue.yml }\nnodes: { main: [{ call: shop.main }] }")
+    .path("dialogues/intro.dialogue.yml")
+    .imported_file("dialogues/common/shop.dialogue.yml", "nodes: { main: [{ message: Hello }] }");
+assert!(data.load().is_ok());
+```
+
+`imported_paths` gives the paths of the files a file imports. The imported files can import others, so go on with each until there is no new one. If you do not trust the dialogue, check the paths before you read them: they can lead out of its directory (`../`).
+
 ## Events
 
 `Player::new` gives the player's one `Session`. Call `Session::try_recv` until it returns `None`, e.g. once per frame.

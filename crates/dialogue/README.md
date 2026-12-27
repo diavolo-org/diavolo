@@ -10,11 +10,21 @@ let dialogue: Dialogue = "nodes:\n  main:\n  - message: Hello world\n".parse()?;
 
 `Dialogue::from_yaml` (also `str::parse`) parses the text and then validates it (see [Validation](#validation)). A `Dialogue` is always valid: its fields are read through methods, and to change one, take it apart with `into_parts` and put it back with `Dialogue::from_parts`, which validates it again.
 
+A dialogue with [`imports`](#imports) is read with `Dialogue::load`, which asks for the content of each file by its path: this crate reads no files itself.
+
+```rust
+let dialogue = Dialogue::load("dialogues/intro.dialogue.yml", |path| std::fs::read_to_string(path))?;
+```
+
+Its errors are `LoadDialogueError`s, which name the file. A host that has to read the files before, e.g. asynchronously, finds them with `imported_paths`. `Declarations` is a [declaration file](#declaration-files), and `all_events` of either lists the events a game has to handle.
+
 A failed validation is `ParseDialogueError::Validation` with every contradiction found (`ValidationErrors`), each with its kind, its line (`main[2]`) and, when read from text, its line and column in the text. Deserializing through serde (`serde_yaml::from_str`) validates too, but reports the contradictions as a message only.
 
 ## File naming
 
 Name dialogue files `<name>.dialogue.yml`, e.g. `intro.dialogue.yml`. The parser does not look at the file name, but this pattern lets editors pick the [JSON Schema](#json-schema) by file name, and bevy-diavolo loads only files with this extension.
+
+Name [declaration files](#declaration-files) `<name>.dialogue.d.yml`, e.g. `game.dialogue.d.yml`. They have a schema of their own, and `*.dialogue.yml` does not match them.
 
 ## Example
 
@@ -215,6 +225,7 @@ nodes:
 | `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '0.0'`. See [Format version](#format-version). |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
+| `imports` | no | Other files whose nodes, events and types this one uses: a map of names to paths. See [Imports](#imports). |
 | `types` | no | Record types the params and events use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
 | `events` | no | Events the lines send to the host, in declaration order. See [Events](#events). |
@@ -232,7 +243,7 @@ Quote it: YAML reads `0.0` as the number 0, and `1.10` as `1.1`.
 
 ## Names
 
-Node names, line ids, item keys, param names and event names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
+Node names, line ids, item keys, param names, event names and import names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
 
 Unknown top-level keys are rejected.
 
@@ -248,7 +259,7 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 | `boolean` | boolean |
 | `list<T>` | array of values of type `T` |
 | `map<T>` | object whose values are of type `T`, under keys the value decides |
-| a type declared under `types`, such as `Quest` | object with the fields of the type |
+| a type declared under `types`, such as `Quest`, or in an [import](#imports), such as `game.Quest` | object with the fields of the type |
 
 Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
 
@@ -349,6 +360,70 @@ events:
 The declaration does not say whether a dialogue waits for the event: that is up to each line that sends it.
 
 An event is for what happens once, or has a result. To share state with the game, use a `mut` [param](#params).
+
+## Imports
+
+A dialogue can call the nodes of other files, and use the events and the types they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), and a record type wherever a type is written:
+
+```yaml
+# intro.dialogue.yml
+imports:
+  game: ./game.dialogue.d.yml
+  shop: ./common/shop.dialogue.yml
+params:
+  gold: mut integer
+  quests: list<game.Quest>
+nodes:
+  main:
+  - emit: game.shake_screen
+    args:
+      strength: 0.5
+  - id: bought
+    call: shop.buy
+    args:
+      gold: gold
+  - eval: gold -= lines.bought.returned
+```
+
+- A path is relative to the file it is written in, with `/` on every system, and names the whole file, extension included.
+- An imported file can import others. A cycle is an error.
+- Only what a file declares itself can be used through it, not what it imports: a file that needs `game.Quest` imports `game`.
+- `goto` stays within its node.
+
+An imported file is a [declaration file](#declaration-files) if it has no `nodes`, and otherwise a dialogue file like any other, which can also be played alone:
+
+- Any of its nodes can be called, `main` too.
+- A node sees its own file and nothing of the one that calls it: its own nodes, `lines`, `types` and `imports`, and none of the caller's params or of the variables its scripts made. What it needs is given as `args`, and what it decides comes back with `return`: so it cannot change the `mut` params of the caller.
+- It must have no top-level `params`, as nobody would give them values. Give its nodes [params](#node-params) instead.
+- Actors are shared: `owner: 1` is the same actor in both files. Its `actor.count` must not be above that of the file that imports it.
+- Imported from several files, it is still one: `visited_count` of its lines counts the calls from everywhere.
+
+The host sees an event by the name it is declared with, `shake_screen`, whatever the import is called. So files that declare an event of the same name must declare the same one: params of the same names and types, and the same type of result. Record types are the same if their fields are, whatever they are called.
+
+### Declaration files
+
+A file that only declares, for several dialogues to share, as TypeScript's `.d.ts` files do:
+
+```yaml
+# game.dialogue.d.yml
+types:
+  Quest:
+    id: string
+    title: string
+events:
+  shake_screen:
+    params:
+      strength: number
+  start_quest:
+    params:
+      quest: Quest
+```
+
+- It has `imports`, `types` and `events`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
+- It imports only other declaration files.
+- It cannot be played.
+
+Declare in it what several dialogues share. What only one uses is declared in that dialogue, and can still be imported from there.
 
 ## Lines
 
@@ -765,9 +840,12 @@ Calls a node by name. When the called node returns (by `return` or by reaching i
 ```yaml
 - call: foo
 - call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
+- call: shop.buy
 ```
 
-The node called is available as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
+`shop.buy` is the node `buy` of the file [imported](#imports) as `shop`. A template can give such a name too.
+
+The node called is available, as it is named here, as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
 
 A node that takes [params](#node-params) is called with `args`: a value for each of its params, and for nothing else. Each value is evaluated as a JavaScript expression, as the value of `return` is, in the order written, before the node is called; its result must be of the param's type, as an arg from the host must.
 
@@ -795,7 +873,7 @@ Send an [event](#events) to the game. `emit` goes on to the next line at once; `
   message: You won!
 ```
 
-The value is the name of a declared event, not a template. `args` are as a [`call`](#call)'s: a value for each param of the event, and for nothing else, whose type is checked when the line is run.
+The value is the name of a declared event, not a template: of this file, or of an [import](#imports) (`game.shake_screen`). `args` are as a [`call`](#call)'s: a value for each param of the event, and for nothing else, whose type is checked when the line is run.
 
 Either line can send any event, with a `result` or not, as a function can be called without using what it returns.
 
@@ -908,12 +986,16 @@ Parsing fails when:
 - `version` is not a quoted `MAJOR.MINOR`, or is a version the parser does not read. This is reported before anything else in the file.
 - `nodes.main` is missing or takes params, or a node name is written twice.
 - A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
-- A node name, line id, item key, param name or event name does not follow the rule for [names](#names).
+- A node name, line id, item key, param name, event name or import name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
 - `owner` is used with a line other than `message` / `confirm` / `input`, or `options` with a line other than `message` / `choice` / `selection` / `confirm` / `input`.
 - A choice or selection list or map is empty, or a map has the same key twice.
 - A type is unknown, or names a record type not declared under `types`.
+- An import path is not a relative path of a file with `/`, or the file cannot be read or is wrong itself.
+- An imported file imports itself, through others or not, is a dialogue with top-level `params` or with a higher `actor.count`, or is a dialogue imported by a declaration file.
+- A name after an import (`shop.buy`) is of no import, or of nothing the imported file declares itself.
+- Two of the files, imported ones included, declare different events of the same name.
 - A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, a field is declared twice (`due` and `due?`), or a record type contains itself.
 - A selection's options contradict themselves or its items: `max` is 0, `min` is above `max` or above the number of items, `initial` names a key that is not an item, names one twice or selects more than `max`, `initial` is a map without `quantity` or a list with it, a quantity range leaves out 0, a quantity in `initial` is outside its range, `quantity.items` names a key that is not an item, or `quantity.total.min` is above `quantity.total.max`.
 - A selection whose items come from an expression has `options.initial` or `options.quantity.items`.
@@ -948,11 +1030,14 @@ Or map the [file naming](#file-naming) pattern to the schema in the editor setti
 
 ```json
 "yaml.schemas": {
-  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"]
+  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"],
+  "<path or URL to>/declarations.schema.json": ["*.dialogue.d.yml"]
 }
 ```
 
-The schema checks structure only. Whatever the schema rejects, the parser rejects too; these are checked by the parser alone:
+[`schema/declarations.schema.json`](schema/declarations.schema.json) is the one of [declaration files](#declaration-files).
+
+The schemas check structure only. Whatever they reject, the parser rejects too; these are checked by the parser alone:
 
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
@@ -968,6 +1053,7 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
+- Anything about the imported files: that they exist and can be imported, that a name after an import (`shop.buy`) is declared there, and that events of the same name are the same.
 - A param, a field or an event's `result` names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 
 The schema does check that a selection's `options.initial` is a list without `options.quantity` and a map with it, and that a selection whose items come from an expression has neither `options.initial` nor `options.quantity.items`.

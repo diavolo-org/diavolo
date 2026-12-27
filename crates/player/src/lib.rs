@@ -6,7 +6,9 @@ mod session;
 // The types of `diavolo` that appear in the player's API (or that a host needs to use the
 // dialogues it plays, e.g. `Dialogue` to check a dialogue file), so that a host can depend on
 // this crate alone.
-pub use diavolo::dialogue::ParseDialogueError;
+pub use diavolo::dialogue::{
+    Declarations, LoadDialogueError, LoadDialogueErrorKind, ParseDialogueError, imported_paths,
+};
 pub use diavolo::dialogue::{EventName, ItemKey, Keyboard, ParamType};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
@@ -26,6 +28,7 @@ pub use selectable_list::{ListType, SelectableList};
 pub use session::{EndReason, EventId, PlayId, PlayerEvent, SentEvent, Session};
 
 use session::EventSender;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,7 +36,7 @@ pub enum Error {
     #[error("invalid dialogue context: {0}")]
     Ctx(String),
     #[error("failed to parse dialogue: {0}")]
-    Parse(#[from] ParseDialogueError),
+    Parse(#[from] LoadDialogueError),
     #[error("failed to instantiate runner: {0}")]
     Instantiate(#[source] StartError),
     #[error("invalid args: {0}")]
@@ -248,7 +251,7 @@ impl Player {
             .allow_system_messages(data.allow_system_messages)
             .build();
 
-        let dialogue = data.raw_dialogue.parse()?;
+        let dialogue = data.load()?;
         Runner::new(self.engine.clone(), dialogue, dialogue_ctx).map_err(Error::Instantiate)
     }
 
@@ -596,6 +599,14 @@ pub enum RestartArgs {
 pub struct RawDialogueData {
     /// Dialogue YAML/JSON source.
     pub raw_dialogue: String,
+    /// The path of the dialogue file, with `/`. Errors name it, and the paths of
+    /// [`imported_files`](Self::imported_files) start from its directory. `None` for a dialogue
+    /// that is in no file.
+    pub path: Option<String>,
+    /// The content of every file the dialogue imports, and of those they import, by path: its
+    /// path in `imports`, put together with the directory of the file that imports it, with `.`
+    /// and `..` resolved. [`imported_paths`] gives the paths a file needs.
+    pub imported_files: BTreeMap<String, String>,
     /// Actors as a JSON array string.
     pub actors: Option<String>,
     /// Args as a JSON object string.
@@ -611,6 +622,31 @@ impl RawDialogueData {
             raw_dialogue: raw_dialogue.into(),
             ..Default::default()
         }
+    }
+
+    /// Sets the path of the dialogue file.
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+
+    /// Adds an imported file, by its path (see [`imported_files`](Self::imported_files)).
+    pub fn imported_file(mut self, path: impl Into<String>, source: impl Into<String>) -> Self {
+        self.imported_files.insert(path.into(), source.into());
+        self
+    }
+
+    /// Reads and checks the dialogue with the files it imports, as [`Player::play`] does.
+    pub fn load(&self) -> Result<Dialogue, LoadDialogueError> {
+        // The dialogue itself is the first file read.
+        let mut dialogue = Some(&self.raw_dialogue);
+        Dialogue::load(self.path.as_deref().unwrap_or_default(), |path| {
+            dialogue
+                .take()
+                .or_else(|| self.imported_files.get(path))
+                .cloned()
+                .ok_or("it is not among the imported files given")
+        })
     }
 
     /// Sets the args (a JSON object string).
@@ -637,6 +673,36 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), value.clone()))
             .collect()
+    }
+
+    #[test]
+    fn a_dialogue_plays_with_the_files_it_imports() {
+        let raw = "
+imports: { game: ../game.d.yml }
+nodes:
+  main:
+  - emit: game.shake
+  - message: hi
+";
+        let data = RawDialogueData::new(raw)
+            .path("scenes/intro.yml")
+            .imported_file("game.d.yml", "events: { shake: {} }");
+        let (mut player, session) = Player::new();
+        player.play(data.clone()).unwrap();
+        let shaken = std::iter::from_fn(|| session.try_recv())
+            .any(|event| matches!(event, PlayerEvent::Event(event) if event.name == "shake"));
+        assert!(shaken);
+        player.restart(RestartArgs::Original).unwrap();
+
+        let missing = RawDialogueData {
+            imported_files: BTreeMap::new(),
+            ..data
+        };
+        assert_eq!(
+            player.play(missing).unwrap_err().to_string(),
+            "failed to parse dialogue: game.d.yml: cannot be read: \
+             it is not among the imported files given (imported by scenes/intro.yml)"
+        );
     }
 
     const CONFIRM: &str = r#"

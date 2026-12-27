@@ -83,7 +83,7 @@ cargo run -p bevy-diavolo --example ui --features examples
 
 | Feature | Default | What it adds |
 |---|---|---|
-| `asset` | yes | `DialogueAsset`: loads files named `*.dialogue.yml`. Needs `AssetPlugin`. |
+| `asset` | yes | `DialogueAsset`: loads files named `*.dialogue.yml`, with the files they import (`*.dialogue.d.yml` included). Needs `AssetPlugin`. |
 | `input` | yes | `DiavoloInputPlugin`: bindings for keyboard and gamepad, changed with `DialogueBindings`. |
 | `examples` | no | Only for the examples of this crate. |
 

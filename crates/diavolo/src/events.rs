@@ -8,7 +8,7 @@ use super::arg_value::{ArgValue, PathError};
 use super::args_state::ArgChange;
 use super::call_stack::FrameId;
 use super::call_stack::cursor::Cursor;
-use dialogue::{EventName, ParamType, Types};
+use dialogue::{EventName, ParamType, TypeScope};
 
 /// Identifies one event sent by a runner. Each event it sends gets a new one, also when the
 /// same line sends again.
@@ -37,7 +37,8 @@ pub struct SentEvent {
     pub args: Vec<(String, ArgValue)>,
     /// Whether the dialogue waits until the event is completed (sent by an `await` line).
     pub awaited: bool,
-    /// The type of the result the event is completed with, `None` for one without a result.
+    /// The type of the result the event is completed with, `None` for one without a result. A
+    /// record type has the name the file that declares the event gives it.
     pub result: Option<ParamType>,
 }
 
@@ -77,6 +78,8 @@ pub(crate) struct PendingEvent {
     id: EventId,
     name: EventName,
     result: Option<ParamType>,
+    /// What the type of the result names.
+    types: TypeScope,
     pub(crate) awaited: bool,
     pub(crate) cursor: Cursor,
     frame: FrameId,
@@ -89,7 +92,6 @@ impl PendingEvent {
     pub(crate) fn check_result(
         &self,
         result: Option<&serde_json::Value>,
-        types: &Types,
     ) -> Result<Option<ArgValue>, EventResultError> {
         match (&self.result, result) {
             (None, None) => Ok(None),
@@ -98,14 +100,12 @@ impl PendingEvent {
                 event: self.name.clone(),
                 expected: expected.clone(),
             }),
-            (Some(ty), Some(value)) => {
-                ArgValue::from_json(value, ty, types)
-                    .map(Some)
-                    .map_err(|error| EventResultError::Type {
-                        event: self.name.clone(),
-                        error: Box::new(error),
-                    })
-            }
+            (Some(ty), Some(value)) => ArgValue::from_json(value, ty, &self.types)
+                .map(Some)
+                .map_err(|error| EventResultError::Type {
+                    event: self.name.clone(),
+                    error: Box::new(error),
+                }),
         }
     }
 }
@@ -117,6 +117,8 @@ pub(crate) struct EvaluatedEvent {
     pub args: super::call_stack::CallParams,
     pub awaited: bool,
     pub result: Option<ParamType>,
+    /// What the type of the result names.
+    pub types: TypeScope,
 }
 
 /// The events sent, until the host has taken and completed them.
@@ -152,6 +154,7 @@ impl EventsState {
             args,
             awaited,
             result,
+            types,
         } = event;
 
         self.pending
@@ -160,6 +163,7 @@ impl EventsState {
             id,
             name: name.clone(),
             result: result.clone(),
+            types,
             awaited,
             cursor,
             frame,

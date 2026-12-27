@@ -1,0 +1,8 @@
+types:
+  Item:
+    id: string
+events:
+  shake: {}
+  give:
+    params:
+      item: Item

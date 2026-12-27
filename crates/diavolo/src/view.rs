@@ -20,9 +20,9 @@ use super::input_rules::InputRules;
 use super::visit::{ChoiceVisit, ConfirmVisit, InputVisit, SelectionVisit, ShownMessage, Visit};
 use super::visit_log::ShownVisit;
 
+use crate::files::Files;
 use dialogue::{
-    Choice, Confirm, EventName, Input, InputOptions, LineType, Message, MessageKind, Nodes,
-    Selection,
+    Choice, Confirm, EventName, Input, InputOptions, LineType, Message, MessageKind, Selection,
 };
 
 /// What the dialogue shows now, as the host should present it. Made by the runner from the
@@ -57,12 +57,12 @@ pub enum Selectable<'a> {
 }
 
 impl View {
-    pub(crate) fn new(engine: &Engine, data: &Data, nodes: &Nodes) -> View {
+    pub(crate) fn new(engine: &Engine, data: &Data, files: &Files) -> View {
         if data.call_stack.is_empty() {
             return View::Terminated(data.exit_code.unwrap_or_default());
         }
         let line_type = data
-            .current_line_type(nodes)
+            .current_line_type(files)
             .expect("Current line type should exist when call stack is not empty");
 
         // The line and its visit, matched together: a shown line's visit is the state of its
@@ -84,7 +84,7 @@ impl View {
                 View::Input(Self::input_view(engine, data, input, state))
             }
             (LineType::Await(call), _) => View::Await {
-                event: call.event.clone(),
+                event: call.event.name.clone(),
             },
             (line_type, state) => unreachable!(
                 "the runner only stops on a line it shows or an await, after visiting it: a {:?} line with {:?}",
@@ -94,8 +94,8 @@ impl View {
         }
     }
 
-    pub(crate) fn update(&mut self, engine: &Engine, data: &mut Data, nodes: &Nodes) -> bool {
-        let view = Self::new(engine, data, nodes);
+    pub(crate) fn update(&mut self, engine: &Engine, data: &mut Data, files: &Files) -> bool {
+        let view = Self::new(engine, data, files);
 
         if *self != view {
             *self = view;

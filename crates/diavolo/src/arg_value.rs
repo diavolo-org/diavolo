@@ -1,7 +1,7 @@
 //! Values of dialogue args, and how JSON from the host and JS values from the dialogue are
 //! checked against an arg's type.
 
-use dialogue::{Ident, ParamType, ParseIdentError, RecordType, Types};
+use dialogue::{Ident, ParamType, ParseIdentError, RecordType, TypeScope};
 
 use boa_engine::object::IntegrityLevel;
 use boa_engine::object::builtins::JsArray;
@@ -122,21 +122,26 @@ pub(crate) fn path_string(path: &[Step]) -> String {
 }
 
 /// The type of the value at `path` in a value of type `ty`, `None` if the path does not fit
-/// the type (a key into a list, a field a record does not declare).
+/// the type (a key into a list, a field a record does not declare). It comes with what the names
+/// in it refer to, as a record's fields may be written in another file.
 pub(crate) fn type_at<'t>(
     ty: &'t ParamType,
     path: &[Step],
-    types: &'t Types,
-) -> Option<&'t ParamType> {
+    types: &'t TypeScope,
+) -> Option<(&'t ParamType, &'t TypeScope)> {
     let Some((step, rest)) = path.split_first() else {
-        return Some(ty);
+        return Some((ty, types));
     };
-    let inner = match (ty, step) {
-        (ParamType::List(inner), Step::Index(_)) | (ParamType::Map(inner), Step::Key(_)) => inner,
-        (ParamType::Record(name), Step::Key(field)) => &types.get(name)?.get(field)?.ty,
-        _ => return None,
-    };
-    type_at(inner, rest, types)
+    match (ty, step) {
+        (ParamType::List(inner), Step::Index(_)) | (ParamType::Map(inner), Step::Key(_)) => {
+            type_at(inner, rest, types)
+        }
+        (ParamType::Record(name), Step::Key(field)) => {
+            let (record, types) = types.record(name)?;
+            type_at(&record.get(field)?.ty, rest, types)
+        }
+        _ => None,
+    }
 }
 
 impl ArgValue {
@@ -231,12 +236,12 @@ impl ArgValue {
         }
     }
 
-    /// Checks a JSON value from the host against `ty`, whose record types are declared in
+    /// Checks a JSON value from the host against `ty`, whose record types are named in
     /// `types`, and converts it.
     pub(crate) fn from_json(
         value: &serde_json::Value,
         ty: &ParamType,
-        types: &Types,
+        types: &TypeScope,
     ) -> Result<ArgValue, PathError> {
         use serde_json::Value as Json;
         let mismatch = || {
@@ -264,11 +269,11 @@ impl ArgValue {
                 Ok(ArgValue::Object(map))
             }
             (ParamType::Record(name), Json::Object(values)) => {
-                let record = types
-                    .get(name)
+                let (record, types) = types
+                    .record(name)
                     .expect("a dialogue declares its record types");
                 let fields = values.iter().map(|(k, v)| (k.as_str(), v));
-                read_record(name.as_str(), record, fields, |value, ty| {
+                read_record(&name.to_string(), record, fields, |value, ty| {
                     Self::from_json(value, ty, types)
                 })
             }
@@ -297,12 +302,12 @@ impl ArgValue {
         }
     }
 
-    /// Checks a JS value against `ty`, whose record types are declared in `types`, and
+    /// Checks a JS value against `ty`, whose record types are named in `types`, and
     /// converts it. Reading an object's properties may run JS (its getters), so it may throw.
     pub(crate) fn from_js(
         value: &JsValue,
         ty: &ParamType,
-        types: &Types,
+        types: &TypeScope,
         context: &mut Context,
     ) -> JsResult<Result<ArgValue, PathError>> {
         let is_array = is_array(value, context)?;
@@ -344,8 +349,8 @@ impl ArgValue {
                 Ok(Ok(ArgValue::Object(map)))
             }
             (ParamType::Record(name), Some(object)) if !is_array => {
-                let record = types
-                    .get(name)
+                let (record, types) = types
+                    .record(name)
                     .expect("a dialogue declares its record types");
                 let entries = own_entries(&object, context)?;
                 // Convert first, as that may throw, then check the record without JS.
@@ -359,9 +364,12 @@ impl ArgValue {
                     converted.push((key, field));
                 }
                 let fields = converted.iter().map(|(k, v)| (k.as_str(), v));
-                Ok(read_record(name.as_str(), record, fields, |value, _| {
-                    value.clone()
-                }))
+                Ok(read_record(
+                    &name.to_string(),
+                    record,
+                    fields,
+                    |value, _| value.clone(),
+                ))
             }
             (ParamType::List(_) | ParamType::Map(_) | ParamType::Record(_), _) => mismatch(),
             (scalar, _) => match scalar_from_js(value).map(|v| v.coerce_scalar(scalar)) {
@@ -624,11 +632,11 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn types() -> Types {
+    fn types() -> TypeScope {
         let dialogue: dialogue::Dialogue = "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: number\nnodes:\n  main: []\n"
             .parse()
             .unwrap();
-        dialogue.types().clone()
+        dialogue.type_scope()
     }
 
     #[test]

@@ -202,11 +202,11 @@ where
 fn next_string_value<'de, A, T>(map: &mut A, key: &str) -> Result<T, A::Error>
 where
     A: de::MapAccess<'de>,
-    T: TryFrom<String>,
-    T::Error: std::fmt::Display,
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
 {
-    let s = map.next_value_seed(StringOf(Some(key)))?;
-    T::try_from(s).map_err(de::Error::custom)
+    let s: String = map.next_value_seed(StringOf(Some(key)))?;
+    s.parse().map_err(de::Error::custom)
 }
 
 /// Reads the value of a kind's key, and makes the line type of `kind` from it, without

@@ -17,7 +17,7 @@
 use super::arg_value::{ArgValue, PathError, Step, ValueError, path_string, type_at};
 use super::args_state::ArgError;
 use super::data::Data;
-use dialogue::{Ident, ParamType, Types};
+use dialogue::{Ident, ParamType, TypeScope};
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{
@@ -31,7 +31,7 @@ struct Arg {
     data: Rc<RefCell<Data>>,
     key: String,
     ty: ParamType,
-    types: Rc<Types>,
+    types: TypeScope,
 }
 
 /// What a proxy views: a path in an arg, to a value of `ty`.
@@ -39,13 +39,16 @@ struct View {
     arg: Rc<Arg>,
     path: Vec<Step>,
     ty: ParamType,
+    /// What the names in `ty` refer to.
+    types: TypeScope,
 }
 
 /// What a proxy views, by the type of the value at its path.
 enum Kind<'a> {
     List,
     Map(&'a ParamType),
-    Record(&'a dialogue::RecordType),
+    /// The record type, and what the names in its fields' types refer to.
+    Record(&'a dialogue::RecordType, &'a TypeScope),
 }
 
 /// The proxy of the `mut` arg `key` of type `ty`, a list, a map or a record. Its proxies (it
@@ -54,7 +57,7 @@ pub(crate) fn arg_proxy(
     data: Rc<RefCell<Data>>,
     key: &str,
     ty: &ParamType,
-    types: Rc<Types>,
+    types: TypeScope,
     cache: &JsObject,
     context: &mut Context,
 ) -> JsResult<JsObject> {
@@ -78,9 +81,9 @@ fn proxy_at(
     if let Some(proxy) = cache.get(cache_key.clone(), context)?.as_object() {
         return Ok(proxy);
     }
-    let ty = type_at(&arg.ty, &path, &arg.types)
-        .expect("a proxy is made only for a path its type has")
-        .clone();
+    let (ty, types) = type_at(&arg.ty, &path, &arg.types)
+        .map(|(ty, types)| (ty.clone(), types.clone()))
+        .expect("a proxy is made only for a path its type has");
     // A list's proxy has an array as target, so that `Array.isArray` holds and array methods
     // are found; a map's or a record's has an object with no prototype.
     let target: JsObject = match ty {
@@ -91,6 +94,7 @@ fn proxy_at(
         arg: arg.clone(),
         path,
         ty,
+        types,
     });
     let handler = JsObject::with_null_proto();
     let traps: [(&str, Trap); 9] = [
@@ -138,12 +142,13 @@ impl View {
         match &self.ty {
             ParamType::List(_) => Kind::List,
             ParamType::Map(inner) => Kind::Map(inner),
-            ParamType::Record(name) => Kind::Record(
-                self.arg
+            ParamType::Record(name) => {
+                let (record, types) = self
                     .types
-                    .get(name)
-                    .expect("a dialogue declares its record types"),
-            ),
+                    .record(name)
+                    .expect("a dialogue declares its record types");
+                Kind::Record(record, types)
+            }
             _ => unreachable!("a proxy views a list, a map or a record"),
         }
     }
@@ -285,16 +290,16 @@ fn set(
         return Err(view.assign_whole("setting a symbol"));
     };
     let value = args.get(2).cloned().unwrap_or_default();
-    let ty = match view.kind() {
+    let (ty, types) = match view.kind() {
         Kind::List => return Err(view.assign_whole("writing into a list")),
         Kind::Map(inner) => {
             if let Err(error) = Ident::try_from(name.clone()) {
                 return Err(view.type_error(PathError::at_path(&view.path, ValueError::Key(error))));
             }
-            inner.clone()
+            (inner, &view.types)
         }
-        Kind::Record(record) => match record.get(&name) {
-            Some(field) => field.ty.clone(),
+        Kind::Record(record, types) => match record.get(&name) {
+            Some(field) => (&field.ty, types),
             None => {
                 let ParamType::Record(record_name) = &view.ty else {
                     unreachable!("a record's view has a record type")
@@ -310,7 +315,7 @@ fn set(
         },
     };
     // Checked before `data` is locked: reading an object may run its getters.
-    let new = ArgValue::from_js(&value, &ty, &view.arg.types, context)?
+    let new = ArgValue::from_js(&value, ty, types, context)?
         .map_err(|error| view.type_error(error.under(&view.path_to(Step::Key(name.clone())))))?;
     tracing::debug!(
         "Arg '{}' set at {}.{name} to {new}",
@@ -338,7 +343,7 @@ fn delete_property(
     match view.kind() {
         Kind::List => return Err(view.assign_whole("deleting from a list")),
         Kind::Map(_) => {}
-        Kind::Record(record) => match record.get(&name) {
+        Kind::Record(record, _) => match record.get(&name) {
             None => return Ok(true.into()),
             Some(field) if !field.optional => {
                 let ParamType::Record(record_name) = &view.ty else {

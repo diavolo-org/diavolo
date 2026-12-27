@@ -3,15 +3,15 @@ use super::impl_visit;
 use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
 use boa_engine::JsValue;
-use dialogue::NodeKey;
+use dialogue::{NodeKey, Qualified};
 
 impl_visit!(CallVisit, Call);
 
 #[derive(Debug)]
 pub(crate) struct CallVisit {
     visited_at: Timestamp,
-    /// The node called, after evaluating a template.
-    target: NodeKey,
+    /// The node called, after evaluating a template, as the calling file names it.
+    target: Qualified<NodeKey>,
     /// The value each param of `target` got, in the order it declares them.
     args: CallParams,
     /// What the called node returned, once it has.
@@ -26,7 +26,7 @@ pub(crate) struct Returned {
 }
 
 impl CallVisit {
-    pub(crate) fn new(target: NodeKey, args: CallParams, now: Timestamp) -> Self {
+    pub(crate) fn new(target: Qualified<NodeKey>, args: CallParams, now: Timestamp) -> Self {
         Self {
             visited_at: now,
             target,
@@ -35,7 +35,7 @@ impl CallVisit {
         }
     }
 
-    pub(crate) fn target(&self) -> &NodeKey {
+    pub(crate) fn target(&self) -> &Qualified<NodeKey> {
         &self.target
     }
 
@@ -77,9 +77,9 @@ mod tests {
     #[test]
     fn ret_records_value_and_time() {
         let args = vec![("n".parse().unwrap(), ArgValue::from(3))];
-        let mut state = CallVisit::new(NodeKey::main(), args.clone(), timestamp_at(1));
+        let mut state = CallVisit::new(NodeKey::main().into(), args.clone(), timestamp_at(1));
         assert_eq!(state.visited_at(), timestamp_at(1));
-        assert_eq!(state.target(), &NodeKey::main());
+        assert_eq!(state.target(), &NodeKey::main().into());
         assert_eq!(state.args(), &args);
         assert!(state.returned().is_none());
 
@@ -95,7 +95,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "Call already returned")]
     fn second_ret_panics_in_debug() {
-        let mut state = CallVisit::new(NodeKey::main(), Vec::new(), timestamp_at(1));
+        let mut state = CallVisit::new(NodeKey::main().into(), Vec::new(), timestamp_at(1));
         state.ret(JsValue::from(1), timestamp_at(2));
         state.ret(JsValue::from(2), timestamp_at(3));
     }

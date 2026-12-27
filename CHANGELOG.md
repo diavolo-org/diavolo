@@ -15,6 +15,16 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo-dialogue`: `input` lines, which ask the player for a text and can limit it by
   length, a regular expression and an expression. See
   [`input`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#input).
+- `diavolo-dialogue`: `imports`, with which a dialogue calls the nodes of other files and uses
+  the events and types they declare, and declaration files (`.dialogue.d.yml`), which only
+  declare those for dialogues to share. `Dialogue::load` reads a dialogue with its files. See
+  [Imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports).
+- `diavolo-dialogue`: `Declarations`, a declaration file, `Dialogue::all_events`, the events of
+  a dialogue and of all it imports, and `DECLARATIONS_JSON_SCHEMA`.
+- `diavolo-player`: `RawDialogueData::path` and `RawDialogueData::imported_files`.
+- `bevy-diavolo`: the files a dialogue asset imports are loaded with it.
+- `diavolo-cli`: `diavolo play` reads the files a dialogue imports, and `diavolo schema
+  --declarations` prints the JSON Schema of declaration files.
 - `diavolo`: `View::Input` and `Action::Submit`, for these lines.
 - `diavolo-player`: `Input::Submit`.
 - `bevy-diavolo`: `DialogueView::takes_text`. The key bindings do nothing while it is `true`.
@@ -32,7 +42,14 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
   `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
   `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
-  `DialogueParts` has a new field, `events`.
+  `DialogueParts` has new fields, `events` and `imports`.
+- `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
+  name, which may be of an import, and so do errors about a called node or a record type.
+- `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a
+  `Qualified` name, and `RunError::NeverWaits` and `RunError::GotoTarget` a `file`.
+- `diavolo-player`: breaking: `Error::Parse` holds a `LoadDialogueError`, which names the file.
+- `RawDialogueData` of `diavolo-player` and `DialogueAsset` of `bevy-diavolo` have new fields,
+  which breaks code that lists them all.
 - `diavolo-player`: a dialogue that fails sends the changes to args made before the failing
   line, before `Ended`.
 

@@ -1,11 +1,14 @@
 use super::Dialogue;
 use super::actor_info::ActorCount;
-use super::events::EventName;
+use super::events::{EventName, Events};
+use super::imports::{ImportName, ImportedContent, Imports};
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
 use super::line_location::{DialogueLocation, LineLocation};
 use super::node_key::NodeKey;
 use super::params::{ParamType, Params};
-use super::types::TypeName;
+use super::qualified::Qualified;
+use super::type_scope::{TypeScope, same_event};
+use super::types::{TypeName, Types};
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -44,19 +47,59 @@ pub enum ValidationErrorKind {
     #[error("call target '{target}' is not a node")]
     CallTargetNotFound { target: String },
     #[error("call of '{node}' gives arg '{arg}', which is not one of its params")]
-    UnknownCallArg { arg: String, node: NodeKey },
+    UnknownCallArg {
+        arg: String,
+        node: Qualified<NodeKey>,
+    },
     #[error("call of '{node}' gives no arg for its param '{param}'")]
-    MissingCallArg { param: String, node: NodeKey },
+    MissingCallArg {
+        param: String,
+        node: Qualified<NodeKey>,
+    },
     #[error("event '{event}' is not declared under `events`")]
-    UndeclaredEvent { event: EventName },
+    UndeclaredEvent { event: Qualified<EventName> },
     #[error("line sending event '{event}' gives arg '{arg}', which is not one of its params")]
-    UnknownEventArg { arg: String, event: EventName },
+    UnknownEventArg {
+        arg: String,
+        event: Qualified<EventName>,
+    },
     #[error("line sending event '{event}' gives no arg for its param '{param}'")]
-    MissingEventArg { param: String, event: EventName },
+    MissingEventArg {
+        param: String,
+        event: Qualified<EventName>,
+    },
     #[error("{used_by} has type '{name}', which is not declared under `types`")]
-    UndeclaredType { name: TypeName, used_by: String },
+    UndeclaredType {
+        name: Qualified<TypeName>,
+        used_by: String,
+    },
     #[error("type '{name}' contains itself: {cycle}")]
     RecursiveType { name: TypeName, cycle: String },
+    #[error("'{name}' is of import '{import}', which is not declared under `imports`")]
+    UndeclaredImport { import: ImportName, name: String },
+    #[error("'{name}' is not declared in '{path}'")]
+    NotInImport { name: String, path: String },
+    #[error("import '{import}' needs its file '{path}': load the dialogue with its files")]
+    ImportNotLoaded { import: ImportName, path: String },
+    #[error(
+        "import '{import}' is a dialogue with `params`, which nobody would give values: \
+         give its nodes `params` instead"
+    )]
+    ImportHasParams { import: ImportName },
+    #[error("import '{import}' has actor.count {count}, above this file's {own}")]
+    ImportActorCount {
+        import: ImportName,
+        count: ActorCount,
+        own: ActorCount,
+    },
+    #[error("import '{import}' is a dialogue: a declaration file imports only declaration files")]
+    ImportNotDeclarations { import: ImportName },
+    #[error("event '{event}' is declared differently in {first} and {second}")]
+    ConflictingEvent {
+        event: EventName,
+        first: String,
+        second: String,
+    },
 }
 
 /// Where in the source text a line starts: 1-based line and column.
@@ -116,7 +159,7 @@ impl ValidationError {
         &self.kind
     }
 
-    /// Where the contradiction was found: a line, or the declarations of params, types or events.
+    /// Where the contradiction was found: a line, or the declarations of params, types, events or imports.
     pub fn location(&self) -> &DialogueLocation {
         &self.location
     }
@@ -125,10 +168,6 @@ impl ValidationError {
     /// could be found there.
     pub fn position(&self) -> Option<SourcePosition> {
         self.position
-    }
-
-    pub(crate) fn set_position(&mut self, position: Option<SourcePosition>) {
-        self.position = position;
     }
 }
 
@@ -152,7 +191,7 @@ pub struct ValidationErrors(Vec<ValidationError>);
 
 impl ValidationErrors {
     /// `None` if there is no error.
-    fn new(errors: Vec<ValidationError>) -> Option<Self> {
+    pub(crate) fn new(errors: Vec<ValidationError>) -> Option<Self> {
         (!errors.is_empty()).then_some(Self(errors))
     }
 
@@ -173,8 +212,14 @@ impl ValidationErrors {
         self.0
     }
 
-    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, ValidationError> {
-        self.0.iter_mut()
+    /// Gives each error the position `position` finds for its location.
+    pub(crate) fn locate(
+        &mut self,
+        position: impl Fn(&DialogueLocation) -> Option<SourcePosition>,
+    ) {
+        for error in &mut self.0 {
+            error.position = position(&error.location);
+        }
     }
 }
 
@@ -220,7 +265,12 @@ impl Dialogue {
     /// that name a declared event and give its params theirs.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
         let actor_count = self.actor.count();
-        let mut errors = self.validate_types();
+        let declared = Declared {
+            types: &self.types,
+            events: &self.events,
+            imports: &self.imports,
+        };
+        let mut errors = declared.validate(Some(self));
         for (node_key, node) in self.nodes.iter() {
             let mut first_ids: HashMap<&str, usize> = HashMap::new();
             for (line_idx, line) in node.iter().enumerate() {
@@ -337,10 +387,15 @@ impl Dialogue {
                     LineType::Call(Call {
                         target: CallTarget::Node(target),
                         args,
-                    }) => match self.nodes.get(target) {
-                        None => report(ValidationErrorKind::CallTargetNotFound {
-                            target: target.to_string(),
-                        }),
+                    }) => match self.node(target) {
+                        None => {
+                            let own = ValidationErrorKind::CallTargetNotFound {
+                                target: target.to_string(),
+                            };
+                            if let Some(kind) = declared.not_found(target, own) {
+                                report(kind);
+                            }
+                        }
                         Some(called) => {
                             for arg in args.keys() {
                                 if !called.params().contains_key(arg) {
@@ -363,10 +418,13 @@ impl Dialogue {
                     // The event an `emit` or an `await` sends must be declared, and get an arg
                     // for each of its params and for nothing else.
                     LineType::Emit(call) | LineType::Await(call) => {
-                        let Some(event) = self.events.get(&call.event) else {
-                            report(ValidationErrorKind::UndeclaredEvent {
+                        let Some(event) = self.event(&call.event) else {
+                            let own = ValidationErrorKind::UndeclaredEvent {
                                 event: call.event.clone(),
-                            });
+                            };
+                            if let Some(kind) = declared.not_found(&call.event, own) {
+                                report(kind);
+                            }
                             continue;
                         };
                         for arg in call.args.keys() {
@@ -392,45 +450,162 @@ impl Dialogue {
         }
         ValidationErrors::new(errors).map_or(Ok(()), Err)
     }
+}
+
+/// What a dialogue file and a declaration file both have, checked alike.
+#[derive(Clone, Copy)]
+pub(crate) struct Declared<'a> {
+    pub types: &'a Types,
+    pub events: &'a Events,
+    pub imports: &'a Imports,
+}
+
+impl Declared<'_> {
+    /// Checks the imports, then the types, then the events against those imported. `dialogue`
+    /// is the one the declarations are of, `None` for those of a declaration file.
+    pub(crate) fn validate(self, dialogue: Option<&Dialogue>) -> Vec<ValidationError> {
+        let mut errors = self.validate_imports(dialogue);
+        errors.extend(self.validate_types(dialogue));
+        errors.extend(self.validate_same_events());
+        errors
+    }
+
+    /// The error for a `name` that refers to nothing: `own` for a name of the file itself.
+    /// `None` if the import's file is not loaded, which is reported at the import.
+    fn not_found<N: fmt::Display>(
+        self,
+        name: &Qualified<N>,
+        own: ValidationErrorKind,
+    ) -> Option<ValidationErrorKind> {
+        let Some(import) = &name.import else {
+            return Some(own);
+        };
+        let Some(found) = self.imports.get(import) else {
+            return Some(ValidationErrorKind::UndeclaredImport {
+                import: import.clone(),
+                name: name.to_string(),
+            });
+        };
+        found.file().map(|file| ValidationErrorKind::NotInImport {
+            name: name.to_string(),
+            path: file.path().to_owned(),
+        })
+    }
+
+    /// Checks that every import has its file, and that the file can be imported here.
+    fn validate_imports(self, dialogue: Option<&Dialogue>) -> Vec<ValidationError> {
+        let mut errors = Vec::new();
+        for (name, import) in self.imports.iter() {
+            let import_name = || name.clone();
+            let mut report = |kind| {
+                errors.push(ValidationError::new(
+                    kind,
+                    DialogueLocation::Import(name.clone()),
+                ));
+            };
+            let Some(file) = import.file() else {
+                report(ValidationErrorKind::ImportNotLoaded {
+                    import: import_name(),
+                    path: import.path().to_string(),
+                });
+                continue;
+            };
+            let ImportedContent::Dialogue(imported) = file.content() else {
+                continue;
+            };
+            let Some(dialogue) = dialogue else {
+                report(ValidationErrorKind::ImportNotDeclarations {
+                    import: import_name(),
+                });
+                continue;
+            };
+            if !imported.params().is_empty() {
+                report(ValidationErrorKind::ImportHasParams {
+                    import: import_name(),
+                });
+            }
+            let (count, own) = (imported.actor_count(), dialogue.actor_count());
+            if count > own {
+                report(ValidationErrorKind::ImportActorCount {
+                    import: import_name(),
+                    count,
+                    own,
+                });
+            }
+        }
+        errors
+    }
+
+    /// Checks that events of one name declared in several of the files, this one and all it
+    /// imports, are the same: the host tells events apart by name alone.
+    fn validate_same_events(self) -> Vec<ValidationError> {
+        const THIS: &str = "this file";
+        let mut errors = Vec::new();
+        let mut first = HashMap::new();
+        let own = TypeScope::new(self.types, self.imports);
+        for (name, event) in self.events.iter() {
+            first.insert(name, (event, &own, THIS));
+        }
+        for (import_name, import) in self.imports.iter() {
+            let Some(file) = import.file() else { continue };
+            let further = file.imports().all_files();
+            for file in std::iter::once(file).chain(further) {
+                for (name, event) in file.events().iter() {
+                    match first.entry(name) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((event, file.type_scope(), file.path()));
+                        }
+                        Entry::Occupied(entry) => {
+                            let (other, scope, path) = *entry.get();
+                            if !same_event((other, scope), (event, file.type_scope())) {
+                                errors.push(ValidationError::new(
+                                    ValidationErrorKind::ConflictingEvent {
+                                        event: name.clone(),
+                                        first: path.to_owned(),
+                                        second: file.path().to_owned(),
+                                    },
+                                    DialogueLocation::Import(import_name.clone()),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        errors
+    }
 
     /// Checks that every record type a param, a field or an event's result names is declared under `types`, and
     /// that no record type contains itself, through its fields or theirs.
-    fn validate_types(&self) -> Vec<ValidationError> {
+    fn validate_types(self, dialogue: Option<&Dialogue>) -> Vec<ValidationError> {
         let mut errors = Vec::new();
         let mut check_params = |params: &Params, location: DialogueLocation| {
             for (name, var) in params {
                 if let Some(record) = var.param_type().record_name()
-                    && self.types.get(record).is_none()
+                    && let Some(kind) = self.undeclared_type(record, || format!("param '{name}'"))
                 {
-                    errors.push(ValidationError::new(
-                        ValidationErrorKind::UndeclaredType {
-                            name: record.clone(),
-                            used_by: format!("param '{name}'"),
-                        },
-                        location.clone(),
-                    ));
+                    errors.push(ValidationError::new(kind, location.clone()));
                 }
             }
         };
-        check_params(&self.params, DialogueLocation::Params);
-        for (node_key, node) in self.nodes.iter() {
-            check_params(
-                node.params(),
-                DialogueLocation::NodeParams(node_key.clone()),
-            );
+        if let Some(dialogue) = dialogue {
+            check_params(&dialogue.params, DialogueLocation::Params);
+            for (node_key, node) in dialogue.nodes.iter() {
+                check_params(
+                    node.params(),
+                    DialogueLocation::NodeParams(node_key.clone()),
+                );
+            }
         }
         for (event_name, event) in self.events.iter() {
             check_params(event.params(), DialogueLocation::Event(event_name.clone()));
         }
         for (event_name, event) in self.events.iter() {
             if let Some(record) = event.result().and_then(ParamType::record_name)
-                && self.types.get(record).is_none()
+                && let Some(kind) = self.undeclared_type(record, || "the result".to_owned())
             {
                 errors.push(ValidationError::new(
-                    ValidationErrorKind::UndeclaredType {
-                        name: record.clone(),
-                        used_by: "the result".to_owned(),
-                    },
+                    kind,
                     DialogueLocation::Event(event_name.clone()),
                 ));
             }
@@ -440,15 +615,10 @@ impl Dialogue {
             let location = || DialogueLocation::Type(type_name.clone());
             for (field_name, field) in record.iter() {
                 if let Some(record) = field.ty.record_name()
-                    && self.types.get(record).is_none()
+                    && let Some(kind) =
+                        self.undeclared_type(record, || format!("field '{type_name}.{field_name}'"))
                 {
-                    errors.push(ValidationError::new(
-                        ValidationErrorKind::UndeclaredType {
-                            name: record.clone(),
-                            used_by: format!("field '{type_name}.{field_name}'"),
-                        },
-                        location(),
-                    ));
+                    errors.push(ValidationError::new(kind, location()));
                 }
             }
             if let Some(cycle) = self.cycle_from(type_name) {
@@ -464,23 +634,53 @@ impl Dialogue {
         errors
     }
 
+    /// The error for the type `name`, used by what `used_by` tells, if it is not declared.
+    fn undeclared_type(
+        self,
+        name: &Qualified<TypeName>,
+        used_by: impl Fn() -> String,
+    ) -> Option<ValidationErrorKind> {
+        let found = match &name.import {
+            None => self.types.get(&name.name),
+            Some(import) => self
+                .imports
+                .file(import)
+                .and_then(|file| file.types().get(&name.name)),
+        };
+        if found.is_some() {
+            return None;
+        }
+        self.not_found(
+            name,
+            ValidationErrorKind::UndeclaredType {
+                name: name.clone(),
+                used_by: used_by(),
+            },
+        )
+    }
+
     /// The way from the record type `start` back to itself through fields, as
-    /// `A.b -> B.a -> A`, or `None` if it never contains itself.
-    fn cycle_from(&self, start: &TypeName) -> Option<String> {
+    /// `A.b -> B.a -> A`, or `None` if it never contains itself. An imported type cannot
+    /// lead back: files do not import each other in a cycle.
+    fn cycle_from(self, start: &TypeName) -> Option<String> {
         /// Depth-first search; `path` is the fields walked so far, `seen` the types already
         /// searched from (a cycle through them that misses `start` is reported from them).
         fn search<'a>(
-            dialogue: &'a Dialogue,
+            types: &'a Types,
             start: &TypeName,
             current: &'a TypeName,
             path: &mut Vec<String>,
             seen: &mut Vec<&'a TypeName>,
         ) -> bool {
-            let Some(record) = dialogue.types.get(current) else {
+            let Some(record) = types.get(current) else {
                 return false;
             };
             for (field_name, field) in record.iter() {
-                let Some(next) = field.ty.record_name() else {
+                let Some(Qualified {
+                    import: None,
+                    name: next,
+                }) = field.ty.record_name()
+                else {
                     continue;
                 };
                 path.push(format!("{current}.{field_name}"));
@@ -489,7 +689,7 @@ impl Dialogue {
                 }
                 if !seen.contains(&next) {
                     seen.push(next);
-                    if search(dialogue, start, next, path, seen) {
+                    if search(types, start, next, path, seen) {
                         return true;
                     }
                 }
@@ -499,7 +699,7 @@ impl Dialogue {
         }
 
         let mut path = Vec::new();
-        search(self, start, start, &mut path, &mut Vec::new()).then(|| {
+        search(self.types, start, start, &mut path, &mut Vec::new()).then(|| {
             path.push(start.to_string());
             path.join(" -> ")
         })

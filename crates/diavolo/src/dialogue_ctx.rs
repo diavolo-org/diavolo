@@ -48,7 +48,7 @@ impl DialogueCtx {
     pub(crate) fn args_state(
         &self,
         declared: &dialogue::Params,
-        types: std::rc::Rc<dialogue::Types>,
+        types: dialogue::TypeScope,
     ) -> Result<ArgsState, ArgsError> {
         ArgsState::from_host(declared, types, &self.args)
     }

@@ -136,7 +136,8 @@ nodes:
 - `SentEvent::awaited` tells an `await` from an `emit`. While an `await` waits, the view is `View::Await`, and the player's actions are rejected with `Rejection::Awaiting` or as they are without what they need; only `ToggleFastForward` is accepted, so that a host does not miss its release.
 - Complete emitted events too: the dialogue may look at whether they are (`lines.<id>.completed`). Nothing else changes when one is.
 - A completion is rejected, and changes nothing, when the event is not one to complete any more (`Rejection::UnknownEvent`: it is completed already, or its line has sent another one), or when the result does not fit the declaration (`Rejection::EventResult`). In the latter case the event can still be completed.
-- `Dialogue::events` lists the events a dialogue may send, e.g. to check that the host handles them all.
+- An event of an imported file comes by the name it is declared with there, without the import's.
+- `Dialogue::all_events` lists the events a dialogue and the files it imports may send, e.g. to check that the host handles them all.
 
 ## Args
 

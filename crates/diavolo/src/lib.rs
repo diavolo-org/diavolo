@@ -10,6 +10,7 @@ mod data;
 mod dialogue_ctx;
 mod engine;
 mod events;
+mod files;
 mod input_rules;
 mod playback;
 mod runner;

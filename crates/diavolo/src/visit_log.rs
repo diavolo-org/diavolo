@@ -1,29 +1,30 @@
 use super::call_stack::cursor::Cursor;
 use super::call_stack::{CallParams, FrameId};
 use super::clock::Timestamp;
+use super::files::NodeId;
 use super::runner::EvaluatedLine;
 use super::visit::call::Returned;
 use super::visit::choice::Selected;
 use super::visit::selection::Committed;
 use super::visit::*;
 use boa_engine::JsValue;
-use dialogue::{GotoTarget, LineId, LineType, NodeKey};
+use dialogue::{GotoTarget, LineId, LineType, NodeKey, Qualified};
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 #[derive(Debug, Default)]
-pub(crate) struct VisitLog(HashMap<NodeKey, NodeVisits>);
+pub(crate) struct VisitLog(HashMap<NodeId, NodeVisits>);
 
 impl VisitLog {
-    pub(crate) fn ensure_node(&mut self, node_key: NodeKey, node: &dialogue::Node) {
-        if self.contains_key(&node_key) {
-            tracing::debug!("Node already initialized for node_key: {}", node_key);
+    pub(crate) fn ensure_node(&mut self, node_id: NodeId, node: &dialogue::Node) {
+        if self.contains_key(&node_id) {
+            tracing::debug!("Node already initialized for node_id: {}", node_id);
             return;
         }
 
-        tracing::debug!("Initializing node for node_key: {}", node_key);
-        let node_visits = self.entry(node_key).or_default();
+        tracing::debug!("Initializing node for node_id: {}", node_id);
+        let node_visits = self.entry(node_id).or_default();
 
         for line in node.iter() {
             node_visits.push((line.id.clone(), LineVisits::from(&line.r#type)));
@@ -41,7 +42,7 @@ impl VisitLog {
         now: Timestamp,
     ) -> Option<usize> {
         let line_visits = self
-            .get_mut(&cursor.node_key)
+            .get_mut(&cursor.node)
             .expect("Node must be initialized before visiting lines")
             .get_mut(
                 cursor
@@ -119,8 +120,8 @@ impl VisitLog {
         Some(index)
     }
 
-    pub(crate) fn node_visits(&self, node_key: &NodeKey) -> Option<&NodeVisits> {
-        self.get(node_key)
+    pub(crate) fn node_visits(&self, node_id: &NodeId) -> Option<&NodeVisits> {
+        self.get(node_id)
     }
 
     /// The latest visit to the line at `cursor` that `frame` can see (see
@@ -147,19 +148,19 @@ impl VisitLog {
 
     fn line_visits(&self, cursor: &Cursor) -> Option<&LineVisits> {
         let index = cursor.line_position.index()?;
-        self.get(&cursor.node_key)
+        self.get(&cursor.node)
             .and_then(|node| node.get(index).map(|(_, line_visits)| line_visits))
     }
 
     fn line_visits_mut(&mut self, cursor: &Cursor) -> Option<&mut LineVisits> {
         let index = cursor.line_position.index()?;
-        self.get_mut(&cursor.node_key)
+        self.get_mut(&cursor.node)
             .and_then(|node| node.get_mut(index).map(|(_, line_visits)| line_visits))
     }
 }
 
 impl Deref for VisitLog {
-    type Target = HashMap<NodeKey, NodeVisits>;
+    type Target = HashMap<NodeId, NodeVisits>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -425,7 +426,7 @@ impl GotoVisits {
 
 impl CallVisits {
     /// The node the visit called.
-    pub(crate) fn target(&self, frame: FrameId) -> Option<&NodeKey> {
+    pub(crate) fn target(&self, frame: FrameId) -> Option<&Qualified<NodeKey>> {
         self.latest(frame).map(|s| s.target())
     }
 

@@ -1,0 +1,4 @@
+imports:
+  other: ./nowhere.dialogue.yml
+nodes:
+  main: []

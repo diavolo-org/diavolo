@@ -1,10 +1,11 @@
 //! The `diavolo` command.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use color_eyre::eyre::{Result, WrapErr};
-use diavolo_player::{Player, RawDialogueData};
+use diavolo_player::{Player, RawDialogueData, imported_paths};
 use diavolo_tester::{App, CollectorLayer, LOG_COLLECTOR};
 use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -22,7 +23,14 @@ enum Command {
     /// Play a dialogue file interactively in the terminal.
     Play(PlayArgs),
     /// Print the JSON Schema of the dialogue file format.
-    Schema,
+    Schema(SchemaArgs),
+}
+
+#[derive(Debug, Args)]
+struct SchemaArgs {
+    /// Print the schema of declaration files (`.dialogue.d.yml`) instead.
+    #[arg(long)]
+    declarations: bool,
 }
 
 #[derive(Debug, Args)]
@@ -48,12 +56,53 @@ fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).wrap_err_with(|| format!("failed to read {}", path.display()))
 }
 
+/// The content of every file the dialogue file at `path` imports, and of those they import, by
+/// path, each read with `read`. Whether they are right is checked when the dialogue is played.
+fn read_imports(
+    path: &str,
+    source: &str,
+    read: impl Fn(&str) -> Result<String>,
+) -> Result<BTreeMap<String, String>> {
+    let importing = |importer: &str, source: &str| -> Vec<(String, String)> {
+        imported_paths(importer, source)
+            .into_iter()
+            .map(|path| (path, importer.to_owned()))
+            .collect()
+    };
+    let mut files = BTreeMap::new();
+    let mut to_read = importing(path, source);
+    while let Some((path, importer)) = to_read.pop() {
+        if files.contains_key(&path) {
+            continue;
+        }
+        let content = read(&path).wrap_err_with(|| format!("{importer} imports {path}"))?;
+        to_read.extend(importing(&path, &content));
+        files.insert(path, content);
+    }
+    Ok(files)
+}
+
+/// `path` with `/` between its parts, as import paths are written.
+fn with_slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Play(args) => play(args).await,
-        Command::Schema => {
-            print!("{}", dialogue::JSON_SCHEMA);
+        Command::Schema(args) => {
+            let schema = if args.declarations {
+                dialogue::DECLARATIONS_JSON_SCHEMA
+            } else {
+                dialogue::JSON_SCHEMA
+            };
+            print!("{schema}");
             Ok(())
         }
     }
@@ -65,8 +114,12 @@ async fn play(cli: PlayArgs) -> Result<()> {
         .with(CollectorLayer::new(LOG_COLLECTOR.clone()))
         .init();
 
+    let raw_dialogue = read(&cli.dialogue)?;
+    let path = with_slashes(&cli.dialogue);
     let data = RawDialogueData {
-        raw_dialogue: read(&cli.dialogue)?,
+        imported_files: read_imports(&path, &raw_dialogue, |path| read(Path::new(path)))?,
+        path: Some(path),
+        raw_dialogue,
         actors: cli.actors.as_deref().map(read).transpose()?,
         args: cli.args.as_deref().map(read).transpose()?,
         allow_system_messages: Some(cli.allow_system_messages),
@@ -85,9 +138,29 @@ async fn play(cli: PlayArgs) -> Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use color_eyre::eyre::eyre;
 
     #[test]
     fn cli_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn imported_files_are_read_with_those_they_import() {
+        let source = "imports: { a: ./lib/a.yml }\nnodes: { main: [] }\n";
+        let read = |path: &str| match path {
+            "x/lib/a.yml" => Ok("imports: { b: ../b.d.yml, a: ./a.yml }\n".to_owned()),
+            "x/b.d.yml" => Ok("events: {}\n".to_owned()),
+            _ => Err(eyre!("no such file")),
+        };
+        let files = read_imports("x/intro.yml", source, read).unwrap();
+        let paths: Vec<&String> = files.keys().collect();
+        assert_eq!(paths, ["x/b.d.yml", "x/lib/a.yml"]);
+
+        let error = read_imports("y/intro.yml", source, read).unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "y/intro.yml imports y/lib/a.yml: no such file"
+        );
     }
 }

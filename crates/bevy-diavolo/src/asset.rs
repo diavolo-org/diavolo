@@ -1,30 +1,48 @@
 //! Dialogue files as Bevy assets (feature `asset`).
 
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext, LoadState};
+use bevy::asset::{AssetLoader, AssetPath, LoadContext, LoadState};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use diavolo_player::RawDialogueData;
+use diavolo_player::{RawDialogueData, imported_paths};
+use std::collections::BTreeMap;
 
-/// The asset of a dialogue file.
+/// The asset of a dialogue file, with the files it imports.
 ///
 /// Files with the extension `.dialogue.yml` can be loaded with [`AssetServer::load`]. Loading a
 /// file with any other extension (including `.dialogue.yaml`) fails. The loader parses and
 /// validates the dialogue, so mistakes in the file are reported as a failure to load the asset.
+///
+/// The loader reads the files the dialogue imports too, declaration files (`.dialogue.d.yml`)
+/// included, from the same asset source. With file watching, a change to one of them loads
+/// the dialogue again.
 #[derive(Asset, TypePath, Debug, Clone, PartialEq, Eq)]
 pub struct DialogueAsset {
     /// The content of the dialogue file.
     pub source: String,
+    /// The path of the dialogue file in its asset source. `None` for one made of a string.
+    pub path: Option<String>,
+    /// The content of the files the dialogue imports, by path: see
+    /// [`RawDialogueData::imported_files`].
+    pub imported_files: BTreeMap<String, String>,
 }
 
 impl DialogueAsset {
-    /// Parses and validates `source`, and makes it an asset.
+    /// Parses and validates `source`, a dialogue without `imports`, and makes it an asset.
     pub fn parse(source: impl Into<String>) -> Result<Self, DialogueLoaderError> {
-        let source = source.into();
-        source
-            .parse::<diavolo_player::Dialogue>()
+        Self::from_data(RawDialogueData::new(source))
+    }
+
+    /// Parses and validates the dialogue of `data` with the files it imports, and makes it an
+    /// asset. The actors and the args are left out: they are given when it is played.
+    pub fn from_data(data: RawDialogueData) -> Result<Self, DialogueLoaderError> {
+        data.load()
             .map_err(|e| DialogueLoaderError::Parse(e.to_string()))?;
-        Ok(Self { source })
+        Ok(Self {
+            source: data.raw_dialogue,
+            path: data.path,
+            imported_files: data.imported_files,
+        })
     }
 }
 
@@ -39,6 +57,8 @@ pub enum DialogueLoaderError {
     Io(#[from] std::io::Error),
     #[error("the dialogue file is not valid UTF-8: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
+    #[error("failed to read the imported file {path}: {error}")]
+    Import { path: String, error: String },
     #[error("failed to parse the dialogue: {0}")]
     Parse(String),
     #[error("dialogue files must have the `.dialogue.yml` extension: {0}")]
@@ -70,12 +90,51 @@ impl AssetLoader for DialogueLoader {
         }
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        DialogueAsset::parse(String::from_utf8(bytes)?)
+        let source = String::from_utf8(bytes)?;
+        // Asset paths have `/` on every system, but a `Path` made of parts may not.
+        let path = path.to_string_lossy().replace('\\', "/");
+        let imported_files = read_imports(&path, &source, load_context).await?;
+        DialogueAsset::from_data(RawDialogueData {
+            path: Some(path),
+            imported_files,
+            ..RawDialogueData::new(source)
+        })
     }
 
     fn extensions(&self) -> &[&str] {
         &[EXTENSION]
     }
+}
+
+/// Reads every file the dialogue at `path` imports, and those they import, as dependencies of
+/// its asset. Whether they are right is checked with the dialogue.
+async fn read_imports(
+    path: &str,
+    source: &str,
+    load_context: &mut LoadContext<'_>,
+) -> Result<BTreeMap<String, String>, DialogueLoaderError> {
+    let asset_source = load_context.path().source().clone_owned();
+    let mut files = BTreeMap::new();
+    let mut to_read = imported_paths(path, source);
+    while let Some(path) = to_read.pop() {
+        // The dialogue itself is reported as an import cycle when it is loaded.
+        if files.contains_key(&path) {
+            continue;
+        }
+        let failed = |error: String| DialogueLoaderError::Import {
+            path: path.clone(),
+            error,
+        };
+        let asset_path = AssetPath::from(path.clone()).with_source(asset_source.clone());
+        let bytes = load_context
+            .read_asset_bytes(asset_path)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        let content = String::from_utf8(bytes).map_err(|error| failed(error.to_string()))?;
+        to_read.extend(imported_paths(&path, &content));
+        files.insert(path, content);
+    }
+    Ok(files)
 }
 
 /// The extension of dialogue files.
@@ -145,6 +204,8 @@ impl DialogueAssets<'_> {
         if let Some(asset) = self.assets.as_ref().and_then(|a| a.get(&data.dialogue)) {
             return Resolved::Ready(RawDialogueData {
                 raw_dialogue: asset.source.clone(),
+                path: asset.path.clone(),
+                imported_files: asset.imported_files.clone(),
                 actors: data.actors.clone(),
                 args: data.args.clone(),
                 allow_system_messages: data.allow_system_messages,

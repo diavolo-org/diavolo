@@ -1,0 +1,12 @@
+imports:
+  game: ../../game.dialogue.d.yml
+nodes:
+  main: []
+  buy:
+    params:
+      price: integer
+    lines:
+    - emit: game.give
+      args:
+        item: '({ id: "potion" })'
+    - return: params.price

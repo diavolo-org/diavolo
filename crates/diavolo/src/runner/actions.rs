@@ -20,7 +20,7 @@ impl Runner {
     pub(super) fn handle_advance(&mut self) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+            match View::new(&self.store.engine, &data, &self.files) {
                 View::None => return Err(Rejection::NothingShown.into()),
                 View::Terminated(code) => return Err(Rejection::Terminated(code).into()),
                 View::Message(message) => {
@@ -63,13 +63,12 @@ impl Runner {
 
     pub(super) fn handle_toggle_fast_forward(&mut self) -> Handled {
         let mut data = self.store.data.borrow_mut();
-        if let View::Terminated(code) = View::new(&self.store.engine, &data, self.dialogue.nodes())
-        {
+        if let View::Terminated(code) = View::new(&self.store.engine, &data, &self.files) {
             return Err(Rejection::Terminated(code).into());
         }
         if data.playback.is_fast_forward() {
             tracing::debug!("Release fast forward");
-            Self::commit_fast_forward(&self.store.engine, &mut data, self.dialogue.nodes(), false);
+            Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, false);
         } else {
             tracing::debug!("Enter fast forward");
             let now = data.clock.now();
@@ -83,7 +82,7 @@ impl Runner {
         let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
         let message = data
-            .current_message_mut(self.dialogue.nodes())
+            .current_message_mut(&self.files)
             .ok_or(Rejection::NoMessage)?;
         if !message.skip(now) {
             return Err(Rejection::AlreadyCompleted.into());
@@ -94,9 +93,7 @@ impl Runner {
     pub(super) fn handle_confirm(&mut self, approved: bool) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            let View::Confirm(confirm) =
-                View::new(&self.store.engine, &data, self.dialogue.nodes())
-            else {
+            let View::Confirm(confirm) = View::new(&self.store.engine, &data, &self.files) else {
                 return Err(Rejection::NoConfirm.into());
             };
             if confirm.is_answered() {
@@ -117,8 +114,7 @@ impl Runner {
     pub(super) fn handle_select(&mut self, choice_key: &ItemKey) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            let View::Choice(choice) = View::new(&self.store.engine, &data, self.dialogue.nodes())
-            else {
+            let View::Choice(choice) = View::new(&self.store.engine, &data, &self.files) else {
                 return Err(Rejection::NoChoice.into());
             };
             if !choice.is_available() {
@@ -168,7 +164,7 @@ impl Runner {
             let now = data.clock.now();
             data.latest_visit_mut_or_panic::<SelectionVisit>()
                 .commit(now)?;
-            match data.current_line_type(self.dialogue.nodes()) {
+            match data.current_line_type(&self.files) {
                 Some(LineType::Selection(selection)) => selection.valid().cloned(),
                 _ => None,
             }
@@ -207,8 +203,7 @@ impl Runner {
     pub(super) fn handle_submit(&mut self, text: &str) -> Handled {
         let valid = {
             let mut data = self.store.data.borrow_mut();
-            let View::Input(input) = View::new(&self.store.engine, &data, self.dialogue.nodes())
-            else {
+            let View::Input(input) = View::new(&self.store.engine, &data, &self.files) else {
                 return Err(Rejection::NoInput.into());
             };
             if !input.is_available() {
@@ -224,7 +219,7 @@ impl Runner {
                     return Ok(());
                 }
             }
-            match data.current_line_type(self.dialogue.nodes()) {
+            match data.current_line_type(&self.files) {
                 Some(LineType::Input(input)) => {
                     input.options.as_ref().and_then(|o| o.valid.clone())
                 }
@@ -268,7 +263,7 @@ impl Runner {
                 return Err(Rejection::Terminated(data.exit_code.unwrap_or_default()).into());
             }
             let event = data.events.pending(id).ok_or(Rejection::UnknownEvent)?;
-            let result = event.check_result(result, self.dialogue.types())?;
+            let result = event.check_result(result)?;
             let (cursor, visit_index) = (event.cursor.clone(), event.visit_index);
             let awaited = event.awaited;
 
@@ -303,7 +298,7 @@ impl Runner {
     /// The data, borrowed, while a selection is shown whose message has been shown in full.
     fn available_selection(&self) -> Result<RefMut<'_, Data>, Rejection> {
         let data = self.store.data.borrow_mut();
-        match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+        match View::new(&self.store.engine, &data, &self.files) {
             View::Selection(selection) if selection.is_available() => Ok(data),
             View::Selection(_) => Err(Rejection::Typing),
             _ => Err(Rejection::NoSelection),

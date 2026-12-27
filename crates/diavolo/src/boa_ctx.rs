@@ -6,6 +6,7 @@ use super::arg_value::ArgValue;
 use super::clock::Clock;
 use super::data::Data;
 use super::engine::Engine;
+use super::files::FileId;
 use super::visit::EventVisit;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
@@ -14,12 +15,14 @@ use dialogue::{
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
+use boa_engine::realm::Realm;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
 };
 use language_tags::LanguageTag;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -29,6 +32,11 @@ pub(crate) struct BoaCtx {
     /// The language of the text being evaluated, while [`BoaCtx::eval_texts`] evaluates the
     /// text of one language: `actors` gives names in it.
     text_language: Rc<RefCell<Option<LanguageTag>>>,
+    /// The file whose JavaScript runs.
+    file: FileId,
+    /// The global objects of each file entered so far. Each has its own, so that an imported
+    /// file sees no arg or variable of the file that calls it, nor the other way round.
+    realms: HashMap<FileId, Realm>,
 }
 
 impl Deref for BoaCtx {
@@ -52,10 +60,35 @@ impl BoaCtx {
             .clock(Rc::new(clock))
             .build()
             .expect("a context with the default intrinsics builds");
+        let realm = context.realm().clone();
         Self {
             context,
             text_language: Rc::default(),
+            file: FileId::MAIN,
+            realms: HashMap::from([(FileId::MAIN, realm)]),
         }
+    }
+
+    /// Makes `file` the one whose JavaScript runs, before the first line of a node in it. The
+    /// first time, its runtime globals are defined, but no args: those are the dialogue's own.
+    pub(crate) fn enter_file(
+        &mut self,
+        file: FileId,
+        data: &Rc<RefCell<Data>>,
+        engine: &Engine,
+    ) -> JsResult<()> {
+        if self.file == file {
+            return Ok(());
+        }
+        self.file = file;
+        if let Some(realm) = self.realms.get(&file) {
+            self.context.enter_realm(realm.clone());
+            return Ok(());
+        }
+        let realm = self.context.create_realm()?;
+        self.realms.insert(file, realm.clone());
+        self.context.enter_realm(realm);
+        self.define_properties(data, engine)
     }
 
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
@@ -176,15 +209,16 @@ impl BoaCtx {
             .expect("Boa script should run without errors");
     }
 
-    /// Defines the runtime globals. `language` is the engine's: `actors` gives names in it,
-    /// but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in that one.
+    /// Defines the runtime globals of the current file. `actors` gives names in the engine's
+    /// language, but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in
+    /// that one.
     /// `realtime` reads the real time from `engine`'s wall clock.
     pub(crate) fn define_properties(
         &mut self,
-        data: Rc<RefCell<Data>>,
-        language: LanguageTag,
-        engine: Engine,
+        data: &Rc<RefCell<Data>>,
+        engine: &Engine,
     ) -> JsResult<()> {
+        let language = engine.config().language().clone();
         let lines_getter = Self::lines_getter(data.clone(), false);
         // Only `self` has `entered_count`, so it reads lines built with it.
         let self_lines_getter = Self::lines_getter(data.clone(), true);
@@ -192,7 +226,7 @@ impl BoaCtx {
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
         let actors_getter = Self::actors_getter(data.clone(), language, self.text_language.clone());
-        let params_getter = Self::params_getter(data);
+        let params_getter = Self::params_getter(data.clone());
 
         // The names come from `dialogue`, which keeps params from taking them.
         let [lines, self_, prev, next, actors, params, realtime] = dialogue::RUNTIME_GLOBALS;
@@ -202,7 +236,7 @@ impl BoaCtx {
         Self::define_property(&mut self.context, next, next_getter)?;
         Self::define_property(&mut self.context, actors, actors_getter)?;
         Self::define_property(&mut self.context, params, params_getter)?;
-        self.define_realtime(realtime, engine)?;
+        self.define_realtime(realtime, engine.clone())?;
 
         Ok(())
     }
@@ -718,11 +752,7 @@ mod tests {
     fn runtime_globals_are_defined() {
         let mut boa_ctx = BoaCtx::new(Clock::default());
         boa_ctx
-            .define_properties(
-                Rc::new(RefCell::new(Data::default())),
-                "en".parse().unwrap(),
-                Engine::default(),
-            )
+            .define_properties(&Rc::new(RefCell::new(Data::default())), &Engine::default())
             .unwrap();
         for name in dialogue::RUNTIME_GLOBALS {
             let defined = boa_ctx

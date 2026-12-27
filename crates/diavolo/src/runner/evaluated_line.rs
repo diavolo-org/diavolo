@@ -1,10 +1,11 @@
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 use crate::call_stack::CallParams;
 use crate::events::EvaluatedEvent;
+use crate::files::NodeId;
 use crate::visit::EvaluatedInput;
 use crate::visit::selection::SelectionBounds;
 use boa_engine::JsValue;
-use dialogue::{GotoTarget, NodeKey};
+use dialogue::{GotoTarget, NodeKey, Qualified};
 
 pub(crate) enum EvaluatedLine {
     Message(EvaluatedTexts),
@@ -20,8 +21,8 @@ pub(crate) enum EvaluatedLine {
     Eval(JsValue),
     /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
-    /// The node to call, and the value each of its params gets.
-    Call(NodeKey, CallParams),
+    /// The node to call, as written and as found, and the value each of its params gets.
+    Call(Qualified<NodeKey>, NodeId, CallParams),
     /// The event to send, by an `emit` or an `await` line.
     Event(EvaluatedEvent),
     Return(JsValue),
@@ -36,7 +37,7 @@ pub(crate) enum Next {
     /// Jumps to this line of the current node, and runs it.
     Goto(usize),
     /// Calls the node with the params.
-    Call(NodeKey, CallParams),
+    Call(NodeId, CallParams),
     /// Sends the event, and waits for the host to complete it if it is awaited.
     Send(EvaluatedEvent),
     /// Ends the current call, returning the value.
@@ -55,7 +56,7 @@ impl EvaluatedLine {
             Self::Eval(_) => Next::RunOn,
             Self::Goto(_, line_index) => Next::Goto(*line_index),
             // The visit keeps the params as `args`, so the call gets its own copy.
-            Self::Call(target, params) => Next::Call(target.clone(), params.clone()),
+            Self::Call(_, node, params) => Next::Call(node.clone(), params.clone()),
             // The visit keeps the args, so the host gets its own copy.
             Self::Event(event) => Next::Send(event.clone()),
             Self::Return(value) => Next::Return(value.clone()),
@@ -117,9 +118,9 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_call_or_panic(self) -> (NodeKey, CallParams) {
+    pub(crate) fn into_call_or_panic(self) -> (Qualified<NodeKey>, CallParams) {
         match self {
-            EvaluatedLine::Call(target, args) => (target, args),
+            EvaluatedLine::Call(target, _, args) => (target, args),
             _ => panic!("Called into_call on non-Call EvaluatedLine"),
         }
     }

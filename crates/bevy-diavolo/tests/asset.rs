@@ -212,6 +212,62 @@ fn example_shop_dialogue_plays() {
     assert_eq!(gold, [ArgValue::Integer(70), ArgValue::Integer(20)]);
 }
 
+/// The files a dialogue imports are read with it: a node of another dialogue, and events of a
+/// declaration file both import.
+#[test]
+fn a_loaded_file_plays_with_the_files_it_imports() {
+    let mut app = app();
+    let handle = load(&app, "imports/intro.dialogue.yml");
+    send(
+        &mut app,
+        DialogueCommand::PlayAsset(AssetDialogueData::new(handle.clone())),
+    );
+    let mut ended = Vec::new();
+    update_until(&mut app, |app| {
+        ended.extend(drain::<DialogueEnded>(app));
+        !ended.is_empty()
+    });
+    assert_eq!(ended[0].reason, EndReason::Finished { exit_code: 7 });
+    let events = drain::<DialogueEvent>(&mut app);
+    assert_eq!(events.len(), 2, "{events:?}");
+
+    let assets = app.world().resource::<Assets<DialogueAsset>>();
+    let files: Vec<&String> = assets.get(&handle).unwrap().imported_files.keys().collect();
+    assert_eq!(
+        files,
+        ["game.dialogue.d.yml", "imports/common/shop.dialogue.yml"]
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_imported_fails_the_load() {
+    for (path, expected) in [
+        (
+            "imports/missing.dialogue.yml",
+            "failed to read the imported file imports/nowhere.dialogue.yml",
+        ),
+        (
+            "imports/wrong.dialogue.yml",
+            "'game.nothing' is not declared in 'game.dialogue.d.yml'",
+        ),
+        ("game.dialogue.d.yml", "extension"),
+    ] {
+        let mut app = app();
+        let handle = load(&app, path);
+        send(
+            &mut app,
+            DialogueCommand::PlayAsset(AssetDialogueData::new(handle)),
+        );
+        let mut errors = Vec::new();
+        update_until(&mut app, |app| {
+            errors.extend(drain::<DialogueError>(app));
+            !errors.is_empty()
+        });
+        let error = format!("{:?}", errors[0]);
+        assert!(error.contains(expected), "{path}: {error}");
+    }
+}
+
 /// Files with an extension other than `.dialogue.yml` fail to load, even when loaded by type.
 #[test]
 fn only_dialogue_yml_files_are_loaded() {
