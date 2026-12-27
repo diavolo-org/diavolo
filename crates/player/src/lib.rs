@@ -20,9 +20,9 @@ pub use diavolo::language_tags;
 /// The crate of the type of an event's result ([`Player::complete_event`]).
 pub use diavolo::serde_json;
 pub use diavolo::{
-    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, EventResultError, InputRefusal,
-    InputView, InvalidConfigValue, MarkedText, RunError, SelectionView, SpanKind, StartError,
-    TextSpan, TotalRange, TypingConfig, View,
+    ArgChange, ArgValue, CharsPerSecond, ChoiceView, Config, Dialogue, Engine, EventResultError,
+    InputRefusal, InputView, InvalidConfigValue, MarkedText, RunError, SelectionView, SpanKind,
+    StartError, TextSpan, TotalRange, TypingConfig, View,
 };
 
 use diavolo::{DialogueCtx, Dispatched, Output, Rejection, Runner};
@@ -107,6 +107,18 @@ impl Player {
     /// The current view of the current dialogue, if any.
     pub fn view(&self) -> Option<&View> {
         self.runner.as_ref().map(Runner::view)
+    }
+
+    /// The choices that stay under what [`Player::view`] shows, the lowest first, e.g. the menus
+    /// over which what is shown was opened. Each has the item it was opened by selected.
+    /// [`Input::Cancel`] goes back to the last.
+    pub fn layers(&self) -> &[ChoiceView] {
+        self.runner.as_ref().map_or(&[], Runner::layers)
+    }
+
+    /// Whether [`Input::Cancel`] goes back to a choice now, e.g. to show a "back" button.
+    pub fn can_cancel(&self) -> bool {
+        self.current.is_some() && self.runner.as_ref().is_some_and(Runner::can_cancel)
     }
 
     /// The choice/confirm list currently presented to the user, if any.
@@ -359,7 +371,11 @@ impl Player {
                         self.fail(error);
                         return None;
                     }
-                    if let Some(view) = runner.update_view() {
+                    let opened_by: Vec<_> = (runner.layers().iter())
+                        .map(|layer| layer.selected().cloned())
+                        .collect();
+                    if runner.update_view().is_some() {
+                        let view = runner.view();
                         tracing::trace!("View state changed: {:?}", view);
                         // An expired choice has already picked its default and only waits for
                         // `Advance`: the view offers nothing to select from it.
@@ -371,7 +387,15 @@ impl Player {
                                 next.state = old.state;
                                 Some(next)
                             }
-                            (_, next) => next,
+                            // Back at a choice: the cursor is on the item that was selected of
+                            // it, if it is still there.
+                            (_, Some(mut next)) => {
+                                if let Some(Some(key)) = opened_by.get(runner.layers().len()) {
+                                    next.move_to_key(key);
+                                }
+                                Some(next)
+                            }
+                            (_, None) => None,
                         };
                         self.view_changed = true;
                     }
@@ -411,6 +435,7 @@ impl Player {
                 matches!(input, Input::Select(_)).then_some(Input::Confirm)
             }
             Input::Submit(text) => self.dispatch_action(RunnerAction::Submit(text)),
+            Input::Cancel => self.dispatch_action(RunnerAction::Cancel),
             Input::Confirm if self.selectable_list.is_none() => {
                 tracing::trace!("Ignoring {input:?} without a choice/confirm list");
                 None
@@ -585,6 +610,11 @@ pub enum Input {
     /// the total are not met. Where `options.valid` refuses it, the selection stays and
     /// [`SelectionView::is_rejected`](diavolo::SelectionView::is_rejected) says so.
     Commit,
+    /// Goes back to the last of [`Player::layers`], the choice that what is shown was opened
+    /// from, e.g. for a "back" button. What the dialogue did since, such as changes to args,
+    /// stays done. Ignored without one, or while the dialogue waits for an event to be
+    /// completed: see [`Player::can_cancel`].
+    Cancel,
     /// Submits the whole text the user answers an input ([`View::Input`]) with, which moves on.
     /// Ignored without one, or while its message is typing. Where the line's options refuse the
     /// answer, the question stays and [`InputView::refusal`] says why.
@@ -745,6 +775,47 @@ nodes:
     exit: 1
   - exit: 2
 "#;
+
+    #[test]
+    fn cancel_goes_back_to_the_item_selected() {
+        let raw = r#"
+nodes:
+  main:
+  - choice: { buy: Buy, sell: Sell, leave: Leave }
+    options:
+      items:
+        sell: { call: goods }
+  goods:
+  - choice: { herb: Herb, ring: Ring }
+"#;
+        let (mut player, session) = Player::new();
+        player.play(RawDialogueData::new(raw)).unwrap();
+        player.dispatch(Input::Tick(Duration::ZERO));
+        assert!(!player.can_cancel());
+        // Ignored while there is nothing to go back to.
+        player.dispatch(Input::Cancel);
+
+        player.dispatch(Input::Select(1));
+        assert_eq!(player.selectable_list().unwrap().texts(), ["Herb", "Ring"]);
+        assert_eq!(player.selectable_list().unwrap().selected(), Some(0));
+        let [menu] = player.layers() else {
+            panic!("{:?}", player.layers());
+        };
+        assert_eq!(menu.selected().unwrap().as_str(), "sell");
+        assert!(player.can_cancel());
+
+        while session.try_recv().is_some() {}
+        player.dispatch(Input::Cancel);
+        assert_eq!(session.try_recv(), Some(PlayerEvent::ViewChanged));
+        let list = player.selectable_list().unwrap();
+        assert_eq!(list.texts(), ["Buy", "Sell", "Leave"]);
+        assert_eq!(list.selected(), Some(1), "the cursor is where it was left");
+        assert!(player.layers().is_empty());
+
+        player.dispatch(Input::Select(2));
+        assert!(!player.can_cancel());
+        assert!(player.view().unwrap().is_terminated());
+    }
 
     const CHOICE: &str = r#"
 nodes:

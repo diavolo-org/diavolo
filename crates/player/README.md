@@ -67,11 +67,16 @@ nodes:
 | `MoveCursor(direction)`, `Hover(index)` | Move the cursor of the list. |
 | `Confirm`, `Select(index)` | Pick the item at the cursor, or at an index. In a selection, they select or unselect it. |
 | `Increase`, `Decrease`, `Commit` | In a selection, change the quantity of the item at the cursor, and commit. |
+| `Cancel` | Goes back to the choice that what is shown was opened from. See [below](#menus). |
 | `Submit(text)` | Answers an `input` line with the whole text. See [below](#text-answers). |
 
 An input that does not apply now does nothing.
 
 A choice may have items that are shown but cannot be selected: `SelectableList::is_enabled(index)` is `false` for them, to gray them out. The cursor passes over them, and `Select` and `Hover` ignore them.
+
+### Menus
+
+A choice can stay while one of its items opens something over it, as [menus](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#menus) do. `Player::layers` gives the choices under what `Player::view` shows, the lowest first, each with the item it was opened by selected: draw them behind it, or leave them out. `Cancel` goes back to the last one, with the cursor on that item. `Player::can_cancel` says whether there is one to go back to, e.g. to show a "back" button.
 
 ## Dialogues of several files
 

@@ -1077,6 +1077,19 @@ nodes:
         );
     }
 
+    #[test]
+    fn a_node_says_what_the_items_of_its_choices_change() {
+        for options in ["{ call: buy }", "{ items: { a: { call: buy } } }"] {
+            let choice = format!("- choice: {{ a: A }}\n    options: {options}\n");
+            let buy = "  buy:\n    mutates: [gold]\n    lines: []\n";
+            let errors = mutates_errors(&format!("  main: []\n  shop:\n  {choice}{buy}"));
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].starts_with("node 'shop' calls 'buy', which may change 'gold'"));
+            let errors = mutates_errors(&format!("  main:\n  {choice}{buy}"));
+            assert_eq!(errors, Vec::<String>::new());
+        }
+    }
+
     /// `main` may change every `mut` param, so what calls it may too.
     #[test]
     fn a_call_of_main_may_change_everything() {

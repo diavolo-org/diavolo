@@ -19,6 +19,9 @@ pub(crate) struct EvaluatedChoiceItem {
     pub texts: EvaluatedTexts,
     /// Whether it can be selected.
     pub enabled: bool,
+    /// Whether selecting it calls the node written for it, if any. `false` only for one from an
+    /// expression, which says so.
+    pub calls: bool,
 }
 
 /// [`Texts`](dialogue::Texts) once evaluated: with tags ([`BoaCtx::eval_markups`]), or without

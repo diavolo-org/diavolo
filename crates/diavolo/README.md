@@ -62,7 +62,7 @@ nodes:
 | `Actor` | One of the actors the host gives, as `{"name": "Alice"}` or with a name per language, `{"name": {"en": "Guide", "ja": "ガイド"}}`. The first is actor 0. A name per language is picked as a message's text is (`en-US` finds `en`); failing that it is the English one (`en`, or English of any region), and without English the first by language tag. A name must not be blank, have whitespace around it, or hold a character that cannot be seen. `data` holds the host's own data about the actor (any JSON, e.g. `{"portrait": "guide.png"}`), which `Actor::data` and `ViewActor::data` give back and the dialogue's JavaScript reads as `actors[id].data`; any other key is an error. `DialogueCtxBuilder::actors` fails with an `ActorsError`: `InvalidJson`, `NotAnArray`, `TooMany`, or `Actor { id, source }`, which says which actor is wrong and why. `DialogueCtx::actors` gives them back: `Actors::get(owner)`, `Actors::iter` and `Actors::count` (an `ActorCount`, as the dialogue's `actor.count`). |
 | `Runner` | Runs one dialogue: made by `Runner::new` from an engine, a dialogue and a context, it owns the state of the run and its JS context, so it is `!Send`. |
 | `View` | What to show now: `Message`, `Confirm`, `Choice`, `Selection`, `Input`, `Await` (the dialogue waits for the host to complete an event), `Wait` (it waits for time to pass, and goes on by itself), `Terminated(exit_code)` or `None`. |
-| `Action` | The player's input, such as `Advance`, `Select(key)`, `Confirm(bool)`, `Submit(text)`, `Skip` and `ToggleFastForward`, or the host's `Complete` of an event. |
+| `Action` | The player's input, such as `Advance`, `Select(key)`, `Confirm(bool)`, `Submit(text)`, `Skip`, `Cancel` and `ToggleFastForward`, or the host's `Complete` of an event. |
 | `Output` | What the dialogue tells the host: `ArgsChanged(changes)` or `Event(event)`. |
 
 ## Running a dialogue
@@ -87,6 +87,12 @@ A message types its text over time; `MessageView::visible_str` is the part shown
 ### Choices and confirms
 
 `ChoiceView::items` lists the items shown (`ChoiceItem::key` and `ChoiceItem::text`), and `Action::Select(key)` picks one and moves on. Show an item whose `ChoiceItem::is_enabled` is `false` as one that cannot be picked, e.g. grayed out: selecting it is rejected (`Rejection::DisabledChoice`). A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`: `ChoiceView::can_select` turns false, and `View::selectable` offers nothing to select from it. The time counts from when the choice's message is completed (typed out or skipped), or from when the line is reached if it has no message; it does not run while the message is typing. `ConfirmView::responses` gives the yes and no texts (`ConfirmResponses::yes` and `ConfirmResponses::no`), or `None` when the confirm does not write them and the host shows its own, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`); a confirm also only until it is answered (`ConfirmView::can_answer`).
+
+### Menus
+
+An item of a choice can call a node, over which the choice stays (`options.call`). `Runner::view` is what that node shows, which is all the player can act on, and `Runner::layers` the choices under it, the lowest first, each a `ChoiceView` with the item it was opened by `selected`, for a host that keeps them on screen. Both are updated by `Runner::update_view`.
+
+`Action::Cancel` goes back to the last of them, wherever the dialogue is since, also while a message is typing: send it when the player presses "back". It undoes nothing the dialogue did, such as changes to args. It is rejected when there is no choice to go back to (`Rejection::NothingToCancel`) and while an event is awaited (`Rejection::Awaiting`); `Runner::can_cancel` says so beforehand, e.g. to hide the button.
 
 ### Inputs
 

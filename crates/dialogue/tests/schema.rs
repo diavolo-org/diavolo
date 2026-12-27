@@ -239,6 +239,23 @@ fn valid_cases_are_accepted() {
                 "- choice: [a, b, c]\n  options:\n    items:\n      '0': { if: gold > 1, enabled: '!sold' }\n      '1': {}\n    default: '1'",
             ),
         ),
+        (
+            "choice calls",
+            format!(
+                "{}  open: {{ params: {{ n: integer }}, lines: [] }}\n",
+                in_main(
+                    "- choice: [a, b, c]\n  options:\n    call: open\n    args: { n: 1 }\n    items:\n      '1': { if: x, call: '${x}' }\n      '2': { call: false }",
+                )
+            ),
+        ),
+        (
+            "choice expression with call",
+            in_main("- choice: items\n  options:\n    call: main"),
+        ),
+        (
+            "choice item without call with timeout",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { call: false }\n    timeout: 1"),
+        ),
         ("choice items empty", in_main("- choice: [a]\n  options:\n    items: {}")),
         ("choice float timeout", in_main("- choice: [a]\n  options:\n    timeout: 2.5")),
         ("choice large timeout", in_main("- choice: [a]\n  options:\n    timeout: 1e19")),
@@ -1223,6 +1240,46 @@ fn invalid_cases_are_rejected() {
             in_main("- choice: [a]\n  options:\n    items:\n      '0': { unless: x }"),
         ),
         (
+            "choice call empty",
+            in_main("- choice: [a]\n  options:\n    call: ''"),
+        ),
+        (
+            "choice call false",
+            in_main("- choice: [a]\n  options:\n    call: false"),
+        ),
+        (
+            "choice args without call",
+            in_main("- choice: [a]\n  options:\n    args: {}"),
+        ),
+        (
+            "choice item call true",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { call: true }"),
+        ),
+        (
+            "choice item call without a value",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { call: }"),
+        ),
+        (
+            "choice item args without call",
+            in_main(
+                "- choice: [a]\n  options:\n    call: main\n    items:\n      '0': { args: {} }",
+            ),
+        ),
+        (
+            "choice item args with call false",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { call: false, args: {} }"),
+        ),
+        (
+            "choice call with timeout",
+            in_main("- choice: [a]\n  options:\n    call: main\n    timeout: 1"),
+        ),
+        (
+            "choice item call with timeout",
+            in_main(
+                "- choice: [a]\n  options:\n    items:\n      '0': { call: main }\n    timeout: 1",
+            ),
+        ),
+        (
             "choice items with an invalid key",
             in_main("- choice: [a]\n  options:\n    items:\n      'a b': {}"),
         ),
@@ -1554,6 +1611,18 @@ fn semantic_rules_are_parser_only() {
         (
             "duplicate line id",
             in_main("- id: a\n  return: x\n- id: a\n  return: y"),
+        ),
+        ("choice call of an unknown node", in_main("- choice: [a]\n  options:\n    call: nowhere")),
+        (
+            "choice item call with an unknown arg",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { call: main, args: { n: 1 } }"),
+        ),
+        (
+            "choice call of items from an expression without an arg",
+            format!(
+                "{}  open: {{ params: {{ n: integer }}, lines: [] }}\n",
+                in_main("- choice: items\n  options:\n    call: open")
+            ),
         ),
         ("goto index out of range", in_main("- goto: 1")),
         ("goto quoted index out of range", in_main("- goto: '1'")),

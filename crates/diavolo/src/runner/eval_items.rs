@@ -190,7 +190,7 @@ fn eval_fixed_choice_items(
 ) -> Result<Vec<Item>, RunError> {
     let mut items = Vec::with_capacity(texts.len());
     for (key, texts) in texts.iter() {
-        let conditions = choice.conditions(key);
+        let conditions = choice.item_options(key);
         let mut eval = |condition: Option<&JsExpression>, name: &str| match condition {
             Some(condition) => eval_condition(ctx, condition, key, name),
             None => Ok(true),
@@ -203,6 +203,7 @@ fn eval_fixed_choice_items(
             key: key.clone(),
             texts: ctx.eval_markups(texts)?,
             enabled,
+            calls: true,
         });
     }
     Ok(items)
@@ -232,7 +233,8 @@ fn eval_given_choice_items(
     source: &JsExpression,
 ) -> Result<Vec<Item>, RunError> {
     let value = ctx.eval_expression(source)?;
-    let items = read_choice_items(ctx, &value).map_err(|error| {
+    let has_call = choice.options.as_ref().is_some_and(|o| o.call.is_some());
+    let items = read_choice_items(ctx, &value, has_call).map_err(|error| {
         RunError::InvalidValue(format!("choice items from '{source}': {error}"))
     })?;
     if items.is_empty() {
@@ -259,28 +261,43 @@ fn eval_given_choice_items(
     Ok(items)
 }
 
-/// Reads `value` as an array of a choice's items, each of which may have `enabled`.
-fn read_choice_items(ctx: &mut BoaCtx, value: &JsValue) -> Result<Vec<Item>, String> {
-    read_items(ctx, value, &["enabled"])?
+/// Reads `value` as an array of a choice's items, each of which may have `enabled`, and `call` if
+/// the choice `has_call`.
+fn read_choice_items(
+    ctx: &mut BoaCtx,
+    value: &JsValue,
+    has_call: bool,
+) -> Result<Vec<Item>, String> {
+    let others: &[&str] = if has_call {
+        &["enabled", "call"]
+    } else {
+        &["enabled"]
+    };
+    read_items(ctx, value, others)?
         .into_iter()
         .map(|item| {
-            let enabled = item.get(ctx, "enabled")?;
-            let enabled = match enabled.as_boolean() {
-                Some(enabled) => enabled,
-                None if enabled.is_undefined() => true,
-                None => {
-                    return Err(format!(
-                        "{} enabled must be a boolean, but it is {}",
-                        item.place(),
-                        enabled.display()
-                    ));
-                }
-            };
+            let enabled = read_flag(ctx, &item, "enabled")?;
+            let calls = read_flag(ctx, &item, "call")?;
             Ok(Item {
                 key: item.key,
                 texts: item.text,
                 enabled,
+                calls,
             })
         })
         .collect()
+}
+
+/// The boolean property `name` of `item`, `true` if it has none.
+fn read_flag(ctx: &mut BoaCtx, item: &ItemObject, name: &str) -> Result<bool, String> {
+    let value = item.get(ctx, name)?;
+    match value.as_boolean() {
+        Some(flag) => Ok(flag),
+        None if value.is_undefined() => Ok(true),
+        None => Err(format!(
+            "{} {name} must be a boolean, but it is {}",
+            item.place(),
+            value.display()
+        )),
+    }
 }
