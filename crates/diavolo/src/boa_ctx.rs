@@ -156,8 +156,12 @@ impl BoaCtx {
             match node {
                 MarkupNode::Text(text) => marked.push_str(&self.eval_text(text)?),
                 MarkupNode::Pause(duration) => marked.push_pause(*duration),
-                MarkupNode::Emphasis(inner) => {
-                    marked.push_span(SpanKind::Emphasis, |marked| self.eval_nodes(inner, marked))?
+                MarkupNode::Emphasis { kind, inner } => {
+                    // By the name it is declared with, whatever the import is called.
+                    let kind = kind.as_ref().map(|kind| kind.name.clone());
+                    marked.push_span(SpanKind::Emphasis { kind }, |marked| {
+                        self.eval_nodes(inner, marked)
+                    })?;
                 }
                 MarkupNode::Ruby { reading, base } => {
                     let reading = reading.clone();

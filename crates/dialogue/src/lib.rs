@@ -6,6 +6,9 @@ mod dialogue;
 pub use dialogue::actor_info::{ActorCount, ActorInfo};
 pub use dialogue::declarations::Declarations;
 pub use dialogue::dialogue_name::DialogueName;
+pub use dialogue::emphases::{
+    DuplicateEmphasisError, Emphases, EmphasisName, ParseEmphasisNameError,
+};
 pub use dialogue::events::{
     DuplicateEventError, Event, EventName, Events, MutableEventParamError, ParseEventNameError,
 };

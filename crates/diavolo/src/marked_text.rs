@@ -1,3 +1,5 @@
+use dialogue::EmphasisName;
+
 use std::ops::Range;
 use std::time::Duration;
 
@@ -22,7 +24,11 @@ pub struct TextSpan {
 #[non_exhaustive]
 pub enum SpanKind {
     /// Emphasized (`<em>`).
-    Emphasis,
+    Emphasis {
+        /// Which of the kinds the dialogue declares (`<em kind=...>`), by the name it is
+        /// declared with. `None` for just an emphasis.
+        kind: Option<EmphasisName>,
+    },
     /// Read in this way (`<ruby reading=...>`), to be shown above it, say.
     Ruby { reading: String },
 }

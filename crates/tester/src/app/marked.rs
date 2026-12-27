@@ -19,7 +19,9 @@ pub(super) fn to_terminal_text(marked: &MarkedText, visible: usize) -> Text<'sta
     let mut start = 0;
     for end in ends {
         let is_emphasized = (marked.spans().iter()).any(|span| {
-            span.kind == SpanKind::Emphasis && span.range.start <= start && end <= span.range.end
+            matches!(span.kind, SpanKind::Emphasis { .. })
+                && span.range.start <= start
+                && end <= span.range.end
         });
         for (index, part) in shown[start..end].split('\n').enumerate() {
             if index > 0 {

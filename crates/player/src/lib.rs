@@ -9,7 +9,7 @@ mod session;
 pub use diavolo::dialogue::{
     Declarations, LoadDialogueError, LoadDialogueErrorKind, ParseDialogueError, imported_paths,
 };
-pub use diavolo::dialogue::{EventName, ItemKey, Keyboard, ParamType};
+pub use diavolo::dialogue::{EmphasisName, EventName, ItemKey, Keyboard, ParamType};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };

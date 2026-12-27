@@ -3214,17 +3214,40 @@ nodes:
         assert_eq!(voice_then(select), Some("choice".into()));
         assert_eq!(voice_then(Action::Advance), None);
     }
-    /// What the tags of `marked` say about which parts of it.
+
+    /// The parts of `marked` that tags are about, each with its kind of emphasis or its reading.
     fn parts(marked: &MarkedText) -> Vec<(&str, Option<&str>)> {
         (marked.spans().iter())
             .map(|span| {
-                let reading = match &span.kind {
-                    SpanKind::Emphasis => None,
+                let detail = match &span.kind {
+                    SpanKind::Emphasis { kind } => kind.as_deref(),
                     SpanKind::Ruby { reading } => Some(reading.as_str()),
                 };
-                (&marked.text()[span.range.clone()], reading)
+                (&marked.text()[span.range.clone()], detail)
             })
             .collect()
+    }
+
+    #[test]
+    fn an_imported_kind_of_emphasis_has_the_name_it_is_declared_with() {
+        let dialogue = Dialogue::load("main.dialogue.yml", |path| {
+            Ok::<_, String>(
+                match path {
+                    "main.dialogue.yml" => {
+                        "imports: { game: ./game.dialogue.d.yml }
+nodes: { main: [{ message: <em kind=game.danger>Never</em> go }] }"
+                    }
+                    _ => "emphases: [danger]",
+                }
+                .to_owned(),
+            )
+        })
+        .unwrap();
+        let ctx = DialogueCtx::builder().build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(parts(message.marked_text()), [("Never", Some("danger"))]);
     }
 
     #[test]
@@ -3232,6 +3255,7 @@ nodes:
         let dialogue: Dialogue = r#"
 params:
   name: string
+emphases: [strong]
 nodes:
   main:
   - message: A <em>${name} <ruby reading=C>c</ruby></em><em>${''}</em>.
@@ -3241,7 +3265,7 @@ nodes:
   - choice: "[{key: 'c', text: '<em>z</em>'}]"
   - confirm: OK?
     options:
-      response: { yes: <em>Yes</em>, no: No }
+      response: { yes: <em kind=strong>Yes</em>, no: No }
 "#
         .parse()
         .unwrap();
@@ -3282,7 +3306,10 @@ nodes:
         runner.update_view();
         let responses = runner.view().as_confirm().unwrap().responses().unwrap();
         assert_eq!(responses.yes(), "Yes");
-        assert_eq!(parts(responses.yes_marked_text()), [("Yes", None)]);
+        assert_eq!(
+            parts(responses.yes_marked_text()),
+            [("Yes", Some("strong"))]
+        );
         assert_eq!(parts(responses.no_marked_text()), []);
     }
 

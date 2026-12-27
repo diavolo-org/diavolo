@@ -23,7 +23,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   have passed. See
   [`wait`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#wait).
 - `diavolo`: `View::Wait` and `Rejection::Waiting`, for these lines.
-- `diavolo-dialogue`: tags in texts: `<em>` for emphasis, `<ruby reading=...>` for how words are
+- `diavolo-dialogue`: tags in texts: `<em>` for emphasis, of a kind declared under the new
+  top-level key `emphases` with `<em kind=...>`, `<ruby reading=...>` for how words are
   read, and `<pause seconds=...>` for a pause in a message. See
   [Tags](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#tags).
 - `diavolo`: `MarkedText`, which gives a text's emphasis and readings, from `marked_text` of
@@ -64,8 +65,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
   `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
   `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
-  `DialogueParts` has new fields, `events` and `imports`, `ChoiceOptions` has `items`, and
-  `MessageOptions` has `data`.
+  `DialogueParts` has new fields, `events`, `emphases` and `imports`, `ChoiceOptions` has
+  `items`, and `MessageOptions` has `data`.
 - `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
   name, which may be of an import, and so do errors about a called node or a record type.
 - `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a

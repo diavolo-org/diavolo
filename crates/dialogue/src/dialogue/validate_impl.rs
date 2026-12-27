@@ -1,5 +1,6 @@
 use super::Dialogue;
 use super::actor_info::ActorCount;
+use super::emphases::EmphasisName;
 use super::events::{EventName, Events};
 use super::imports::{ImportName, ImportedContent, Imports};
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
@@ -38,6 +39,8 @@ pub enum ValidationErrorKind {
         "Choice items come from an expression, so options.items cannot name them: leave out the items not to show, and give the others `enabled` in the expression"
     )]
     ChoiceOptionNamesItemsOfExpression,
+    #[error("emphasis '{kind}' is not declared under `emphases`")]
+    UndeclaredEmphasis { kind: Qualified<EmphasisName> },
     #[error("'{text}' has a pause, but only a message is typed, and so can pause")]
     PauseOutsideMessage { text: String },
     #[error("Selection initial '{key}' is not one of the item keys")]
@@ -335,6 +338,20 @@ impl Dialogue {
                             owner,
                             count: actor_count,
                         });
+                    }
+                }
+
+                let message = line.r#type.message().map(|message| &message.texts);
+                let shown = message.into_iter().chain(texts_not_typed(&line.r#type));
+                for kind in shown.flat_map(markups).flat_map(Markup::emphasis_kinds) {
+                    let is_declared = match &kind.import {
+                        None => self.emphases.contains(&kind.name),
+                        Some(import) => (self.imports.file(import))
+                            .is_some_and(|file| file.emphases().contains(&kind.name)),
+                    };
+                    let own = ValidationErrorKind::UndeclaredEmphasis { kind: kind.clone() };
+                    if !is_declared && let Some(error) = declared.not_found(kind, own) {
+                        report(error);
                     }
                 }
 

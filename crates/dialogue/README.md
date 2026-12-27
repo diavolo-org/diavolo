@@ -229,10 +229,11 @@ nodes:
 | `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '0.0'`. See [Format version](#format-version). |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
-| `imports` | no | Other files whose nodes, events and types this one uses: a map of names to paths. See [Imports](#imports). |
+| `imports` | no | Other files whose nodes, events, types and kinds of emphasis this one uses: a map of names to paths. See [Imports](#imports). |
 | `types` | no | Record types the params and events use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
 | `events` | no | Events the lines send to the host, in declaration order. See [Events](#events). |
+| `emphases` | no | Kinds of emphasis the texts use by name: a list of names. See [Kinds of emphasis](#kinds-of-emphasis). |
 | `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
 
 ## Format version
@@ -247,7 +248,7 @@ Quote it: YAML reads `0.0` as the number 0, and `1.10` as `1.1`.
 
 ## Names
 
-Node names, line ids, item keys, param names, event names and import names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
+Node names, line ids, item keys, param names, event names, import names and the names of kinds of emphasis all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
 
 Unknown top-level keys are rejected.
 
@@ -367,7 +368,7 @@ An event is for what happens once, or has a result. To share state with the game
 
 ## Imports
 
-A dialogue can call the nodes of other files, and use the events and the types they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), and a record type wherever a type is written:
+A dialogue can call the nodes of other files, and use the events, the types and the kinds of emphasis they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), a record type wherever a type is written, and a kind of emphasis in an [`<em>`](#kinds-of-emphasis):
 
 ```yaml
 # intro.dialogue.yml
@@ -421,9 +422,10 @@ events:
   start_quest:
     params:
       quest: Quest
+emphases: [danger, item]
 ```
 
-- It has `imports`, `types` and `events`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
+- It has `imports`, `types`, `events` and `emphases`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
 - It imports only other declaration files.
 - It cannot be played.
 
@@ -499,7 +501,7 @@ Tags say what a part of a text is. How to show it is up to the game.
 
 | Tag | Meaning |
 |---|---|
-| `<em>...</em>` | The words are emphasized. |
+| `<em>...</em>` | The words are emphasized. `kind=...`, which may be left out, says as what: see [Kinds of emphasis](#kinds-of-emphasis). |
 | `<ruby reading=...>...</ruby>` | The words are read as `reading` says. |
 | `<pause seconds=...>` | The speaker pauses for so many seconds, at least `0.001`. It holds nothing, and is not closed. |
 
@@ -511,6 +513,22 @@ Tags say what a part of a text is. How to show it is up to the game.
 - **A pause** stops the typing, whatever the `speed`. Fast-forward shortens it, and a skip passes it. At the end of a message, the message is not shown in full until it is over. For a pause between two messages, use [`wait`](#wait).
 
 There are no tags for looks, such as a color or a size: say what the words are, and let the game decide.
+
+##### Kinds of emphasis
+
+To tell some emphasized words from others, such as dangers from the names of items, declare the kinds under `emphases` and name one with `kind`:
+
+```yaml
+emphases: [danger, item]
+nodes:
+  main:
+  - message: <em kind=danger>Never</em> go near it. Take the <em kind=item>silver key</em>.
+```
+
+- The game decides once how to show each kind, such as `danger` in red. A new look needs no change in the dialogues.
+- A kind that is not declared is an error, so a misspelled one is found when the file is read.
+- One declared in an [import](#imports) is named after it: `<em kind=game.danger>`. The host gets the name it is declared with, `danger`, so the same name in two files is the same kind.
+- Name what the words are (`danger`), not how they look (`red`).
 
 ### `message`
 
@@ -1113,6 +1131,7 @@ Parsing fails when:
 - A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - A [tag](#tags) is unknown, is not closed or not in order, is in one of the same name, lacks an attribute, has one it does not know or a wrong value, or is a `pause` outside a message.
+- An `<em>` has a `kind` not declared under `emphases`, or `emphases` declares one twice.
 - JavaScript code (`if`, `enabled`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `enabled`, `return`, `exit`), or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
@@ -1148,7 +1167,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
-- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`), or has a wrong [tag](#tags).
+- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`), or has a wrong [tag](#tags) or an undeclared kind of emphasis.
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` or a `wait` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).

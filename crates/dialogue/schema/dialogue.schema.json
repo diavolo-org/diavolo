@@ -40,7 +40,7 @@
       "additionalProperties": { "$ref": "#/$defs/paramVar" }
     },
     "imports": {
-      "description": "Dialogue files and declaration files whose nodes, events and types this file uses, as `<import>.<name>`. An imported dialogue has no top-level `params`, and no more actors than this one; files must not import each other in a cycle. Both are checked by the parser.",
+      "description": "Dialogue files and declaration files whose nodes, events, types and kinds of emphasis this file uses, as `<import>.<name>`. An imported dialogue has no top-level `params`, and no more actors than this one; files must not import each other in a cycle. Both are checked by the parser.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/importName" },
       "additionalProperties": { "$ref": "#/$defs/importPath" }
@@ -56,6 +56,12 @@
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/eventName" },
       "additionalProperties": { "$ref": "#/$defs/event" }
+    },
+    "emphases": {
+      "description": "Kinds of emphasis the texts use by name (`<em kind=danger>`). Every kind used must be declared here, or in an import whose name it starts with (`game.danger`): checked by the parser.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/emphasisName" }
     },
     "nodes": {
       "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
@@ -154,6 +160,11 @@
 
     "nodeKey": {
       "description": "Name of a node. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "emphasisName": {
+      "description": "Name of a kind of emphasis.",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
@@ -510,7 +521,7 @@
     },
 
     "texts": {
-      "description": "A text, or texts keyed by BCP 47 language tag. In a message, the items of a choice or a selection and the responses of a confirm, tags say what a part of it is: <em>...</em> and <ruby reading=...>...</ruby>, and in a message <pause seconds=0.5>. Write \\< for a < before a letter that begins no tag.",
+      "description": "A text, or texts keyed by BCP 47 language tag. In a message, the items of a choice or a selection and the responses of a confirm, tags say what a part of it is: <em>...</em>, or <em kind=...>...</em> for a kind declared under `emphases`, and <ruby reading=...>...</ruby>, and in a message <pause seconds=0.5>. Write \\< for a < before a letter that begins no tag.",
       "oneOf": [
         { "$ref": "#/$defs/text" },
         {

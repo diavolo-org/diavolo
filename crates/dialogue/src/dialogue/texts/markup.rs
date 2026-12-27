@@ -1,7 +1,9 @@
 //! Texts with tags in them, which say what a part of the text is.
 
 use super::text::{ParseTextError, Text};
+use crate::dialogue::emphases::EmphasisName;
 use crate::dialogue::line::Wait;
+use crate::dialogue::qualified::Qualified;
 
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
@@ -9,7 +11,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 /// A [`Text`] shown to the player, in which tags say what a part of it is:
-/// `<em>...</em>`, `<ruby reading=...>...</ruby>` and `<pause seconds=...>`.
+/// `<em kind=...>...</em>`, `<ruby reading=...>...</ruby>` and `<pause seconds=...>`.
 ///
 /// The tags are those written in the file, and are read when the dialogue is loaded: what a
 /// `${...}` gives is never read as one, whatever it holds.
@@ -26,8 +28,13 @@ pub struct Markup {
 pub enum MarkupNode {
     /// A text with no tags.
     Text(Text),
-    /// `<em>...</em>`: words that are emphasized.
-    Emphasis(Vec<MarkupNode>),
+    /// `<em>...</em>` or `<em kind=...>...</em>`: words that are emphasized.
+    Emphasis {
+        /// Which of the kinds declared under `emphases`, here or in an import, `None` for just
+        /// an emphasis.
+        kind: Option<Qualified<EmphasisName>>,
+        inner: Vec<MarkupNode>,
+    },
     /// `<ruby reading=...>...</ruby>`: words with how they are read.
     Ruby {
         reading: String,
@@ -82,16 +89,37 @@ impl Markup {
 
     /// Whether it has a pause anywhere.
     pub fn has_pause(&self) -> bool {
-        fn has_pause(nodes: &[MarkupNode]) -> bool {
-            nodes.iter().any(|node| match node {
-                MarkupNode::Text(_) => false,
-                MarkupNode::Pause(_) => true,
-                MarkupNode::Emphasis(nodes) | MarkupNode::Ruby { base: nodes, .. } => {
-                    has_pause(nodes)
-                }
-            })
+        let mut has_pause = false;
+        visit(&self.nodes, &mut |node| {
+            has_pause |= matches!(node, MarkupNode::Pause(_));
+        });
+        has_pause
+    }
+
+    /// The kinds of emphasis it names, in order.
+    pub fn emphasis_kinds(&self) -> Vec<&Qualified<EmphasisName>> {
+        let mut kinds = Vec::new();
+        visit(&self.nodes, &mut |node| {
+            if let MarkupNode::Emphasis {
+                kind: Some(kind), ..
+            } = node
+            {
+                kinds.push(kind);
+            }
+        });
+        kinds
+    }
+}
+
+/// Calls `f` with each of `nodes` and those in them, in order.
+fn visit<'a>(nodes: &'a [MarkupNode], f: &mut impl FnMut(&'a MarkupNode)) {
+    for node in nodes {
+        f(node);
+        match node {
+            MarkupNode::Text(_) | MarkupNode::Pause(_) => {}
+            MarkupNode::Emphasis { inner, .. } => visit(inner, f),
+            MarkupNode::Ruby { base, .. } => visit(base, f),
         }
-        has_pause(&self.nodes)
     }
 }
 
@@ -114,14 +142,18 @@ struct Open {
 }
 
 enum OpenKind {
-    Emphasis,
-    Ruby { reading: String },
+    Emphasis {
+        kind: Option<Qualified<EmphasisName>>,
+    },
+    Ruby {
+        reading: String,
+    },
 }
 
 impl OpenKind {
     fn name(&self) -> &'static str {
         match self {
-            OpenKind::Emphasis => "em",
+            OpenKind::Emphasis { .. } => "em",
             OpenKind::Ruby { .. } => "ruby",
         }
     }
@@ -191,11 +223,15 @@ impl<'a> Parser<'a> {
         }
         let kind = match tag.name {
             "em" => {
-                let [] = tag.attributes([])?;
-                OpenKind::Emphasis
+                tag.check_attributes(&["kind"])?;
+                let kind = (tag.attribute("kind"))
+                    .map(|kind| kind.parse().map_err(|e| tag.error(format!("`kind`: {e}"))))
+                    .transpose()?;
+                OpenKind::Emphasis { kind }
             }
             "ruby" => {
-                let [reading] = tag.attributes(["reading"])?;
+                tag.check_attributes(&["reading"])?;
+                let reading = tag.required("reading")?;
                 if reading.trim().is_empty() {
                     return Err(tag.error("`reading` must not be blank"));
                 }
@@ -204,7 +240,8 @@ impl<'a> Parser<'a> {
                 }
             }
             "pause" => {
-                let [seconds] = tag.attributes(["seconds"])?;
+                tag.check_attributes(&["seconds"])?;
+                let seconds = tag.required("seconds")?;
                 let pause = parse_seconds(seconds).map_err(|reason| tag.error(reason))?;
                 self.nodes.push(MarkupNode::Pause(pause));
                 return Ok(());
@@ -223,7 +260,7 @@ impl<'a> Parser<'a> {
     }
 
     fn close(&mut self, tag: &Tag) -> Result<(), ParseMarkupError> {
-        let [] = tag.attributes([])?;
+        tag.check_attributes(&[])?;
         if tag.name == "pause" {
             return Err(tag.error("a `pause` holds nothing, so it is not closed"));
         }
@@ -236,7 +273,7 @@ impl<'a> Parser<'a> {
         }
         let inner = std::mem::replace(&mut self.nodes, open.before);
         self.nodes.push(match open.kind {
-            OpenKind::Emphasis => MarkupNode::Emphasis(inner),
+            OpenKind::Emphasis { kind } => MarkupNode::Emphasis { kind, inner },
             OpenKind::Ruby { reading } => MarkupNode::Ruby {
                 reading,
                 base: inner,
@@ -344,24 +381,22 @@ impl<'a> Tag<'a> {
         }
     }
 
-    /// The values of `names`, which it must have, and no others.
-    fn attributes<const N: usize>(
-        &self,
-        names: [&str; N],
-    ) -> Result<[&'a str; N], ParseMarkupError> {
-        if let Some((unknown, _)) = (self.attributes.iter()).find(|(name, _)| !names.contains(name))
-        {
-            return Err(self.error(format!("it has no attribute `{unknown}`")));
+    /// Checks that it has no attribute but `known`.
+    fn check_attributes(&self, known: &[&str]) -> Result<(), ParseMarkupError> {
+        match (self.attributes.iter()).find(|(name, _)| !known.contains(name)) {
+            Some((unknown, _)) => Err(self.error(format!("it has no attribute `{unknown}`"))),
+            None => Ok(()),
         }
-        let mut values = [""; N];
-        for (value, name) in values.iter_mut().zip(names) {
-            let written = self.attributes.iter().find(|(written, _)| *written == name);
-            let Some((_, written)) = written else {
-                return Err(self.error(format!("it must have `{name}=...`")));
-            };
-            *value = written;
-        }
-        Ok(values)
+    }
+
+    fn attribute(&self, name: &str) -> Option<&'a str> {
+        let written = self.attributes.iter().find(|(written, _)| *written == name);
+        written.map(|(_, value)| *value)
+    }
+
+    fn required(&self, name: &str) -> Result<&'a str, ParseMarkupError> {
+        self.attribute(name)
+            .ok_or_else(|| self.error(format!("it must have `{name}=...`")))
     }
 
     fn error(&self, reason: impl Into<String>) -> ParseMarkupError {
@@ -421,6 +456,10 @@ mod tests {
         MarkupNode::Text(Text::parse(raw).unwrap())
     }
 
+    fn em(inner: Vec<MarkupNode>) -> MarkupNode {
+        MarkupNode::Emphasis { kind: None, inner }
+    }
+
     fn ruby(reading: &str, base: Vec<MarkupNode>) -> MarkupNode {
         MarkupNode::Ruby {
             reading: reading.to_owned(),
@@ -442,7 +481,7 @@ mod tests {
             [
                 text("a"),
                 MarkupNode::Pause(Duration::from_millis(800)),
-                MarkupNode::Emphasis(vec![text("b "), ruby("C", vec![text("c")])]),
+                em(vec![text("b "), ruby("C", vec![text("c")])]),
                 text("d"),
             ]
         );
@@ -459,6 +498,22 @@ mod tests {
         }
         let raw = r#"<ruby reading="a>'b">x</ruby>"#;
         assert_eq!(nodes(raw), [ruby("a>'b", vec![text("x")])]);
+    }
+
+    #[test]
+    fn an_emphasis_may_be_of_a_kind() {
+        let markup = Markup::parse(
+            "<em kind=danger>a</em><em>b</em><ruby reading=C><em kind='game.item'>c</em></ruby>",
+        )
+        .unwrap();
+        let kinds: Vec<_> = (markup.emphasis_kinds().iter())
+            .map(|kind| kind.to_string())
+            .collect();
+        assert_eq!(kinds, ["danger", "game.item"]);
+        assert!(matches!(
+            &markup.nodes()[1],
+            MarkupNode::Emphasis { kind: None, .. }
+        ));
     }
 
     #[test]
@@ -486,10 +541,7 @@ mod tests {
             assert_eq!(nodes(expression), [text(expression)], "{expression}");
             assert_eq!(
                 nodes(&format!("x<em>{expression}y</em>")),
-                [
-                    text("x"),
-                    MarkupNode::Emphasis(vec![text(&format!("{expression}y"))])
-                ],
+                [text("x"), em(vec![text(&format!("{expression}y"))])],
                 "{expression}"
             );
         }
@@ -515,6 +567,8 @@ mod tests {
                 "a `ruby` cannot be in another `ruby`",
             ),
             ("<em size=2>a</em>", "it has no attribute `size`"),
+            ("<em kind=>a</em>", "`kind`: the name of an emphasis must"),
+            ("<em kind='a b'>a</em>", "'a b' is not an identifier"),
             ("<em>a</em size=2>", "it has no attribute `size`"),
             ("<ruby>a</ruby>", "it must have `reading=...`"),
             ("<ruby a>b</ruby>", "attributes are written `name=value`"),
