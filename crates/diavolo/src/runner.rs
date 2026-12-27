@@ -9,7 +9,7 @@ use super::args_state::ArgsError;
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::call_stack::{CallParams, Caller};
 use super::clock::{Clock, Timestamp};
-use super::data::Data;
+use super::data::{Data, Evaluating};
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
@@ -465,9 +465,9 @@ impl Runner {
         let Some(line_if) = line_if else {
             return Ok(true);
         };
-        self.store.data.borrow_mut().evaluating_if = true;
+        self.store.data.borrow_mut().evaluating = Evaluating::If;
         let result = self.boa_ctx.eval_if(line_if);
-        self.store.data.borrow_mut().evaluating_if = false;
+        self.store.data.borrow_mut().evaluating = Evaluating::Line;
         Ok(result?)
     }
 
@@ -2373,6 +2373,57 @@ nodes:
                     && error.contains(&format!("self.{visited_name}")),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn entered_count_in_valid_is_that_of_the_line() {
+        // `valid` refuses with any other counts, on the first and the second entering of a
+        // call, and in a later call, where the two counts differ.
+        for (line, answer) in [("selection: { a: A }", None), ("input: Name?", Some("a"))] {
+            let dialogue: Dialogue = format!(
+                r#"
+params: {{ total: mut integer, in_call: mut integer }}
+nodes:
+  main:
+  - call: ask
+  - call: ask
+  - message: done
+  ask:
+    mutates: [total, in_call]
+    lines:
+    - set: {{ in_call: '0' }}
+    - set: {{ total: total + 1, in_call: in_call + 1 }}
+    - {line}
+      options:
+        valid: self.entered_count === total && self.entered_count_in_call === in_call
+    - if: in_call < 2
+      goto: 1
+"#
+            )
+            .parse()
+            .unwrap();
+            let args = with_args(r#"{"total": 0, "in_call": 0}"#);
+            let mut runner = Runner::new(Engine::default(), dialogue, args).unwrap();
+
+            for entered in 1..=4 {
+                assert_eq!(
+                    runner.args_json(),
+                    format!(
+                        r#"{{"total":{entered},"in_call":{}}}"#,
+                        (entered - 1) % 2 + 1
+                    ),
+                    "{line}"
+                );
+                runner
+                    .advance_time(std::time::Duration::from_secs(60))
+                    .unwrap();
+                let action =
+                    answer.map_or(Action::Commit, |text: &str| Action::Submit(text.into()));
+                assert!(runner.dispatch(action).unwrap().is_accepted());
+            }
+            runner.update_view();
+            assert!(matches!(runner.view(), View::Message(_)), "{line}");
         }
     }
 
