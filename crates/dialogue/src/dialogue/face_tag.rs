@@ -4,18 +4,24 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// Defines [`FaceTag`] from one list, so that its variants, names and `ALL` cannot differ.
+/// Defines [`FaceTag`] and [`FaceCategory`] from one list, so that their variants, names, `ALL`
+/// and which tag is in which category cannot differ.
 macro_rules! face_tags {
-    ($($(#[$doc:meta])* $variant:ident = $name:literal,)+) => {
+    ($(
+        $(#[$category_doc:meta])* $category:ident = $category_name:literal {
+            $($(#[$doc:meta])* $variant:ident = $name:literal,)+
+        }
+    )+) => {
         /// A facial expression a character's picture can show, by the names of Danbooru's tags.
         ///
         /// It is a vocabulary for hosts, which can parse a message's free-form
         /// [`emotion`](crate::MessageOptions::emotion) as one; a dialogue is not limited to
         /// these names. It is a selection from Danbooru's [face tags], mostly those that name a
         /// feeling or a kind of smile: most tags for a single part of the face, emoticons and
-        /// memes are left out. Sexual expressions are included, last in the list; tags for
-        /// sexual acts are not. Danbooru has no tag for a neutral face:
-        /// [`Expressionless`](FaceTag::Expressionless) is a face that shows no emotion at all.
+        /// memes are left out. Sexual expressions are included, and told apart by
+        /// [`is_sexual`](FaceTag::is_sexual); tags for sexual acts are not. Danbooru has no tag
+        /// for a neutral face: [`Expressionless`](FaceTag::Expressionless) is a face that shows
+        /// no emotion at all.
         ///
         /// Names are written as Danbooru writes them, in lowercase with `_` between words.
         ///
@@ -23,17 +29,60 @@ macro_rules! face_tags {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[non_exhaustive]
         pub enum FaceTag {
-            $($(#[$doc])* $variant,)+
+            $($($(#[$doc])* $variant,)+)+
         }
 
         impl FaceTag {
             /// Every tag, in the order they are declared.
-            pub const ALL: &[FaceTag] = &[$(FaceTag::$variant),+];
+            pub const ALL: &[FaceTag] = &[$($(FaceTag::$variant),+),+];
 
             /// The name of the tag on Danbooru, such as `light_smile`.
             pub const fn as_str(self) -> &'static str {
                 match self {
-                    $(FaceTag::$variant => $name,)+
+                    $($(FaceTag::$variant => $name,)+)+
+                }
+            }
+
+            /// The category the tag is in.
+            pub const fn category(self) -> FaceCategory {
+                match self {
+                    $($(FaceTag::$variant)|+ => FaceCategory::$category,)+
+                }
+            }
+
+            /// Whether it is a sexual expression ([`FaceCategory::Sexual`]), which a game for
+            /// all ages would leave out.
+            pub const fn is_sexual(self) -> bool {
+                matches!(self.category(), FaceCategory::Sexual)
+            }
+        }
+
+        /// What kind of expression a [`FaceTag`] is, for example to group a list of them, or to
+        /// show a picture of the same category when there is none for the tag itself.
+        ///
+        /// Each tag is in one category, the one it fits best. The categories are diavolo's own,
+        /// not Danbooru's.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[non_exhaustive]
+        pub enum FaceCategory {
+            $($(#[$category_doc])* $category,)+
+        }
+
+        impl FaceCategory {
+            /// Every category, in the order they are declared.
+            pub const ALL: &[FaceCategory] = &[$(FaceCategory::$category),+];
+
+            /// Its name in lowercase, such as `joy`.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(FaceCategory::$category => $category_name,)+
+                }
+            }
+
+            /// The tags in the category, in the order they are declared.
+            pub const fn tags(self) -> &'static [FaceTag] {
+                match self {
+                    $(FaceCategory::$category => &[$(FaceTag::$variant),+],)+
                 }
             }
         }
@@ -41,116 +90,164 @@ macro_rules! face_tags {
 }
 
 face_tags! {
-    /// No emotion shows, for no apparent reason.
-    Expressionless = "expressionless",
-    Serious = "serious",
+    /// Composed or lost in thought.
+    Calm = "calm" {
+        /// No emotion shows, for no apparent reason.
+        Expressionless = "expressionless",
+        Serious = "serious",
+        Thinking = "thinking",
+        /// Lost in one's own thoughts.
+        Pensive = "pensive",
+    }
 
-    Happy = "happy",
-    Smile = "smile",
-    LightSmile = "light_smile",
-    /// A smile that shows the teeth.
-    Grin = "grin",
-    Laughing = "laughing",
-    Excited = "excited",
-    StifledLaugh = "stifled_laugh",
-    /// A reluctant smile.
-    ForcedSmile = "forced_smile",
-    /// Very satisfied with oneself.
-    Smug = "smug",
-    /// A smug smile, curled up on one side only.
-    Smirk = "smirk",
-    /// A cocky, self-satisfied face, often for comedy.
-    Doyagao = "doyagao",
-    /// A malicious smile that does not show the teeth.
-    EvilSmile = "evil_smile",
-    /// A malicious smile that shows the teeth.
-    EvilGrin = "evil_grin",
-    CrazySmile = "crazy_smile",
-    Confident = "confident",
-    Determined = "determined",
+    /// Happy, amused or excited.
+    Joy = "joy" {
+        Happy = "happy",
+        Smile = "smile",
+        LightSmile = "light_smile",
+        /// A smile that shows the teeth.
+        Grin = "grin",
+        Laughing = "laughing",
+        StifledLaugh = "stifled_laugh",
+        /// Tears of joy.
+        HappyTears = "happy_tears",
+        Excited = "excited",
+        /// Overwhelming joy.
+        Ecstasy = "ecstasy",
+    }
 
-    Angry = "angry",
-    /// Far beyond angry.
-    Furious = "furious",
-    Annoyed = "annoyed",
-    Frustrated = "frustrated",
-    Scowl = "scowl",
-    Frown = "frown",
-    Pout = "pout",
-    /// Silent and moody, out of anger or resentment.
-    Sulking = "sulking",
-    Disgust = "disgust",
-    Disdain = "disdain",
-    /// A blank stare, as if thinking "...what?".
-    Unamused = "unamused",
-    /// Eyes with a flat upper edge: listless, bored or scornful.
-    Jitome = "jitome",
-    Skeptical = "skeptical",
-    Envy = "envy",
+    /// Sure of oneself, or satisfied with oneself.
+    Pride = "pride" {
+        Confident = "confident",
+        Determined = "determined",
+        /// Very satisfied with oneself.
+        Smug = "smug",
+        /// A smug smile, curled up on one side only.
+        Smirk = "smirk",
+        /// A cocky, self-satisfied face, often for comedy.
+        Doyagao = "doyagao",
+    }
 
-    Sad = "sad",
-    SadSmile = "sad_smile",
-    Crying = "crying",
-    /// Crying out loud with grief.
-    Sobbing = "sobbing",
-    /// Tears of joy.
-    HappyTears = "happy_tears",
-    Depressed = "depressed",
-    Despair = "despair",
-    Disappointed = "disappointed",
-    Lonely = "lonely",
-    Guilt = "guilt",
+    /// Malicious or mad.
+    Malice = "malice" {
+        /// A malicious smile that does not show the teeth.
+        EvilSmile = "evil_smile",
+        /// A malicious smile that shows the teeth.
+        EvilGrin = "evil_grin",
+        CrazySmile = "crazy_smile",
+        Crazy = "crazy",
+    }
 
-    Surprised = "surprised",
-    Scared = "scared",
-    Horrified = "horrified",
-    Screaming = "screaming",
-    Panicking = "panicking",
-    Traumatized = "traumatized",
-    /// Afraid or helpless.
-    Distress = "distress",
-    Worried = "worried",
-    Nervous = "nervous",
-    NervousSmile = "nervous_smile",
-    Confused = "confused",
+    /// Angry or displeased.
+    Anger = "anger" {
+        Angry = "angry",
+        /// Far beyond angry.
+        Furious = "furious",
+        Annoyed = "annoyed",
+        Frustrated = "frustrated",
+        Scowl = "scowl",
+        Frown = "frown",
+        Pout = "pout",
+        /// Silent and moody, out of anger or resentment.
+        Sulking = "sulking",
+        Envy = "envy",
+    }
 
-    Embarrassed = "embarrassed",
-    Shy = "shy",
-    Flustered = "flustered",
-    Blush = "blush",
+    /// Repelled or distrustful.
+    Contempt = "contempt" {
+        Disgust = "disgust",
+        Disdain = "disdain",
+        Skeptical = "skeptical",
+    }
 
-    Thinking = "thinking",
-    /// Lost in one's own thoughts.
-    Pensive = "pensive",
-    Bored = "bored",
-    Sigh = "sigh",
-    /// Tired from lack of sleep.
-    Sleepy = "sleepy",
-    /// Tired from exertion.
-    Exhausted = "exhausted",
-    Drunk = "drunk",
-    Pain = "pain",
-    Wince = "wince",
-    Crazy = "crazy",
-    /// Overwhelming joy.
-    Ecstasy = "ecstasy",
+    /// Bored or unimpressed.
+    Boredom = "boredom" {
+        Bored = "bored",
+        /// A blank stare, as if thinking "...what?".
+        Unamused = "unamused",
+        /// Eyes with a flat upper edge: listless, bored or scornful.
+        Jitome = "jitome",
+        Sigh = "sigh",
+    }
 
-    /// Inviting: a smile, usually with half-closed eyes.
-    SeductiveSmile = "seductive_smile",
-    /// Teasing and mischievous, in a sexual way.
-    NaughtyFace = "naughty_face",
-    /// Sexually excited.
-    Aroused = "aroused",
-    /// A quiet, unresponsive face of sexual pleasure.
-    Torogao = "torogao",
-    /// An orgasmic face with the eyes rolled up and the tongue out.
-    Ahegao = "ahegao",
-    /// An orgasmic face with crossed eyes.
-    Ohogao = "ohogao",
-    /// An orgasmic face with the tongue out and one eye half-closed.
-    Ohhoai = "ohhoai",
-    /// Spent from sex, in euphoria or exhaustion.
-    FuckedSilly = "fucked_silly",
+    /// Sad, hopeless or sorry.
+    Sadness = "sadness" {
+        Sad = "sad",
+        SadSmile = "sad_smile",
+        Crying = "crying",
+        /// Crying out loud with grief.
+        Sobbing = "sobbing",
+        Depressed = "depressed",
+        Despair = "despair",
+        Disappointed = "disappointed",
+        Lonely = "lonely",
+        Guilt = "guilt",
+    }
+
+    /// Taken by surprise, or not understanding.
+    Surprise = "surprise" {
+        Surprised = "surprised",
+        Confused = "confused",
+    }
+
+    /// Afraid.
+    Fear = "fear" {
+        Scared = "scared",
+        Horrified = "horrified",
+        Screaming = "screaming",
+        Panicking = "panicking",
+        Traumatized = "traumatized",
+        /// Afraid or helpless.
+        Distress = "distress",
+    }
+
+    /// Worried or ill at ease.
+    Unease = "unease" {
+        Worried = "worried",
+        Nervous = "nervous",
+        NervousSmile = "nervous_smile",
+        /// A reluctant smile.
+        ForcedSmile = "forced_smile",
+    }
+
+    /// Embarrassed or shy.
+    Embarrassment = "embarrassment" {
+        Embarrassed = "embarrassed",
+        Shy = "shy",
+        Flustered = "flustered",
+        Blush = "blush",
+    }
+
+    /// A state of the body, such as tiredness or pain.
+    Physical = "physical" {
+        /// Tired from lack of sleep.
+        Sleepy = "sleepy",
+        /// Tired from exertion.
+        Exhausted = "exhausted",
+        Drunk = "drunk",
+        Pain = "pain",
+        Wince = "wince",
+    }
+
+    /// Sexual expressions, for hosts to leave out where they do not belong.
+    Sexual = "sexual" {
+        /// Inviting: a smile, usually with half-closed eyes.
+        SeductiveSmile = "seductive_smile",
+        /// Teasing and mischievous, in a sexual way.
+        NaughtyFace = "naughty_face",
+        /// Sexually excited.
+        Aroused = "aroused",
+        /// A quiet, unresponsive face of sexual pleasure.
+        Torogao = "torogao",
+        /// An orgasmic face with the eyes rolled up and the tongue out.
+        Ahegao = "ahegao",
+        /// An orgasmic face with crossed eyes.
+        Ohogao = "ohogao",
+        /// An orgasmic face with the tongue out and one eye half-closed.
+        Ohhoai = "ohhoai",
+        /// Spent from sex, in euphoria or exhaustion.
+        FuckedSilly = "fucked_silly",
+    }
 }
 
 /// The string is not the name of a [`FaceTag`].
@@ -172,6 +269,12 @@ impl FromStr for FaceTag {
 }
 
 impl fmt::Display for FaceTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
+impl fmt::Display for FaceCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(self.as_str())
     }
@@ -217,6 +320,25 @@ mod tests {
     fn names_are_distinct() {
         let names: BTreeSet<_> = FaceTag::ALL.iter().map(|tag| tag.as_str()).collect();
         assert_eq!(names.len(), FaceTag::ALL.len());
+    }
+
+    #[test]
+    fn categories_and_tags_agree() {
+        let tags: Vec<_> = FaceCategory::ALL
+            .iter()
+            .flat_map(|&category| {
+                assert!(category.tags().iter().all(|tag| tag.category() == category));
+                category.tags().iter().copied()
+            })
+            .collect();
+        assert_eq!(tags, FaceTag::ALL);
+    }
+
+    #[test]
+    fn sexual_tags_are_told_apart() {
+        assert!(FaceTag::Ahegao.is_sexual());
+        assert!(!FaceTag::Blush.is_sexual());
+        assert!(!FaceTag::Ecstasy.is_sexual());
     }
 
     #[test]
