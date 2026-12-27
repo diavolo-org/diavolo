@@ -296,12 +296,22 @@
           "oneOf": [
             { "$ref": "#/$defs/choiceTexts" },
             {
-              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique) and `text` (a string, or an object of language tag to string), and no other property. `options.default`, if written, must be one of the keys.",
+              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `enabled` (a boolean: whether it can be selected). At least one must be enabled, and `options.default`, if written, must be the key of such a one. `options.items` cannot be written with it.",
               "$ref": "#/$defs/jsCode"
             }
           ]
         },
         "options": { "$ref": "#/$defs/choiceOptions" }
+      },
+      "if": {
+        "required": ["choice"],
+        "properties": { "choice": { "type": "string" } }
+      },
+      "then": {
+        "description": "Items from an expression are known only when the line is reached: `options.items`, which names them, cannot be written.",
+        "properties": {
+          "options": { "not": { "required": ["items"] } }
+        }
       }
     },
     "selectionLine": {
@@ -672,8 +682,27 @@
           "description": "A message shown with the choices. Its text goes under `texts`.",
           "$ref": "#/$defs/optionsMessage"
         },
+        "items": {
+          "description": "When some items are shown and can be selected, by key. Each key must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/itemKey" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "if": {
+                "description": "JavaScript expression evaluated each time the line is reached. The item is shown if it is `true` and left out if it is `false`; any other value is an error.",
+                "$ref": "#/$defs/jsCode"
+              },
+              "enabled": {
+                "description": "JavaScript expression evaluated each time the line is reached, for an item that is shown. The item can be selected if it is `true` and is only shown if it is `false`; any other value is an error.",
+                "$ref": "#/$defs/jsCode"
+              }
+            }
+          }
+        },
         "default": {
-          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1'), and have no condition in `items`. Without it, the first item that can be selected is.",
           "$ref": "#/$defs/itemKey"
         },
         "timeout": {

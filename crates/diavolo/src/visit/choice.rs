@@ -1,6 +1,6 @@
 use super::impl_visit;
 use super::optional_message::OptionalMessage;
-use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
+use crate::boa_ctx::{EvaluatedChoiceItem, EvaluatedTexts};
 use dialogue::ItemKey;
 
 use crate::clock::Timestamp;
@@ -10,7 +10,7 @@ impl_visit!(ChoiceVisit, Choice);
 #[derive(Debug)]
 pub(crate) struct ChoiceVisit {
     visited_at: Timestamp,
-    texts: EvaluatedChoiceTexts,
+    items: Vec<EvaluatedChoiceItem>,
     selected: Option<Selected>,
     message: OptionalMessage,
 }
@@ -20,21 +20,21 @@ impl ChoiceVisit {
     /// matters for the message.
     pub(crate) fn new(
         initial_fast_forward: bool,
-        texts: EvaluatedChoiceTexts,
+        items: Vec<EvaluatedChoiceItem>,
         message: Option<EvaluatedTexts>,
         now: Timestamp,
     ) -> Self {
         Self {
             visited_at: now,
-            texts,
+            items,
             selected: None,
             message: OptionalMessage::new(initial_fast_forward, message, now),
         }
     }
 
-    /// The choices' texts, evaluated when the line was visited.
-    pub(crate) fn texts(&self) -> &EvaluatedChoiceTexts {
-        &self.texts
+    /// The items shown, evaluated when the line was visited.
+    pub(crate) fn items(&self) -> &[EvaluatedChoiceItem] {
+        &self.items
     }
 
     /// The choice selected, if one has been. Change it only through [`Self::select`].
@@ -105,17 +105,13 @@ mod tests {
         clock.now()
     }
 
-    fn texts() -> EvaluatedChoiceTexts {
-        EvaluatedChoiceTexts::new(Vec::new())
-    }
-
     fn key(name: &str) -> ItemKey {
         name.parse().unwrap()
     }
 
     #[test]
     fn select_fails_and_keeps_the_first_choice() {
-        let mut state = ChoiceVisit::new(false, texts(), None, timestamp_at(1));
+        let mut state = ChoiceVisit::new(false, Vec::new(), None, timestamp_at(1));
         assert_eq!(state.visited_at(), timestamp_at(1));
         assert_eq!(state.select(&key("a"), timestamp_at(2)), Ok(()));
         assert_eq!(
@@ -130,11 +126,11 @@ mod tests {
 
     #[test]
     fn the_message_is_kept_if_given() {
-        let state = ChoiceVisit::new(false, texts(), None, timestamp_at(1));
+        let state = ChoiceVisit::new(false, Vec::new(), None, timestamp_at(1));
         assert!(state.message().shown().is_none());
 
         let message = EvaluatedTexts::Universal(String::new());
-        let state = ChoiceVisit::new(true, texts(), Some(message), timestamp_at(1));
+        let state = ChoiceVisit::new(true, Vec::new(), Some(message), timestamp_at(1));
         let message = state.message().shown().unwrap();
         assert!(message.initial_fast_forward);
         assert_eq!(message.shown_at(), timestamp_at(1));

@@ -71,6 +71,8 @@ nodes:
 
 An input that does not apply now does nothing.
 
+A choice may have items that are shown but cannot be selected: `SelectableList::is_enabled(index)` is `false` for them, to gray them out. The cursor passes over them, and `Select` and `Hover` ignore them.
+
 ## Dialogues of several files
 
 A dialogue that [imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports) others is played with their content. The player reads no files itself:

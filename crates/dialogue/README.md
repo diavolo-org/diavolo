@@ -96,6 +96,9 @@ nodes:
         texts:
           en: What can I do for you?
           ja: 何にする？
+      items:
+        buy: { enabled: gold >= 10 }
+        quest: { if: quests.length > 0 }
       default: leave
       timeout: 30
   - call: '${lines.menu.selected === "leave" ? "farewell" : lines.menu.selected}'
@@ -550,10 +553,38 @@ An item key is always a string, also in expressions. For a list choice, compare 
 | Key | Description |
 |---|---|
 | `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
-| `options.default` | Item key selected when the timeout expires. Must be one of the item keys. |
+| `options.items` | When some items are shown and can be selected. See [Conditions of items](#conditions-of-items). |
+| `options.default` | Item key selected when the timeout expires. Must be one of the item keys, without a condition in `options.items`. Without it, the first item that can be selected is. |
 | `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. |
 
 The selected key is available as `lines.<id>.selected`.
+
+#### Conditions of items
+
+`options.items` gives some of the items conditions, by key:
+
+```yaml
+- choice:
+    potion: Potion (30G)
+    secret: Say the password
+    leave: Leave
+  options:
+    items:
+      potion: { enabled: gold >= 30 }
+      secret: { if: knows_password }
+```
+
+| Key | Description |
+|---|---|
+| `if` | Whether the item is shown. `false` leaves it out. |
+| `enabled` | Whether an item that is shown can be selected. `false` leaves it to be seen, e.g. grayed out, but not picked: so the player learns that it exists. |
+
+- Both are JavaScript expressions, evaluated each time the line is reached, and must give `true` or `false` as a line's `if` must. They do not change while the choice is shown.
+- They are independent of each other, and each is optional. An item not listed is always shown and can always be selected.
+- For an item that `if` leaves out, `enabled` and the text are not evaluated.
+- The keys of a list choice stay the same whatever is left out: they are the indexes in the list as written.
+- At least one item must be left that can be selected, or the dialogue stops with an error. An item with no condition, such as `leave`, makes sure of it.
+- The item of `options.default` must have no condition, as it has to be there to be picked.
 
 #### Choices from an expression
 
@@ -567,7 +598,9 @@ When the choices are not known until the line is reached, such as the quests ope
     timeout: 10.0
 ```
 
-Each choice is an object with a `key` and a `text`, and no other property, as a [selection's items from an expression](#items-from-an-expression) are. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item, and `options.default`, if written, must be one of the keys given.
+Each choice is an object with a `key` and a `text`, as a [selection's items from an expression](#items-from-an-expression) are, and optionally `enabled`: a boolean, `false` for one that is shown but cannot be selected. It has no other property. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item that can be selected, and `options.default`, if written, must be the key of such a one.
+
+`options.items` cannot be written with it: leave out the items not to show, and give the others `enabled`.
 
 ### `selection`
 
@@ -669,7 +702,7 @@ When the items are not known until the line is reached, such as the player's own
     valid: ...
 ```
 
-Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has only `key` and `text`):
+Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has `key`, `text` and `enabled`):
 
 <!-- allow-non-english: shows a multilingual text -->
 | Property | Required | Value |
@@ -941,7 +974,7 @@ JavaScript is evaluated in these places:
 | Where | How |
 |---|---|
 | Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
+| `if` (of a line, or of a choice's item), `enabled`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
 
 An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
 
@@ -1026,7 +1059,8 @@ Parsing fails when:
 - An `emit` or an `await` names an event not declared under `events`, gives an arg that is not a param of the event, or gives no arg for one of them.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its item keys.
+- A choice's `options.default` is not one of its item keys, or has a condition in `options.items`.
+- A choice's `options.items` names a key that is not an item, or is written though the items come from an expression.
 - Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
 - `options.timeout` is negative or too large.
 - A `goto` value is neither an index, a line id nor a template.
@@ -1036,7 +1070,7 @@ Parsing fails when:
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - A `set` sets nothing, sets the same thing twice or both a value and something in it (`player` and `player.name`), or sets a param that is not declared or not `mut`, a field its type does not declare, or something in a list or in a value that is no map or record.
 - A `compute` has no `id`.
-- JavaScript code (`if`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
+- JavaScript code (`if`, `enabled`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
 
@@ -1063,7 +1097,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its item keys.
+- A choice's `options.default` is not one of its item keys, or has a condition in `options.items`, or `options.items` names a key that is not an item.
 - A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
 - An input's `options.min_length` is above its `options.max_length`, or its `options.pattern` is not a valid regular expression.
 - Two lines in the same node have the same `id`.

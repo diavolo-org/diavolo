@@ -126,6 +126,7 @@ impl App {
     fn render_selectable(&mut self, area: Rect, buf: &mut Buffer) {
         use ratatui::style::{Color, Modifier, Style};
         use ratatui::widgets::{List, ListItem};
+        const DISABLED_STYLE: Style = Style::new().fg(Color::DarkGray);
         const SELECTED_STYLE: Style = Style::new().bg(Color::White).add_modifier(Modifier::BOLD);
 
         let block = Block::new()
@@ -139,7 +140,15 @@ impl App {
                 let items = selectable_list
                     .texts()
                     .into_iter()
-                    .map(|text| ListItem::new(text.to_string()))
+                    .enumerate()
+                    .map(|(index, text)| {
+                        let item = ListItem::new(text.to_string());
+                        if selectable_list.is_enabled(index) {
+                            item
+                        } else {
+                            item.style(DISABLED_STYLE)
+                        }
+                    })
                     .collect::<Vec<_>>();
 
                 self.list_state.select(selectable_list.selected());

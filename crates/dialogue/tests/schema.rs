@@ -222,6 +222,13 @@ fn valid_cases_are_accepted() {
                 "- choice: [a, b]\n  options:\n    message:\n      texts: Pick\n      owner: 0\n      options:\n        speed: 1.0\n    default: '1'\n    timeout: 0",
             ),
         ),
+        (
+            "choice item conditions",
+            in_main(
+                "- choice: [a, b, c]\n  options:\n    items:\n      '0': { if: gold > 1, enabled: '!sold' }\n      '1': {}\n    default: '1'",
+            ),
+        ),
+        ("choice items empty", in_main("- choice: [a]\n  options:\n    items: {}")),
         ("choice float timeout", in_main("- choice: [a]\n  options:\n    timeout: 2.5")),
         ("choice large timeout", in_main("- choice: [a]\n  options:\n    timeout: 1e19")),
         ("selection list", in_main("- selection: [a, b]")),
@@ -1108,6 +1115,34 @@ fn invalid_cases_are_rejected() {
             "selection quantity item null",
             in_main("- selection: [a]\n  options:\n    quantity:\n      items:\n        '0':"),
         ),
+        (
+            "choice items null",
+            in_main("- choice: [a]\n  options:\n    items:"),
+        ),
+        (
+            "choice item null",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0':"),
+        ),
+        (
+            "choice item if null",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { if: }"),
+        ),
+        (
+            "choice item if boolean",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { if: true }"),
+        ),
+        (
+            "choice item enabled empty",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { enabled: ' ' }"),
+        ),
+        (
+            "choice item unknown condition",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { unless: x }"),
+        ),
+        (
+            "choice items with an invalid key",
+            in_main("- choice: [a]\n  options:\n    items:\n      'a b': {}"),
+        ),
         // The form of a selection's `initial` follows `quantity`.
         (
             "selection initial quantities without quantity",
@@ -1124,6 +1159,10 @@ fn invalid_cases_are_rejected() {
             ),
         ),
         // Items from an expression cannot be named by the options.
+        (
+            "choice items expression with items",
+            in_main("- choice: items\n  options:\n    items: {}"),
+        ),
         (
             "selection items expression with initial",
             in_main("- selection: items\n  options:\n    initial: []"),

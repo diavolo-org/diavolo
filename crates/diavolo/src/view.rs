@@ -170,9 +170,12 @@ impl View {
         let options = choice.options.as_ref();
 
         let items = cs
-            .texts()
+            .items()
             .iter()
-            .map(|(key, texts)| ChoiceItem::new(key.clone(), texts.get(language).to_owned()))
+            .map(|item| {
+                let text = item.texts.get(language).to_owned();
+                ChoiceItem::new(item.key.clone(), text, item.enabled)
+            })
             .collect();
         let default = options.and_then(|options| options.default.clone());
         let selected = cs.selected().map(|s| s.choice_key.clone());

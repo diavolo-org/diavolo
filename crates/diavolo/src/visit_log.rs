@@ -70,10 +70,10 @@ impl VisitLog {
                 )
             }
             LineVisits::Choice(visits) => {
-                let (choice_texts, texts) = evaluated_line.into_choice_or_panic();
+                let (items, texts) = evaluated_line.into_choice_or_panic();
                 visits.push(
                     frame,
-                    ChoiceVisit::new(initial_fast_forward, choice_texts, texts, now),
+                    ChoiceVisit::new(initial_fast_forward, items, texts, now),
                 )
             }
             LineVisits::Selection(visits) => {
