@@ -112,6 +112,9 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo-dialogue`: breaking: `eval` lines, with `LineType::Eval` and `JsScript`. Change
   params with `set` (`eval: gold -= 30` is `set: { gold: gold - 30 }`), and keep a value with
   `compute`. A variable a script made becomes a `mut` param or the value of a `compute` line.
+- `diavolo`: breaking: `Float16Array`, `Math.f16round`, `Math.sumPrecise` and `DataView`'s
+  `getFloat16` and `setFloat16` in expressions, for a smaller build. Add numbers up with
+  `reduce`: `prices.reduce((sum, price) => sum + price, 0)`.
 
 ### Fixed
 
