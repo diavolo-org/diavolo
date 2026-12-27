@@ -5,62 +5,103 @@ Status: draft, nothing here is implemented. Once it is, the
 
 | Addition | For | Written as |
 |---|---|---|
-| [`emit`](#emit) | Telling the game that something happens, and optionally waiting for its result | a line, and a top-level `events` |
+| [`emit` and `await`](#emit-and-await) | Asking the game to do something, and waiting for it or not | two lines, and a top-level `events` |
 | [`input`](#input) | Asking the player for a text | a line |
 | [`imports`](#imports) | Calling nodes of other files | a top-level key, and `call` |
 
 All three only add to the format: files without them read as before.
 
-## `emit`
+## `emit` and `await`
 
 ```yaml
 events:
-  shake_screen:
+  walk_to:
     params:
-      strength: number
+      place: string
   start_battle:
     params:
       enemy: string
-    returns: string
+    result: string
 nodes:
   main:
-  - emit: shake_screen
+  - emit: walk_to            # sent, and on to the next line
     args:
-      strength: '0.5'
+      place: '"door"'
+  - message: Come with me.
+  - await: walk_to           # sent, and waits until the game has done it
+    args:
+      place: '"garden"'
   - id: battle
-    emit: start_battle
+    await: start_battle      # sent, and waits for its result
     args:
       enemy: '"slime"'
-  - if: lines.battle.returned === "win"
+  - if: lines.battle.result === "win"
     message: You won!
 ```
 
-- **Declared**: `events` lists every event a dialogue sends, so that a misspelled name or arg is an
-  error when the file is read, and a host can check that it handles them all. Names follow the
-  rule for names, and `params` is as a node's: the same types, never `mut`.
-- **The line**: `emit` is a declared name, not a template. `args` is as a `call`'s.
-- **Without `returns`**, the dialogue tells the host and goes on at once.
-- **With `returns`**, it waits until the host gives a result of that type, read as
-  `lines.<id>.returned`, as a `call`'s. There is one way to wait, so there is no option for it: an
-  event that has nothing to say but "done" returns a `boolean`.
-- **While it waits**, the view is one of its own (`View::Event`), time goes on, and the player's
-  inputs are rejected. A result of the wrong type is rejected and it keeps waiting.
+### Declaring events
+
+`events` lists every event a dialogue sends, so that a misspelled name or arg is an error when the
+file is read, and a host can check that it handles them all.
+
+- **Names** follow the rule for names. As an event asks the game to do something, name it so:
+  `start_battle`, not `battle_started`, which `await` would seem to wait for without sending it.
+- **`params`** is as a node's: the same types, never `mut`. It may be left out.
+- **`result`** is the type of what the game gives back. It is left out when there is nothing to
+  give, even if the dialogue waits for the event to be done.
+
+### The lines
+
+| Line | Sends the event | Then | For events |
+|---|---|---|---|
+| `emit` | yes | goes on at once | without `result` |
+| `await` | yes | waits until the host completes it | with or without `result` |
+
+- **The value** is a declared name, not a template. `args` is as a `call`'s.
+- **`emit` of an event with a `result`** is an error when the file is read: the result could not be
+  used.
+- **`lines.<id>.result`** is the result, on an `await` line. It is `undefined` before it is given,
+  and for an event without one. `lines.<id>.completed_at` is when it came, and `lines.<id>.args`
+  is what was sent, on both lines.
+- **While it waits**, the view is one of its own (`View::Await`), without the message shown before:
+  a host that wants to keep that on screen does so itself. The dialogue's time goes on, and the
+  player's inputs are rejected.
+- **There is no time limit**: a dialogue cannot know how long a battle takes. A host that never
+  completes the event leaves the dialogue waiting, until it is stopped.
 - **Skipping and fast-forward** do not drop events.
 
 A `mut` param stays the way to share state. An event is for what happens once, or has a result.
 
+### Why there is a line that waits
+
+Lines that do not wait run at once, up to the next that does. After an `emit`, an `if` that depends
+on the battle would be evaluated before the battle starts, and the host cannot prevent it by
+pausing the dialogue's time.
+
+Neither is the default, as there are two lines to choose from. Most events (a sound, a shaking
+screen, an achievement) need no answer, and the line shows which do.
+
 ### Host
 
-| Crate | Sent | Result |
+Each event sent has an id, unique for as long as the player lives. The host completes an event by
+its id, and may do so for every event, whether the dialogue waits for it or not: an id that is not
+being waited for is rejected, which changes nothing. Without ids, the late completion of one
+`walk_to` would end the wait for the next.
+
+A result that is missing, not declared or of the wrong type is rejected too, and the dialogue keeps
+waiting.
+
+| Crate | Sent | Completed |
 |---|---|---|
-| `diavolo` | `Runner::take_events` | `Action::Return(json)` |
-| `diavolo-player` | `PlayerEvent::Event { name, args, waits }` | `Input::Return(json)` |
+| `diavolo` | `Runner::take_events` | `Action::Complete { id, result }` |
+| `diavolo-player` | `PlayerEvent::Event { id, name, args, awaited }` | `Input::Complete { id, result }` |
 | `bevy-diavolo` | a `DialogueEvent` message | `DialogueCommand::Input` |
 
 Events and changes of args must reach the host in the order they happen. `ArgsChanged` now gathers
 every change of one input, so the changes made before an event have to be sent before it.
 
-`diavolo play` shows events in its log, and asks for the result of one that waits.
+`diavolo play` shows events in its log. For one that is awaited, it asks for the result, or for a
+key when there is none.
 
 ## `input`
 
@@ -250,7 +291,7 @@ The crates do not read files themselves, and still do not:
 
 ## Order of work
 
-1. `emit`: the most use, and `returns` settles how a dialogue waits for the host.
+1. `emit` and `await`: the most use, and `await` settles how a dialogue waits for the host.
 2. `input`: waits in the same way, for the player.
 3. `imports`: needs nothing of the others but the rule for `events`, and changes loading in every
    crate.
@@ -258,8 +299,14 @@ The crates do not read files themselves, and still do not:
 ## Decided
 
 - **Events must be declared.** It costs a few lines per file, and finds mistakes early.
-- **The line is `emit`, not `event`**: lines that do something are verbs, as `eval`, `goto` and
-  `call` are, and it is not mistaken for the top-level `events`.
+- **The lines are `emit` and `await`, not `event`**: lines that do something are verbs, as `eval`,
+  `goto` and `call` are, and they are not mistaken for the top-level `events`.
+- **Two lines, rather than one with a `wait` option**: the line shows whether it waits, there is no
+  default to remember, and one event can be sent either way.
+- **`result`, not `returns`**: `return` is what a node does. The game gives a result, which is a
+  noun as `params` is, and has the same name where it is declared and where it is read.
+- **Waiting for an event sent by an earlier `emit`** is left out for now. `await` can get another
+  form for it later.
 - **An imported node cannot change the importing file's `mut` params.** A shop returns what the
   caller then subtracts. Letting `imports` map params could be added later without breaking files.
 - **The answer to an `input` is always a string.**
