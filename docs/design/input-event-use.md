@@ -64,47 +64,130 @@ every change of one input, so the changes made before an event have to be sent b
 
 ## `input`
 
+<!-- allow-non-english: shows multilingual texts -->
 ```yaml
-- id: name
-  input: What is your name?
+- id: code
+  input:
+    en: Enter the four digits on the door.
+    ja: 扉に書かれた4桁の数字を入力してください。
   owner: 1
   options:
-    initial: Alex
-    max_length: 12
-    valid: self.value.trim() !== ""
-- message: Nice to meet you, ${lines.name.value}!
+    pattern: '[0-9]{4}'
+    normalize: nfkc
+    keyboard: numeric
+    hint:
+      en: Four digits, such as 0123
+      ja: 0123のような4桁の数字
+- if: lines.code.value === "4096"
+  message: { en: The door opens., ja: 扉が開いた。 }
 ```
 
-- **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`.
+- **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`. It
+  may be written per language, as any text.
 - **The answer** is a string, read as `lines.<id>.value`. Numbers are for `selection`, which knows
-  their range; others can be converted (`Number(lines.age.value)`) and checked with `pattern` or `valid`.
+  their range; others can be converted (`Number(lines.age.value)`).
 - **The host edits the text**, with its own text field and input method, and submits the whole.
   The runner does not see it before that.
-- **`initial`** is what the field starts with: a text, so per language and with `${...}`.
-- **`min_length`, `max_length`** count characters as the player sees them (grapheme clusters), 0 and
-  unlimited by default. The view gives them, so that the host can limit its field.
-- **`pattern`** is a JavaScript regular expression that the whole answer has to match, as in HTML's
-  `pattern`: `'[0-9]{4}'` takes four digits and nothing around them. It is matched with the `v`
-  flag, and a syntax error in it is an error when the file is read.
-- **`enum`** lists the only answers taken, compared exactly: `[north, south]`. The host may offer
-  them as completions. It cannot be written with `pattern`, and each entry is written once and
-  within `min_length` and `max_length`.
-- **`valid`** is as a selection's, for what the others cannot say: `self.value` is what is about to
-  be submitted, and `false` refuses it.
-- **An answer that is refused** keeps the question open. The lengths are checked first, then
-  `pattern` or `enum`, then `valid`, and the view says which one refused it, so that the host can
-  tell the player.
-- **Line breaks** and control characters are refused.
+
+| Option | Default | Description |
+|---|---|---|
+| `initial` | empty | A text: what the field starts with. It is not checked until it is submitted. |
+| `hint` | none | A text: what is expected, to show by the field. When to show it is up to the host: always, or once an answer is refused. |
+| `keyboard` | `text` | The keyboard to offer (see [Keyboard](#keyboard)). |
+| `trim` | `true` | Whether whitespace around the answer is removed. |
+| `normalize` | `nfc` | The Unicode form the answer is brought into: `nfc` or `nfkc`. |
+| `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
+| `pattern` | none | A regular expression the whole answer has to match. |
+| `enum` | none | The only answers taken. Not with `pattern`. |
+| `valid` | none | A JavaScript expression, as a selection's. |
+
+`initial` and `hint` are texts as any other: per language, and with `${...}`, evaluated when the
+line is reached.
+
+### Checking an answer
+
+A submitted answer goes through these steps, and the first that fails refuses it:
+
+1. **Characters**: line breaks, other control characters and bidirectional controls are refused.
+2. **Clean up**: it is normalized, then trimmed. All later steps, and `lines.<id>.value`, see the
+   result.
+   - `nfc` makes characters that look the same be the same, however they were typed.
+   - `nfkc` also makes full-width letters and digits half-width, as Japanese input methods
+     type them, and half-width kana full-width. It changes other characters too (a circled 1
+     becomes `1`), so it is for codes and numbers, not for names.
+3. **Length**: `min_length`, then `max_length`. As `min_length` is 1, an empty answer is refused,
+   and with `trim` a blank one. With `min_length: 0` the question may be left unanswered: an empty
+   answer then skips the next step.
+4. **`pattern` or `enum`**:
+   - `pattern` is a JavaScript regular expression with the `v` flag, matched against the whole
+     answer as HTML's `pattern` is: `'[0-9]{4}'` takes four digits and nothing around them.
+     `\p{L}` is a letter of any language, and `(?i:yes|no)` ignores case.
+   - `enum` is compared exactly: `[north, south]`. Its entries are not texts and are the same for
+     every language, so that a later `if` need not know the language. The host may offer them as
+     completions.
+5. **`valid`**, for what the others cannot say, such as a comparison with a param. `self.value` is
+   the answer. `false` refuses it, `true` takes it, and any other value is an error.
+
+A refused answer changes nothing in the dialogue, and the question stays open. The view says why it
+was refused (`TooShort`, `TooLong`, `Pattern`, `Enum`, `Valid` or `Characters`) until the next
+submission. The host words that itself, or shows `hint`.
+
+Steps 1 to 4 run no script of the dialogue. The host can ask for them at any time, without
+submitting (`Runner::check_input`), e.g. to disable a button while the player types. It should not
+stop the player from typing what fails: an input method's unfinished text often does.
 
 These limit what can be answered at all. They are not for telling a right answer from a wrong one:
 to let the player get a riddle wrong, take any text and look at it in a later line's `if`. And when
 the player is to see the answers and pick one, that is a `choice`.
 
+When the file is read, these are errors:
+
+- a `pattern` with a syntax error, by itself and not only once it is made to match the whole
+- `pattern` together with `enum`
+- an empty `enum`, or an entry written twice, longer or shorter than the lengths allow, or
+  changed by the clean up, since no answer could equal it
+- `min_length` above `max_length`, or a `max_length` of 0
+
+### Keyboard
+
+`keyboard` says which on-screen keyboard suits the answer. The names are those of HTML's
+[`inputmode`](https://developer.mozilla.org/docs/Web/HTML/Global_attributes/inputmode), so that a
+web host can pass them on, and each has a counterpart on iOS and Android:
+
+| `keyboard` | For |
+|---|---|
+| `text` | Anything: the usual keyboard of the player's language |
+| `numeric` | Digits, such as a code |
+| `decimal` | Numbers with a decimal separator, which is `,` in some languages |
+| `tel` | Digits, `*` and `#` |
+| `email` | Text with `@` at hand |
+| `url` | Text with `/` and `.` at hand |
+
+- **It is a hint, and checks nothing**: the player may have a real keyboard, or paste. What is
+  taken is up to `pattern`. Neither is the keyboard guessed from `pattern`.
+- **A host may ignore it**, as a terminal does.
+- `numeric` often has no minus sign: use `text` when an answer may be negative.
+- `inputmode`'s `search` and `none` are left out: one is about the key that submits, the other
+  about a host that draws its own keyboard.
+
 ### Host
 
-`View::Input`, `Action::Submit(text)`, and `Input::Submit(text)` in the player. `accept_input` of
-`bevy-diavolo` gives nothing for it, since only the host has the text. Its keyboard bindings must
-not take Space and Enter from the field meanwhile.
+- `diavolo`: `View::Input`, which has the options a host needs, `Action::Submit(text)`, and
+  `Runner::check_input(text)`.
+- `diavolo-player`: `Input::Submit(text)`.
+- `bevy-diavolo`: `accept_input` gives nothing for it, since only the host has the text. Its
+  keyboard bindings must not take Space and Enter from the field meanwhile.
+- A field's own limit, such as HTML's `maxlength`, often counts in another unit than
+  `max_length`, so a host should use `check_input` rather than hand the number on.
+
+### Left out for now
+
+Each can be added later without breaking files:
+
+- several lines of text
+- hiding what is typed, as for a password: answers can end up in logs, so a dialogue should not ask
+  for secrets
+- a message of the file's own for each reason an answer is refused: `hint` has to do for all
 
 ## `imports`
 
@@ -166,3 +249,9 @@ The crates do not read files themselves, and still do not:
 - **`imports`, not `uses`**: the file is named at the top and its nodes called by that name, as
   imports are in most languages. `uses` suggests GitHub Actions' key, which runs what it names. It
   is also a plural noun, like `types`, `params`, `events` and `nodes`.
+
+## To decide
+
+- `min_length` is 1 by default, so an answer is required unless the file says otherwise.
+- `trim` is on by default.
+- `normalize: nfkc` is asked for by the file, rather than implied by `keyboard: numeric`.
