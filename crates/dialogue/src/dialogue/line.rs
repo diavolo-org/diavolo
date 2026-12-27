@@ -99,6 +99,7 @@ impl Serialize for Line {
                     map.serialize_entry("args", &call.args)?;
                 }
             }
+            LineType::Wait(wait) => map.serialize_entry(key, wait)?,
             LineType::Return(r#return) => map.serialize_entry(key, r#return)?,
             LineType::Exit(exit) => map.serialize_entry(key, exit)?,
         }
@@ -262,6 +263,7 @@ where
             event: next_string_value(map, kind.key())?,
             args: CallArgs::default(),
         }),
+        LineKind::Wait => LineType::Wait(map.next_value()?),
         LineKind::Return => LineType::Return(map.next_value()?),
         LineKind::Exit => LineType::Exit(map.next_value()?),
     })
@@ -595,7 +597,7 @@ mod tests {
         for (yaml, expected) in [
             (
                 "id: a\n",
-                "one of 'message', 'confirm', 'choice', 'selection', 'input', 'set', 'compute', 'goto', 'call', 'emit', 'await', 'return' or 'exit' must be present",
+                "one of 'message', 'confirm', 'choice', 'selection', 'input', 'set', 'compute', 'goto', 'call', 'emit', 'await', 'wait', 'return' or 'exit' must be present",
             ),
             (
                 "return: x\ngoto: 0\n",

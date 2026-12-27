@@ -235,6 +235,9 @@ pub enum Rejection {
     /// player.
     #[error("the dialogue is waiting for an event to be completed")]
     Awaiting,
+    /// The dialogue waits for time to pass (a `wait` line), not for the player.
+    #[error("the dialogue is waiting for time to pass")]
+    Waiting,
     /// The event has already been completed, or its line has sent another one since.
     #[error("the event is not one to complete any more")]
     UnknownEvent,

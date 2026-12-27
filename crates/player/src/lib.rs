@@ -345,7 +345,11 @@ impl Player {
         match input {
             Input::Tick(delta) => {
                 if let Some(runner) = &mut self.runner {
-                    runner.advance_time(delta);
+                    // A `wait` line that ends runs the lines after it.
+                    if let Err(error) = runner.advance_time(delta) {
+                        self.fail(error);
+                        return None;
+                    }
                     if let Some(view) = runner.update_view() {
                         tracing::trace!("View state changed: {:?}", view);
                         // An expired choice has already picked its default and only waits for
@@ -506,12 +510,17 @@ impl Player {
                 Some(dispatched)
             }
             Err(error) => {
-                // What the lines before the failing one told the host has happened.
-                self.emit_outputs();
-                self.end_current(EndReason::Failed(error));
+                self.fail(error);
                 None
             }
         }
+    }
+
+    /// Ends the current dialogue, whose runner failed with `error`.
+    fn fail(&mut self, error: RunError) {
+        // What the lines before the failing one told the host has happened.
+        self.emit_outputs();
+        self.end_current(EndReason::Failed(error));
     }
 }
 
@@ -531,8 +540,8 @@ impl Drop for Player {
 pub enum Input {
     /// This much time has passed (e.g. since the last frame); refreshes the view.
     ///
-    /// This is the dialogue's only source of time: typing, fast-forward and choice
-    /// timeouts progress by the sum of these durations, never by the wall clock. To pause the
+    /// This is the dialogue's only source of time: typing, fast-forward, choice timeouts and
+    /// `wait` lines progress by the sum of these durations, never by the wall clock. To pause the
     /// dialogue, stop sending ticks; a host can also scale or cap the durations (e.g. for
     /// slow motion, or after a long hitch).
     Tick(Duration),
@@ -1509,6 +1518,51 @@ nodes:
                 finished(second, 3),
             ]
         );
+    }
+
+    #[test]
+    fn a_wait_goes_on_with_a_tick() {
+        let (mut player, session) = Player::new();
+        let data = RawDialogueData::new(
+            "params:\n  n: mut integer\nnodes:\n  main:\n  - wait: 1\n  - set: { n: 2 }\n  - exit: 3\n",
+        )
+        .args(r#"{"n": 1}"#);
+        let id = run(&mut player, data, vec![Input::Tick(FRAME), Input::Advance]);
+        assert_eq!(events_except_view(&session), [started(id)]);
+        assert!(view(&player).is_wait());
+
+        player.dispatch(Input::Tick(Duration::from_secs(1)));
+        let events = events_except_view(&session);
+        assert!(
+            matches!(events[0], PlayerEvent::ArgsChanged(_)),
+            "{events:?}"
+        );
+        assert_eq!(events[1..], [finished(id, 3)]);
+    }
+
+    #[test]
+    fn a_dialogue_that_fails_after_a_wait_ends_as_failed() {
+        let (mut player, session) = Player::new();
+        let data = RawDialogueData::new(
+            "nodes:\n  main:\n  - wait: 1\n  - id: a\n    compute: nowhere()\n",
+        );
+        run(&mut player, data, vec![Input::Tick(Duration::from_secs(1))]);
+        let events = events_except_view(&session);
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    PlayerEvent::Started { .. },
+                    PlayerEvent::Ended {
+                        reason: EndReason::Failed(RunError::Js(_)),
+                        ..
+                    }
+                ]
+            ),
+            "{events:?}"
+        );
+        player.dispatch(Input::Tick(FRAME));
+        assert!(events_except_view(&session).is_empty());
     }
 
     #[test]

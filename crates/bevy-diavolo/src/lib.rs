@@ -315,7 +315,7 @@ impl DialogueView {
     /// While a message is typing, showing all of it ([`Input::Skip`]); with a choice or confirm,
     /// deciding on the item at the cursor ([`Input::Confirm`]); otherwise going on
     /// ([`Input::Advance`]). `None` when there is no dialogue, it has ended, it waits for the
-    /// game to complete an event, or it asks for a text ([`DialogueView::takes_text`]), which only
+    /// game to complete an event or for time to pass, or it asks for a text ([`DialogueView::takes_text`]), which only
     /// the game's text field has. In a selection it selects or unselects the item at the cursor ([`Input::Confirm`]); committing the selection
     /// is a separate [`Input::Commit`].
     pub fn accept_input(&self) -> Option<Input> {
@@ -323,7 +323,10 @@ impl DialogueView {
             return Some(Input::Confirm);
         }
         let view = self.view.as_ref()?;
-        if matches!(view, View::None | View::Terminated(_) | View::Await { .. }) {
+        if matches!(
+            view,
+            View::None | View::Terminated(_) | View::Await { .. } | View::Wait
+        ) {
             return None;
         }
         if self.takes_text() {
@@ -975,6 +978,26 @@ nodes:
     args: { enemy: '"slime"' }
   - exit: 'prev.result === "win" ? 1 : 2'
 "#;
+
+    #[test]
+    fn a_wait_has_nothing_to_accept_and_stops_while_paused() {
+        let mut app = app();
+        let data = RawDialogueData::new("nodes:\n  main:\n  - wait: 0.05\n  - message: Hi\n");
+        send(&mut app, DialogueCommand::Play(data));
+        app.update();
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(view(&app).view.as_ref().unwrap().is_wait());
+        assert!(view(&app).accept_input().is_none());
+
+        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(view(&app).view.as_ref().unwrap().is_message());
+    }
 
     #[test]
     fn event_is_sent_and_completed_while_paused() {

@@ -31,7 +31,7 @@ pub use dialogue::line::{
     MessageData, MessageKind, MessageOptions, Normalization, Owner, ParseGotoTargetError,
     ParseItemKeyError, ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions,
     QuantityRange, Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError,
-    Set, SetError, Timeout, TotalQuantity, TypingSpeedFactor,
+    Set, SetError, Timeout, TotalQuantity, TypingSpeedFactor, Wait, WaitTooShortError,
 };
 pub use dialogue::line::{
     JsExpression, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError, ParseLineIdError,

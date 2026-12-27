@@ -680,6 +680,7 @@ impl BoaCtx {
                                 &data.clock,
                                 context,
                             )?,
+                            LineVisits::Wait(_state) => {}
                             LineVisits::Return(_state) => {}
                             LineVisits::Exit => {}
                         }

@@ -7,7 +7,7 @@ use crate::files::NodeId;
 use crate::visit::EvaluatedInput;
 use crate::visit::selection::SelectionBounds;
 use boa_engine::JsValue;
-use dialogue::{GotoTarget, NodeKey, Qualified};
+use dialogue::{GotoTarget, NodeKey, Qualified, Wait};
 
 pub(crate) enum EvaluatedLine {
     Message(EvaluatedTexts),
@@ -30,12 +30,14 @@ pub(crate) enum EvaluatedLine {
     Call(Qualified<NodeKey>, NodeId, CallParams),
     /// The event to send, by an `emit` or an `await` line.
     Event(EvaluatedEvent),
+    Wait(Wait),
     Return(JsValue),
 }
 
 /// What the runner does after visiting a line.
 pub(crate) enum Next {
-    /// Waits for the player: a message, confirm, choice, selection or input.
+    /// Waits for the player (a message, confirm, choice, selection or input), or for time to
+    /// pass (a wait).
     Wait,
     /// Runs on to the next line: a set or a compute.
     RunOn,
@@ -57,7 +59,8 @@ impl EvaluatedLine {
             | Self::Choice(..)
             | Self::Selection(..)
             | Self::Confirm(..)
-            | Self::Input(_) => Next::Wait,
+            | Self::Input(_)
+            | Self::Wait(_) => Next::Wait,
             Self::Set | Self::Compute(_) => Next::RunOn,
             Self::Goto(_, line_index) => Next::Goto(*line_index),
             // The visit keeps the params as `args`, so the call gets its own copy.
@@ -141,6 +144,13 @@ impl EvaluatedLine {
         match self {
             EvaluatedLine::Event(event) => event,
             _ => panic!("Called into_event on non-Event EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_wait_or_panic(self) -> Wait {
+        match self {
+            EvaluatedLine::Wait(wait) => wait,
+            _ => panic!("Called into_wait on non-Wait EvaluatedLine"),
         }
     }
 

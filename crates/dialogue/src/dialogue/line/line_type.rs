@@ -12,6 +12,7 @@ mod message;
 mod r#return;
 mod selection;
 mod set;
+mod wait;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{
@@ -40,6 +41,8 @@ pub use selection::{
 };
 pub use set::{Set, SetError};
 
+pub use wait::{Wait, WaitTooShortError};
+
 use std::fmt;
 
 /// What a line does. It is read and written by [`Line`](super::Line), which picks the variant
@@ -64,6 +67,8 @@ pub enum LineType {
     Emit(EventCall),
     /// Sends an event to the host and waits until it completes it.
     Await(EventCall),
+    /// Goes on by itself after some time.
+    Wait(Wait),
     Return(Return),
     Exit(Exit),
 }
@@ -82,6 +87,7 @@ impl LineType {
             LineType::Call(_) => LineKind::Call,
             LineType::Emit(_) => LineKind::Emit,
             LineType::Await(_) => LineKind::Await,
+            LineType::Wait(_) => LineKind::Wait,
             LineType::Return(_) => LineKind::Return,
             LineType::Exit(_) => LineKind::Exit,
         }
@@ -119,13 +125,14 @@ pub enum LineKind {
     Call,
     Emit,
     Await,
+    Wait,
     Return,
     Exit,
 }
 
 impl LineKind {
     /// Every kind, in the order error messages list them.
-    pub const ALL: [LineKind; 13] = [
+    pub const ALL: [LineKind; 14] = [
         LineKind::Message,
         LineKind::Confirm,
         LineKind::Choice,
@@ -137,6 +144,7 @@ impl LineKind {
         LineKind::Call,
         LineKind::Emit,
         LineKind::Await,
+        LineKind::Wait,
         LineKind::Return,
         LineKind::Exit,
     ];
@@ -155,6 +163,7 @@ impl LineKind {
             LineKind::Call => "call",
             LineKind::Emit => "emit",
             LineKind::Await => "await",
+            LineKind::Wait => "wait",
             LineKind::Return => "return",
             LineKind::Exit => "exit",
         }
