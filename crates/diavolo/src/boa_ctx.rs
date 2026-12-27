@@ -1,4 +1,5 @@
 mod evaluated;
+mod freeze;
 
 pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 
@@ -7,6 +8,7 @@ use super::clock::Clock;
 use super::data::Data;
 use super::engine::Engine;
 use super::files::FileId;
+use super::random::Random;
 use super::visit::EventVisit;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, LineIf, ParamName, TemplateText, Text, Texts,
@@ -14,7 +16,7 @@ use dialogue::{
 
 use boa_engine::context::HostHooks;
 use boa_engine::object::builtins::JsArray;
-use boa_engine::object::{IntegrityLevel, ObjectInitializer};
+use boa_engine::object::{FunctionObjectBuilder, IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::realm::Realm;
 use boa_engine::{
@@ -23,7 +25,7 @@ use boa_engine::{
 };
 use language_tags::LanguageTag;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -58,6 +60,11 @@ pub(crate) struct BoaCtx {
     /// The global objects of each file entered so far. Each has its own, so that an imported
     /// file sees no arg or variable of the file that calls it, nor the other way round.
     realms: HashMap<FileId, Realm>,
+    /// What `Math.random()` gives, in every file.
+    random: Random,
+    /// Whether the expression being evaluated may read what differs each time, a random number
+    /// or the real time: only that of a `compute` line, which keeps what it read.
+    may_vary: Rc<Cell<bool>>,
 }
 
 impl Deref for BoaCtx {
@@ -75,20 +82,43 @@ impl DerefMut for BoaCtx {
 }
 
 impl BoaCtx {
-    /// A context whose `Date` and `Temporal` read the time of `clock`, the dialogue's.
-    pub(crate) fn new(clock: Clock) -> Self {
-        let context = Context::builder()
+    /// A context whose `Date` and `Temporal` read the time of `clock`, the dialogue's, and whose
+    /// `Math.random` gives the numbers `seed` decides, or ones of a seed of its own.
+    pub(crate) fn new(clock: Clock, seed: Option<u64>) -> Self {
+        let mut context = Context::builder()
             .clock(Rc::new(clock))
             .host_hooks(Rc::new(Hooks))
             .build()
             .expect("a context with the default intrinsics builds");
         let realm = context.realm().clone();
+        let seed = seed.unwrap_or_else(|| Self::random_seed(&mut context));
         Self {
             context,
             text_language: Rc::default(),
             file: FileId::MAIN,
             realms: HashMap::from([(FileId::MAIN, realm)]),
+            random: Random::new(seed),
+            may_vary: Rc::default(),
         }
+    }
+
+    /// A seed that differs each time, from the engine's own `Math.random`, which also works on
+    /// the web.
+    fn random_seed(context: &mut Context) -> u64 {
+        let mut bits = || {
+            let number = context
+                .eval(Source::from_bytes("Math.random()"))
+                .expect("the engine's own Math.random runs")
+                .as_number()
+                .expect("Math.random gives a number");
+            (number * (1_u64 << 32) as f64) as u64
+        };
+        (bits() << 32) | bits()
+    }
+
+    /// The seed of the dialogue's random numbers.
+    pub(crate) fn seed(&self) -> u64 {
+        self.random.seed()
     }
 
     /// Makes `file` the one whose JavaScript runs, before the first line of a node in it. The
@@ -110,7 +140,14 @@ impl BoaCtx {
         let realm = self.context.create_realm()?;
         self.realms.insert(file, realm.clone());
         self.context.enter_realm(realm);
-        self.define_properties(data, engine)
+        self.define_properties(data, engine)?;
+        self.freeze_globals()
+    }
+
+    /// Freezes the current file's global object and all it leads to, once its globals are
+    /// defined: from then on no expression can change anything that another one reads.
+    pub(crate) fn freeze_globals(&mut self) -> JsResult<()> {
+        freeze::freeze_globals(&mut self.context)
     }
 
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
@@ -141,6 +178,28 @@ impl BoaCtx {
     pub(crate) fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
         let source = expression.source();
         self.context.eval(Source::from_bytes(source.as_bytes()))
+    }
+
+    /// Evaluates the expression of a `compute` line, which alone may read a random number or the
+    /// real time.
+    pub(crate) fn eval_compute(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
+        self.may_vary.set(true);
+        let value = self.eval_expression(expression);
+        self.may_vary.set(false);
+        value
+    }
+
+    /// An error if `name` is read by an expression that may not (see [`BoaCtx::may_vary`]).
+    fn check_may_vary(may_vary: &Cell<bool>, name: &str) -> JsResult<()> {
+        if may_vary.get() {
+            return Ok(());
+        }
+        Err(JsNativeError::typ()
+            .with_message(format!(
+                "`{name}` can be used only in a `compute` line, which keeps what it gives: \
+                 read it as `lines.<id>.value`"
+            ))
+            .into())
     }
 
     /// Evaluates every language's text. Taking only the dialogue's [`Texts`], it cannot be
@@ -194,6 +253,7 @@ impl BoaCtx {
             .to_std_string_escaped())
     }
 
+    /// Runs `source`, which may read anything, with `assert` and `assert_eq`.
     #[cfg(test)]
     pub(crate) fn eval_for_assert(&mut self, source: &str) {
         let assert_fn = r#"
@@ -213,9 +273,12 @@ impl BoaCtx {
                 }
             }
         "#;
-        self.context.eval(Source::from_bytes(assert_fn)).unwrap();
-        self.context
-            .eval(Source::from_bytes(source))
+        // In a function, as the frozen global object takes no more names.
+        let source = format!("(() => {{ {assert_fn}\n{source}\n }})()");
+        self.may_vary.set(true);
+        let result = self.context.eval(Source::from_bytes(source.as_bytes()));
+        self.may_vary.set(false);
+        result
             .map_err(|e| {
                 e.into_opaque(&mut self.context)
                     .and_then(|value| value.to_string(&mut self.context))
@@ -228,7 +291,8 @@ impl BoaCtx {
     /// Defines the runtime globals of the current file. `actors` gives names in the engine's
     /// language, but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in
     /// that one.
-    /// `realtime` reads the real time from `engine`'s wall clock.
+    /// `realtime` reads the real time from `engine`'s wall clock. `Math.random` is replaced by one
+    /// that gives the dialogue's own numbers.
     pub(crate) fn define_properties(
         &mut self,
         data: &Rc<RefCell<Data>>,
@@ -253,7 +317,32 @@ impl BoaCtx {
         Self::define_property(&mut self.context, actors, actors_getter)?;
         Self::define_property(&mut self.context, params, params_getter)?;
         self.define_realtime(realtime, engine.clone())?;
+        self.define_random()?;
 
+        Ok(())
+    }
+
+    /// Replaces `Math.random` with one that gives the numbers of the dialogue's seed, and only to
+    /// an expression that keeps them.
+    fn define_random(&mut self) -> JsResult<()> {
+        let (random, may_vary) = (self.random.clone(), self.may_vary.clone());
+        // SAFETY: the closure holds no GC-managed value.
+        let function = unsafe {
+            NativeFunction::from_closure(move |_, _, _| {
+                Self::check_may_vary(&may_vary, "Math.random")?;
+                Ok(random.next_f64().into())
+            })
+        };
+        let function = FunctionObjectBuilder::new(self.context.realm(), function)
+            .name(js_string!("random"))
+            .length(0)
+            .build();
+        let math = self
+            .context
+            .global_object()
+            .get(js_string!("Math"), &mut self.context)?
+            .to_object(&mut self.context)?;
+        math.set(js_string!("random"), function, true, &mut self.context)?;
         Ok(())
     }
 
@@ -261,13 +350,15 @@ impl BoaCtx {
     /// [`WallClock`](crate::WallClock) tells it, as a `Temporal.Instant` (in milliseconds, as
     /// `Temporal.Now.instant()`). Unlike the dialogue's time, it moves while a script runs.
     fn define_realtime(&mut self, name: &str, engine: Engine) -> JsResult<()> {
-        // SAFETY: the closure holds no GC-managed value, only the engine.
+        let may_vary = self.may_vary.clone();
+        // SAFETY: the closure holds no GC-managed value, only the engine and the flag.
         let now = unsafe {
             NativeFunction::from_closure(
                 move |_this: &JsValue,
                       _args: &[JsValue],
                       context: &mut Context|
                       -> JsResult<JsValue> {
+                    Self::check_may_vary(&may_vary, "realtime")?;
                     let now = crate::clock::epoch_millis(engine.wall_clock().now());
                     Self::create_instant(now, context)
                 },
@@ -494,8 +585,8 @@ impl BoaCtx {
                     tracing::debug!("Accessing 'lines' property from BoaCtx");
                     let data = data.borrow();
                     let node_visits = data.node_visits_or_panic();
-                    // Visits by nested calls of this node (when it calls itself) are left out:
-                    // each line shows what this call, or an earlier one, did there.
+                    // Each line shows what this call of the node did there, and not what earlier
+                    // or nested ones did: only the counts tell of those.
                     let frame = data.call_stack.current_frame_id();
                     let current_index = data.call_stack.current_line_position().index();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
@@ -602,10 +693,12 @@ impl BoaCtx {
                                     for (key, quantity) in &committed.items {
                                         // A quantity is within ±2^53 - 1, so this is exact.
                                         let value = JsValue::from(*quantity as f64);
-                                        quantities.set(
+                                        // Defined, not set: a key may be the name of a
+                                        // property all objects have (`constructor`), which is
+                                        // frozen.
+                                        quantities.create_data_property_or_throw(
                                             js_string!(key.as_str()),
                                             value,
-                                            true,
                                             context,
                                         )?;
                                     }
@@ -766,7 +859,7 @@ mod tests {
 
     #[test]
     fn runtime_globals_are_defined() {
-        let mut boa_ctx = BoaCtx::new(Clock::default());
+        let mut boa_ctx = BoaCtx::new(Clock::default(), None);
         boa_ctx
             .define_properties(&Rc::new(RefCell::new(Data::default())), &Engine::default())
             .unwrap();

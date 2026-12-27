@@ -881,6 +881,70 @@ nodes:
         }
     }
 
+    /// The messages of the validation errors of a dialogue with `gold` and `hp` to change, and
+    /// `name`, which nothing may.
+    fn mutates_errors(nodes: &str) -> Vec<String> {
+        let params = "{ gold: mut integer, hp: mut integer, bag: mut map<integer>, name: string }";
+        match format!("params: {params}\nnodes:\n{nodes}").parse::<Dialogue>() {
+            Ok(_) => Vec::new(),
+            Err(ParseDialogueError::Validation(errors)) => {
+                errors.iter().map(ToString::to_string).collect()
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn a_node_says_what_it_changes() {
+        let valid = "  main:\n  - set: { gold: 1 }\n  - call: buy\n  \
+                     buy:\n    mutates: [gold, bag, hp]\n    lines:\n    \
+                     - set: { gold: 1, bag.a: 1 }\n    - call: heal\n    - call: look\n  \
+                     heal:\n    mutates: [hp]\n    lines:\n    - set: { hp: 1 }\n  \
+                     look:\n  - message: ${gold}\n";
+        assert_eq!(mutates_errors(valid), Vec::<String>::new());
+
+        assert_eq!(
+            mutates_errors("  main: []\n  buy:\n  - set: { bag.a: 1, bag.b: 2 }\n"),
+            ["node 'buy' changes 'bag' without saying so: \
+              add it to the node's `mutates`, as in `mutates: [bag]` at buy[0] \
+              (line 5, column 5)"]
+        );
+        assert_eq!(
+            mutates_errors(
+                "  main: []\n  shop:\n  - call: buy\n  \
+                 buy:\n    mutates: [gold]\n    lines: []\n"
+            ),
+            [
+                "node 'shop' calls 'buy', which may change 'gold', without saying so: \
+              add it to the `mutates` of 'shop' too at shop[0] (line 5, column 5)"
+            ]
+        );
+        assert_eq!(
+            mutates_errors(
+                "  main: []\n  a:\n    mutates:\n    - name\n    - gone\n    lines: []\n"
+            ),
+            [
+                "`mutates` names 'name', which is not `mut` at nodes.a.mutates (line 6, column 5)",
+                "`mutates` names 'gone', which is not declared under the dialogue's `params` \
+                 at nodes.a.mutates (line 6, column 5)",
+            ]
+        );
+    }
+
+    /// `main` may change every `mut` param, so what calls it may too.
+    #[test]
+    fn a_call_of_main_may_change_everything() {
+        let errors = mutates_errors("  main: []\n  again:\n  - call: main\n");
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        let said = "  main: []\n  again:\n    mutates: [gold, hp, bag]\n    lines:\n    \
+                    - call: main\n";
+        assert_eq!(mutates_errors(said), Vec::<String>::new());
+        assert_eq!(
+            mutates_errors("  main:\n  - call: main\n"),
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn parse_call_target_not_found() {
         let raw_dialogue = "nodes:\n  main:\n  - return: x\n  - call: nowhere\n";

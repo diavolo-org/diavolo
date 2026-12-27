@@ -4,8 +4,9 @@ use super::events::{EventName, Events};
 use super::imports::{ImportName, ImportedContent, Imports};
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
 use super::line_location::{DialogueLocation, LineLocation};
+use super::node::Node;
 use super::node_key::NodeKey;
-use super::params::{ParamPath, ParamPathError, ParamType, Params};
+use super::params::{ParamName, ParamPath, ParamPathError, ParamType, Params};
 use super::qualified::Qualified;
 use super::type_scope::{TypeScope, same_event};
 use super::types::{TypeName, Types};
@@ -47,6 +48,24 @@ pub enum ValidationErrorKind {
         target: ParamPath,
         error: ParamPathError,
     },
+    #[error(
+        "node '{node}' changes '{param}' without saying so: \
+         add it to the node's `mutates`, as in `mutates: [{param}]`"
+    )]
+    SetNotInMutates { param: ParamName, node: NodeKey },
+    #[error(
+        "node '{node}' calls '{called}', which may change '{param}', without saying so: \
+         add it to the `mutates` of '{node}' too"
+    )]
+    CallNotInMutates {
+        param: ParamName,
+        node: NodeKey,
+        called: Qualified<NodeKey>,
+    },
+    #[error("`mutates` names '{param}', which is not declared under the dialogue's `params`")]
+    MutatesUndeclared { param: ParamName },
+    #[error("`mutates` names '{param}', which is not `mut`")]
+    MutatesNotMut { param: ParamName },
     #[error("compute has no `id`, without which its value cannot be read")]
     ComputeWithoutId,
     #[error("goto target '{target}' is not a line of node '{node}'")]
@@ -269,6 +288,7 @@ impl Dialogue {
     /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
     /// `set`s that change `mut` params and values their types have, `compute`s with an id,
+    /// that each node names in its `mutates` what it and the nodes it calls change,
     /// fixed `call`s that give the called node's params their args, and `emit`s and `await`s
     /// that name a declared event and give its params theirs.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
@@ -281,6 +301,21 @@ impl Dialogue {
         let types = self.type_scope();
         let mut errors = declared.validate(Some(self));
         for (node_key, node) in self.nodes.iter() {
+            let is_main = node_key.as_str() == NodeKey::MAIN;
+            for param in node.mutates() {
+                let kind = match self.params.get(param) {
+                    None => ValidationErrorKind::MutatesUndeclared {
+                        param: param.clone(),
+                    },
+                    Some(var) if !var.is_mutable() => ValidationErrorKind::MutatesNotMut {
+                        param: param.clone(),
+                    },
+                    Some(_) => continue,
+                };
+                let location = DialogueLocation::NodeMutates(node_key.clone());
+                errors.push(ValidationError::new(kind, location));
+            }
+
             let mut first_ids: HashMap<&str, usize> = HashMap::new();
             for (line_idx, line) in node.iter().enumerate() {
                 let location = |index| LineLocation::new(node_key.clone(), index);
@@ -379,10 +414,24 @@ impl Dialogue {
                         }
                     }
                     LineType::Set(set) => {
+                        // Two values set in one param are one thing not said.
+                        let mut unsaid: Vec<&ParamName> = Vec::new();
                         for (target, _) in set.iter() {
                             match target.resolve(&self.params, &types) {
                                 // An undeclared type is reported where it is written.
-                                Ok(_) | Err(ParamPathError::UndeclaredType(_)) => {}
+                                Ok(_) | Err(ParamPathError::UndeclaredType(_)) => {
+                                    let param = &target.param;
+                                    if !is_main
+                                        && !node.mutates().contains(param)
+                                        && !unsaid.contains(&param)
+                                    {
+                                        unsaid.push(param);
+                                        report(ValidationErrorKind::SetNotInMutates {
+                                            param: param.clone(),
+                                            node: node_key.clone(),
+                                        });
+                                    }
+                                }
                                 Err(error) => report(ValidationErrorKind::SetTarget {
                                     target: target.clone(),
                                     error,
@@ -423,6 +472,19 @@ impl Dialogue {
                             }
                         }
                         Some(called) => {
+                            // A file sees no param of another, so only a node of this one can
+                            // change any.
+                            if !is_main && target.import.is_none() {
+                                for param in self.changed_by(&target.name) {
+                                    if !node.mutates().contains(param) {
+                                        report(ValidationErrorKind::CallNotInMutates {
+                                            param: param.clone(),
+                                            node: node_key.clone(),
+                                            called: target.clone(),
+                                        });
+                                    }
+                                }
+                            }
                             for arg in args.keys() {
                                 if !called.params().contains_key(arg) {
                                     report(ValidationErrorKind::UnknownCallArg {
@@ -475,6 +537,20 @@ impl Dialogue {
             }
         }
         ValidationErrors::new(errors).map_or(Ok(()), Err)
+    }
+
+    /// The dialogue's params that its node `key` may change, itself or through the nodes it
+    /// calls: those its `mutates` names, or every `mut` one for `main`. None if there is no such
+    /// node.
+    pub fn changed_by(&self, key: &NodeKey) -> impl Iterator<Item = &ParamName> {
+        let is_main = key.as_str() == NodeKey::MAIN;
+        let every = self
+            .params
+            .iter()
+            .filter(move |(_, var)| is_main && var.is_mutable())
+            .map(|(name, _)| name);
+        let declared = self.nodes.get(key).into_iter().flat_map(Node::mutates);
+        every.chain(declared)
     }
 }
 

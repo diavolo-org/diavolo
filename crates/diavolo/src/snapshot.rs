@@ -1,4 +1,5 @@
-//! Copies of JS values that nothing can change any more: what a `compute` line keeps.
+//! Copies of JS values that nothing can change any more: what a `compute` line keeps, and what a
+//! `return` gives.
 
 use super::arg_value::{is_array, own_entries};
 
@@ -58,6 +59,8 @@ fn copy(
         });
     };
     if is_temporal(&object) {
+        // Its time cannot change, but it would take new properties.
+        object.set_integrity_level(IntegrityLevel::Frozen, context)?;
         return Ok(Ok(value.clone()));
     }
     match copies.get(&object) {
@@ -146,7 +149,7 @@ mod tests {
         for check in [
             "shared.n = 2; copied.shared.n === 1",
             "copied.list.length === 3 && copied.list[2] === copied.shared",
-            "[copied, copied.list, copied.shared].every(Object.isFrozen)",
+            "[copied, copied.list, copied.shared, copied.at].every(Object.isFrozen)",
             "Array.isArray(copied.list) && Object.getPrototypeOf(copied) === null",
             "copied.at.equals(original.at)",
         ] {

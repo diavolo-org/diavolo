@@ -15,7 +15,8 @@ use crate::call_stack::CallStackOverflow;
 use crate::events::EventResultError;
 use crate::visit::selection::SelectionError;
 use dialogue::{
-    ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError, ParamPath, Qualified,
+    ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError, ParamName, ParamPath,
+    Qualified,
 };
 
 /// Why [`Runner::new`](super::Runner::new) could not start a dialogue.
@@ -89,6 +90,17 @@ pub enum RunError {
     MissingCallArg {
         node: Qualified<NodeKey>,
         param: String,
+    },
+    /// A `call` names, by a template, a node that may change a param its caller does not have in
+    /// its `mutates`. One that names it as it is was checked when the dialogue was parsed.
+    #[error(
+        "node '{caller}' calls '{node}', which may change '{param}', without saying so: \
+         add it to the `mutates` of '{caller}' too"
+    )]
+    CallNotInMutates {
+        node: Qualified<NodeKey>,
+        caller: NodeKey,
+        param: ParamName,
     },
     /// An arg of a `call` is not of its param's type.
     #[error("arg '{arg}' of the call of '{node}' {error}")]

@@ -13,7 +13,7 @@ use std::ops::Deref;
 ///
 /// Always holds a node named [`NodeKey::MAIN`], where a dialogue starts, and each name once:
 /// every way to make one checks it, and no change can break it. Making one also checks that
-/// `main` takes no params, but a `main` replaced afterwards (through [`Nodes::main_mut`],
+/// `main` takes no params and has no `mutates`, but a `main` replaced afterwards (through [`Nodes::main_mut`],
 /// [`Nodes::get_mut`], [`Nodes::iter_mut`] or [`Nodes::insert`]) is not checked again; the
 /// runner refuses to start one that does. It dereferences to the map, so
 /// `get`, `contains_key`, `iter` and the like read it; [`Nodes::get_mut`],
@@ -34,11 +34,14 @@ pub enum NodesError {
     #[error("node '{main}' cannot take params: the dialogue starts it with no args; \
              declare the dialogue's own `params` instead", main = NodeKey::MAIN)]
     MainHasParams,
+    /// `main` may change every `mut` param, so it has nothing to declare.
+    #[error("node '{main}' cannot have `mutates`: it may change every `mut` param", main = NodeKey::MAIN)]
+    MainHasMutates,
 }
 
 impl Nodes {
     /// Nodes in the order given. Fails if a name is given twice, none is `main`, or `main`
-    /// takes params.
+    /// takes params or has `mutates`.
     pub fn new(nodes: impl IntoIterator<Item = (NodeKey, Node)>) -> Result<Self, NodesError> {
         let mut map = IndexMap::new();
         for (key, node) in nodes {
@@ -99,7 +102,8 @@ impl Default for Nodes {
 }
 
 /// Fails with [`NodesError::MissingMain`] if no node is `main`, and with
-/// [`NodesError::MainHasParams`] if it takes params.
+/// [`NodesError::MainHasParams`] or [`NodesError::MainHasMutates`] if it has `params` or
+/// `mutates`.
 impl TryFrom<IndexMap<NodeKey, Node>> for Nodes {
     type Error = NodesError;
 
@@ -107,6 +111,7 @@ impl TryFrom<IndexMap<NodeKey, Node>> for Nodes {
         match map.get(NodeKey::MAIN) {
             None => Err(NodesError::MissingMain),
             Some(main) if !main.params().is_empty() => Err(NodesError::MainHasParams),
+            Some(main) if !main.mutates().is_empty() => Err(NodesError::MainHasMutates),
             Some(_) => Ok(Nodes(map)),
         }
     }
@@ -327,5 +332,15 @@ mod tests {
         let other = "main: []\nfoo:\n  params:\n    n: integer\n  lines: []\n";
         let nodes: Nodes = serde_yaml::from_str(other).unwrap();
         assert_eq!(nodes["foo"].params().len(), 1);
+    }
+
+    #[test]
+    fn main_cannot_have_mutates() {
+        let yaml = "main:\n  mutates: [gold]\n  lines: []\n";
+        let error = serde_yaml::from_str::<Nodes>(yaml).unwrap_err().to_string();
+        assert!(
+            error.contains("node 'main' cannot have `mutates`"),
+            "{error}"
+        );
     }
 }

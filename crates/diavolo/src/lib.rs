@@ -12,6 +12,7 @@ mod events;
 mod files;
 mod input_rules;
 mod playback;
+mod random;
 mod runner;
 mod snapshot;
 mod store;

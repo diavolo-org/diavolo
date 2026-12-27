@@ -1,5 +1,5 @@
 use crate::dialogue::hidden_char::{HiddenChar, find_written, is_bidi_control};
-use crate::dialogue::js::forbidden::{ForbiddenJs, find_forbidden};
+use crate::dialogue::js::forbidden::{ForbiddenJs, Reads, find_forbidden};
 use crate::dialogue::js::parse::{end_position, error_message, parse_script};
 use crate::dialogue::name::is_blank;
 
@@ -44,7 +44,8 @@ pub enum ParseJsCodeError {
 ///
 /// It is one expression, evaluated as one: `{a: 1}` is an object, not a block, and statements
 /// such as `let a = 1; a` are an error. It only gives a value: it may not assign, `delete` or
-/// hold statements in a function (see [`ForbiddenJs`]).
+/// hold statements in a function (see [`ForbiddenJs`]). Neither may it read a random number or
+/// the real time, unless it is made for a `compute` line, with [`JsExpression::for_compute`].
 ///
 /// It is never empty or blank, holds no bidirectional control as written, and is parsed with
 /// Boa when it is made, as the engine will run it.
@@ -56,14 +57,7 @@ impl TryFrom<String> for JsExpression {
     type Error = ParseJsCodeError;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        if is_blank(&s) {
-            Err(ParseJsCodeError::Empty)
-        } else if let Some(found) = find_written(&s, is_bidi_control) {
-            Err(ParseJsCodeError::InvisibleChar { found })
-        } else {
-            check_expression(&s)?;
-            Ok(JsExpression(s))
-        }
+        Self::parse(s, Reads::Stable)
     }
 }
 
@@ -109,6 +103,24 @@ impl fmt::Display for JsExpression {
 }
 
 impl JsExpression {
+    /// An expression for a `compute` line, the only one that may read a random number
+    /// (`Math.random()`) or the real time (`realtime.now()`): it reads them once, and keeps the
+    /// value. In any other line, reading them is an error when the line runs.
+    pub fn for_compute(source: impl Into<String>) -> Result<Self, ParseJsCodeError> {
+        Self::parse(source.into(), Reads::Anything)
+    }
+
+    fn parse(source: String, reads: Reads) -> Result<Self, ParseJsCodeError> {
+        if is_blank(&source) {
+            Err(ParseJsCodeError::Empty)
+        } else if let Some(found) = find_written(&source, is_bidi_control) {
+            Err(ParseJsCodeError::InvisibleChar { found })
+        } else {
+            check_expression(&source, reads)?;
+            Ok(JsExpression(source))
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -126,9 +138,9 @@ fn expression_source(expression: &str) -> String {
 
 /// Checks that `expression` parses as one expression, in the parentheses it is evaluated in, and
 /// that it only gives a value.
-fn check_expression(expression: &str) -> Result<(), ParseJsCodeError> {
+fn check_expression(expression: &str, reads: Reads) -> Result<(), ParseJsCodeError> {
     let lines = end_position(expression).line_number();
-    let (script, _) = parse_script(&expression_source(expression)).map_err(|error| {
+    let (script, interner) = parse_script(&expression_source(expression)).map_err(|error| {
         // The expression is on lines 2 to `lines + 1`. Boa finds most code that ends too soon
         // only at the closing parenthesis, after them.
         ParseJsCodeError::Syntax(error_message(&error, |line, column| {
@@ -142,7 +154,7 @@ fn check_expression(expression: &str) -> Result<(), ParseJsCodeError> {
             if matches!(**statement, Statement::Expression(_)) => {}
         _ => return Err(ParseJsCodeError::NotOneExpression),
     }
-    match find_forbidden(script.statements()) {
+    match find_forbidden(script.statements(), &interner, reads) {
         // The first line is that of the opening parenthesis.
         Some((found, at)) => Err(ParseJsCodeError::Forbidden {
             found,

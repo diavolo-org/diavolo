@@ -140,6 +140,11 @@ fn valid_cases_are_accepted() {
         ),
         ("version", "version: '0.0'\nnodes:\n  main: []\n".into()),
         (
+            "mutates",
+            "params: { gold: mut integer }\nnodes:\n  main: { mutates: [], lines: [] }\n  a: { mutates: [gold], lines: [{ set: { gold: 1 } }] }\n  b: { params: { n: integer }, mutates: [], lines: [] }\n".into(),
+        ),
+        ("compute of a random number", in_main("- id: a\n  compute: Math.random()")),
+        (
             "events, emitted and awaited",
             "types:\n  Quest:\n    id: string\nevents:\n  start_battle:\n    params:\n      enemy: string\n    result: string\n  give:\n    params: { quest: Quest }\n    result: list<Quest>\n  fade_out: {}\n  empty: { params: {} }\nnodes:\n  main:\n  - emit: fade_out\n  - emit: empty\n    args: {}\n  - id: battle\n    if: a\n    await: start_battle\n    args:\n      enemy: '\"slime\"'\n  - args:\n      quest: q\n    await: give\n".into(),
         ),
@@ -351,6 +356,27 @@ fn invalid_cases_are_rejected() {
         // top level
         ("no nodes", "name: n\n".into()),
         ("no main", "nodes:\n  other: []\n".into()),
+        (
+            "mutates on main",
+            "params: { gold: mut integer }\nnodes:\n  main: { mutates: [gold], lines: [] }\n".into(),
+        ),
+        (
+            "mutates twice",
+            "params: { gold: mut integer }\nnodes:\n  main: []\n  a: { mutates: [gold, gold], lines: [] }\n".into(),
+        ),
+        (
+            "mutates of one name",
+            "params: { gold: mut integer }\nnodes:\n  main: []\n  a: { mutates: gold, lines: [] }\n".into(),
+        ),
+        (
+            "mutates of no param name",
+            "nodes:\n  main: []\n  a: { mutates: [1st], lines: [] }\n".into(),
+        ),
+        (
+            "mutates without lines",
+            "params: { gold: mut integer }\nnodes:\n  main: []\n  a: { mutates: [gold] }\n".into(),
+        ),
+        ("mutates null", "nodes:\n  main: []\n  a:\n    mutates:\n    lines: []\n".into()),
         ("empty node name", "nodes:\n  main: []\n  '': []\n".into()),
         ("node name with -", "nodes:\n  main: []\n  a-b: []\n".into()),
         (
@@ -1349,6 +1375,20 @@ fn declaration_files_are_accepted_and_rejected_alike() {
 fn semantic_rules_are_parser_only() {
     let cases: &[(&str, String)] = &[
         ("owner out of range", in_main("- message: a\n  owner: 1")),
+        (
+            "set not in mutates",
+            "params: { gold: mut integer }\nnodes:\n  main: []\n  a: [{ set: { gold: 1 } }]\n".into(),
+        ),
+        (
+            "call not in mutates",
+            "params: { gold: mut integer }\nnodes:\n  main: []\n  a: [{ call: b }]\n  b: { mutates: [gold], lines: [] }\n".into(),
+        ),
+        (
+            "mutates of a param that is not mut",
+            "params: { gold: integer }\nnodes:\n  main: []\n  a: { mutates: [gold], lines: [] }\n".into(),
+        ),
+        ("random number outside compute", in_main("- message: '${Math.random()}'")),
+        ("real time outside compute", in_main("- return: realtime.now()")),
         (
             "choice message owner out of range",
             in_main("- choice: [a]\n  options:\n    message:\n      texts: t\n      owner: 1"),

@@ -13,7 +13,7 @@ use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
-use super::files::{FileId, Files};
+use super::files::{FileId, Files, NodeId};
 use super::snapshot::snapshot;
 use super::store::Store;
 use super::view::View;
@@ -21,8 +21,8 @@ use super::visit::{
     ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
 };
 use dialogue::{
-    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey, Qualified,
-    TypeScope,
+    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey, ParamName,
+    Qualified, TypeScope,
 };
 use error::ActionError;
 pub use error::{Dispatched, Rejection, RunError, StartError};
@@ -55,7 +55,10 @@ impl Runner {
 
     fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, StartError> {
         // JavaScript reads the dialogue's time, through a clock sharing it.
-        let boa_ctx = BoaCtx::new(store.data.borrow().clock.clone());
+        let boa_ctx = {
+            let data = store.data.borrow();
+            BoaCtx::new(data.clock.clone(), data.dialogue_ctx.seed())
+        };
         // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
         // checked for syntax errors too: a `JsExpression` and a `Text` are only made from
         // valid code.
@@ -88,6 +91,13 @@ impl Runner {
 
     pub fn view(&self) -> &View {
         &self.view
+    }
+
+    /// The seed of the dialogue's random numbers: the one the host gave
+    /// ([`DialogueCtxBuilder::seed`](crate::DialogueCtxBuilder::seed)), or the one taken when it
+    /// gave none. Given again, it gives the same numbers.
+    pub fn seed(&self) -> u64 {
+        self.boa_ctx.seed()
     }
 
     /// Current values of the args, in declaration order.
@@ -232,9 +242,11 @@ impl Runner {
 
         let types = self.files.file(FileId::MAIN).types().clone();
         let args = data.dialogue_ctx.args_state(dialogue.params(), types)?;
-        // Only defines properties; no JS is evaluated while `data` is locked here.
+        // Only defines properties, and freezes them without reading them; no JS that reads `data`
+        // is evaluated while it is locked here.
         args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)
             .map_err(RunError::from)?;
+        self.boa_ctx.freeze_globals().map_err(RunError::from)?;
         data.args = args;
 
         data.start_main(&self.files)?;
@@ -457,7 +469,7 @@ impl Runner {
                 EvaluatedLine::Set
             }
             LineType::Compute(compute) => {
-                let value = ctx.eval_expression(&compute.expression)?;
+                let value = ctx.eval_compute(&compute.expression)?;
                 let value = snapshot(&value, ctx)?.map_err(|error| {
                     RunError::InvalidValue(format!(
                         "compute must give data, but '{}' gave {error}",
@@ -496,6 +508,16 @@ impl Runner {
                 let Some(node_id) = files.find_node(&target, file) else {
                     return Err(RunError::CallTarget(target));
                 };
+                Self::check_mutates(
+                    store.data.borrow().call_stack.current_node(),
+                    &node_id,
+                    files,
+                )
+                .map_err(|param| RunError::CallNotInMutates {
+                    node: target.clone(),
+                    caller: store.data.borrow().call_stack.current_node().key.clone(),
+                    param,
+                })?;
                 let called = files.node(&node_id).expect("the node was found");
                 // The types of the params are written in the file of the called node.
                 let types = files.file(node_id.file).types();
@@ -525,7 +547,14 @@ impl Runner {
                 })
             }
             LineType::Return(r#return) => {
-                EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
+                let value = ctx.eval_expression(&r#return.expression)?;
+                let value = snapshot(&value, ctx)?.map_err(|error| {
+                    RunError::InvalidValue(format!(
+                        "return must give data, but '{}' gave {error}",
+                        r#return.expression
+                    ))
+                })?;
+                EvaluatedLine::Return(value)
             }
             LineType::Exit(exit) => {
                 use dialogue::ExitValue;
@@ -543,6 +572,19 @@ impl Runner {
             }
         };
         Ok(LineOutcome::Visit(evaluated_line))
+    }
+
+    /// Checks that `caller` may change every param that `called` may. The error is one it may
+    /// not. Files do not see each other's params, so a call into another file changes none.
+    fn check_mutates(caller: &NodeId, called: &NodeId, files: &Files) -> Result<(), ParamName> {
+        if caller.file != called.file {
+            return Ok(());
+        }
+        let file = files.file(caller.file);
+        let unsaid = file
+            .changed_by(&called.key)
+            .find(|param| !file.changed_by(&caller.key).any(|said| said == *param));
+        unsaid.map_or(Ok(()), |param| Err(param.clone()))
     }
 
     /// Evaluates the `args` of a call of `called` (named `target`), and gives each param its
@@ -2337,9 +2379,11 @@ nodes:
   - call: foo
   - message: end
   foo:
-  - set: { n: n + 1 }
-  - if: n === 1
-    return: 42
+    mutates: [n]
+    lines:
+    - set: { n: n + 1 }
+    - if: n === 1
+      return: 42
 "#
         .parse()
         .unwrap();
@@ -2406,6 +2450,7 @@ nodes:
     params:
       name: string
       times: integer
+    mutates: [seen]
     lines:
     - id: changed
       compute: Reflect.set(params, "name", "changed")
@@ -2415,6 +2460,7 @@ nodes:
   count:
     params:
       n: integer
+    mutates: [seen]
     lines:
     - set: { seen: '[...seen, String(params.n)]' }
     - if: params.n > 1
@@ -2470,12 +2516,13 @@ nodes:
   count:
     params:
       n: integer
+    mutates: [seen]
     lines:
     - if: params.n > 1
       call: count
       args:
         n: params.n - 1
-    - set: { seen: '[...seen, lines[0].args.n]' }
+    - set: { seen: '[...seen, lines[0].args?.n ?? 0]' }
 "#
         .parse()
         .unwrap();
@@ -2486,8 +2533,8 @@ nodes:
         assert!(matches!(runner.view(), View::Message(_)));
         // `args` holds the values the params got, coerced and in declaration order, frozen
         // like `params`. A node with no params gets an empty object; a line not visited yet
-        // has none. Like `returned`, it comes from the latest visit the call can see: the
-        // innermost `count` (n = 1) skips its `call` line and sees its caller's visit.
+        // has none. Like `returned`, it comes from the latest visit of the same call: the
+        // innermost `count` (n = 1) skips its `call` line and does not see its caller's visit.
         runner.boa_ctx.eval_for_assert(
             r#"
             assert_eq(lines.before.value, true, "a call line not visited yet has no args");
@@ -2496,7 +2543,7 @@ nodes:
             assert_eq(Object.getPrototypeOf(lines[1].args), null, "args have no prototype");
             assert_eq(JSON.stringify(lines[2].args), '{}', "a node with no params");
             assert_eq(lines[3].args.n, 2, "count");
-            assert_eq(JSON.stringify(seen), '[1,1]', "seen");
+            assert_eq(JSON.stringify(seen), '[0,1]', "seen");
             assert_eq(lines[4].args, undefined, "a message has no args");
             "#,
         );
@@ -2539,7 +2586,8 @@ nodes:
         let mut parts = Dialogue::default().into_parts();
         let params =
             dialogue::Params::new([("n".parse().unwrap(), "integer".parse().unwrap())]).unwrap();
-        *parts.nodes.main_mut() = dialogue::Node::new(params, Vec::new()).unwrap();
+        *parts.nodes.main_mut() =
+            dialogue::Node::new(params, Default::default(), Vec::new()).unwrap();
         let dialogue = Dialogue::from_parts(parts).unwrap();
         let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
             .err()
@@ -2618,11 +2666,13 @@ nodes:
   - call: foo
   - message: done
   foo:
-  - set: { depth: depth + 1 }
-  - if: depth < 3
-    call: foo
-  - set: { depth: depth - 1 }
-  - return: (depth + 1) * 10
+    mutates: [depth]
+    lines:
+    - set: { depth: depth + 1 }
+    - if: depth < 3
+      call: foo
+    - set: { depth: depth - 1 }
+    - return: (depth + 1) * 10
 "#
         .parse()
         .unwrap();
@@ -2665,13 +2715,15 @@ nodes:
   - call: foo
   - message: done
   foo:
-  - set: { depth: depth + 1 }
-  - if: depth < 3
-    call: foo
-  - set:
-      depth: depth - 1
-      seen: '[...seen, `${depth}:${lines[1].returned}:${lines[1].visited_count}:${lines[1].visited_count_in_call}`]'
-  - return: (depth + 1) * 10
+    mutates: [depth, seen]
+    lines:
+    - set: { depth: depth + 1 }
+    - if: depth < 3
+      call: foo
+    - set:
+        depth: depth - 1
+        seen: '[...seen, `${depth}:${lines[1].returned}:${lines[1].visited_count}:${lines[1].visited_count_in_call}`]'
+    - return: (depth + 1) * 10
 "#
         .parse()
         .unwrap();
@@ -2684,8 +2736,7 @@ nodes:
         .unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
-        // Depth 3 does not visit line 1, so it sees depth 2's visit, which has not returned
-        // yet. Depths 2 and 1 see their own visit, not a nested one. visited_count counts
+        // Depth 3 does not visit line 1, so it sees nothing returned there. Depths 2 and 1 see their own visit, not a nested one. visited_count counts
         // every visit of the line, nested ones included; visited_count_in_call only the
         // call's own.
         runner.boa_ctx.eval_for_assert(
@@ -2703,15 +2754,17 @@ nodes:
   - call: foo
   - message: done
   foo:
-  - id: loop
-    compute: self.entered_count_in_call
-  - if: lines.loop.value < 3
-    goto: loop
-  - set:
-      seen: >-
-        [...seen, [lines.loop.visited_count, lines.loop.visited_in_call,
-        lines.loop.visited_count_in_call, lines.loop.value,
-        lines[2].visited_in_call].join()]
+    mutates: [seen]
+    lines:
+    - id: loop
+      compute: self.entered_count_in_call
+    - if: lines.loop.value < 3
+      goto: loop
+    - set:
+        seen: >-
+          [...seen, [lines.loop.visited_count, lines.loop.visited_in_call,
+          lines.loop.visited_count_in_call, lines.loop.value,
+          lines[2].visited_in_call].join()]
 "#
         .parse()
         .unwrap();
@@ -2728,8 +2781,9 @@ nodes:
         );
     }
 
+    /// A later call starts afresh: only the counts tell of an earlier one.
     #[test]
-    fn a_later_call_sees_visits_of_an_earlier_call() {
+    fn a_later_call_sees_only_the_counts_of_an_earlier_call() {
         let dialogue: Dialogue = r#"
 params: { seen: mut list<string> }
 nodes:
@@ -2738,8 +2792,10 @@ nodes:
   - call: foo
   - message: done
   foo:
-  - set: { seen: '[...seen, String(lines[1].returned)]' }
-  - call: bar
+    mutates: [seen]
+    lines:
+    - set: { seen: '[...seen, `${lines[1].returned}:${lines[1].target}:${lines[1].visited_count}`]' }
+    - call: bar
   bar:
   - return: 7
 "#
@@ -2750,9 +2806,196 @@ nodes:
             Runner::new(Engine::default(), dialogue, with_args(r#"{"seen": []}"#)).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
-        runner
-            .boa_ctx
-            .eval_for_assert(r#"assert_eq(JSON.stringify(seen), '["undefined","7"]', "seen");"#);
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            const expected = '["undefined:undefined:0","undefined:undefined:1"]';
+            assert_eq(JSON.stringify(seen), expected, "seen");
+            "#,
+        );
+    }
+
+    /// The text of the first message `main` shows, with `lines` before it, or the error.
+    fn first_message(lines: &str, ctx: DialogueCtx) -> Result<String, String> {
+        let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}")
+            .parse()
+            .map_err(|error: dialogue::ParseDialogueError| error.to_string())?;
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, ctx).map_err(|error| error.to_string())?;
+        runner.update_view();
+        let message = runner.view().as_message().expect("a message is shown");
+        Ok(message.text().to_owned())
+    }
+
+    /// Whatever an expression manages to call, a later line sees nothing of it.
+    #[test]
+    fn expressions_cannot_change_what_others_read() {
+        for change in [
+            "Reflect.set(globalThis, 'leak', 1)",
+            "Reflect.defineProperty(globalThis, 'leak', { value: 1 })",
+            "Reflect.set(Math, 'leak', 1)",
+            "Reflect.set(Math, 'floor', () => 1)",
+            "Reflect.set(Object.prototype, 'leak', 1)",
+            "Reflect.set(Array.prototype, 'leak', 1)",
+            "Reflect.set(Array.prototype.map, 'leak', 1)",
+            "Reflect.set(Temporal.Now, 'instant', () => 1)",
+            "Reflect.set(realtime, 'now', () => 1)",
+            // What no global leads to.
+            "Reflect.set(Object.getPrototypeOf([].values()), 'leak', 1)",
+            "Reflect.set(Object.getPrototypeOf([].values().map(x => x)), 'leak', 1)",
+            "Reflect.set(Object.getPrototypeOf(''.matchAll(/a/g)), 'leak', 1)",
+            "Reflect.set(Object.getPrototypeOf(x => x), 'leak', 1)",
+            // The getter of a global.
+            "Reflect.set(Object.getOwnPropertyDescriptor(globalThis, 'lines').get, 'leak', 1)",
+            // Values kept by lines.
+            "Reflect.set(lines.data.value, 'leak', 1)",
+            "Reflect.set(lines.time.value, 'leak', 1)",
+            "Reflect.set(lines.called.returned, 'n', 1)",
+            "Reflect.set(lines.called.returned.list, 0, 1)",
+        ] {
+            let lines = format!(
+                "  - id: data\n    compute: '{{ a: 0 }}'\n  \
+                 - id: time\n    compute: Temporal.Now.instant()\n  \
+                 - id: called\n    call: give\n  \
+                 - id: changed\n    compute: {change:?}\n  \
+                 - message: '${{lines.changed.value}}'\n  \
+                 give:\n  - return: '{{ n: 0, list: [0] }}'\n"
+            );
+            let shown = first_message(&lines, DialogueCtx::default());
+            assert_eq!(shown.as_deref(), Ok("false"), "{change}");
+        }
+        for change in [
+            "Object.assign(Math, { random: () => 0 })",
+            "Object.defineProperty(String.prototype, 'leak', { value: 1 })",
+            "Object.setPrototypeOf(Math, null)",
+        ] {
+            let lines = format!("  - id: x\n    compute: {change:?}\n  - message: a\n");
+            let error = first_message(&lines, DialogueCtx::default()).unwrap_err();
+            assert!(error.contains("TypeError"), "{change}: {error}");
+        }
+    }
+
+    /// The globals are frozen, but what an expression makes itself is not.
+    #[test]
+    fn expressions_can_still_change_their_own_values() {
+        for (expression, expected) in [
+            ("[3, 1, 2].sort().join()", "1,2,3"),
+            ("Object.assign({ a: 1 }, { b: 2 }).b", "2"),
+            ("[...'ab'].reverse().join('')", "ba"),
+            ("Object.fromEntries([['toString', 1]]).toString", "1"),
+            ("'a1b2'.replace(/[0-9]/g, x => x * 2)", "a2b4"),
+            ("[...new Set([1, 1, 2])].length", "2"),
+            (
+                "JSON.stringify({ constructor: [1] })",
+                "{\"constructor\":[1]}",
+            ),
+            ("new Date(0).getTime()", "0"),
+        ] {
+            let lines = format!(
+                "  - id: x\n    compute: {expression:?}\n  - message: '${{lines.x.value}}'\n"
+            );
+            let shown = first_message(&lines, DialogueCtx::default());
+            assert_eq!(shown.as_deref(), Ok(expected), "{expression}");
+        }
+    }
+
+    /// An item may have the name of a property that every object has.
+    #[test]
+    fn an_item_key_may_be_a_name_of_the_frozen_prototype() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - id: a\n    selection: { constructor: A }\n  \
+                                  - exit: lines.a.quantities.constructor\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let key: ItemKey = "constructor".parse().unwrap();
+        runner.dispatch(Action::SetSelected(key, true)).unwrap();
+        runner.dispatch(Action::Commit).unwrap();
+        assert_eq!(runner.exit_code(), Some(1));
+    }
+
+    #[test]
+    fn a_return_must_give_data() {
+        for (value, what) in [("x => x", "a function"), ("new Map()", "an object that is")] {
+            let lines = format!("  - call: foo\n  - message: a\n  foo:\n  - return: {value}\n");
+            let error = first_message(&lines, DialogueCtx::default()).unwrap_err();
+            let expected = format!("return must give data, but '{value}' gave {what}");
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    /// Written plainly, it is an error when the dialogue is parsed; found some other way, when
+    /// the line runs.
+    #[test]
+    fn only_compute_reads_what_differs_each_time() {
+        for (source, name) in [
+            ("Math[\"ran\" + \"dom\"]()", "Math.random"),
+            ("(({ random }) => random())(Math)", "Math.random"),
+            ("globalThis[\"realtime\"].now()", "realtime"),
+        ] {
+            let error = first_message(
+                &format!("  - message: '${{{source}}}'\n"),
+                DialogueCtx::default(),
+            )
+            .unwrap_err();
+            let expected = format!("`{name}` can be used only in a `compute` line");
+            assert!(error.contains(&expected), "{source}: {error}");
+
+            let lines = format!("  - id: x\n    compute: '{source}'\n  - message: ok\n");
+            let shown = first_message(&lines, DialogueCtx::default());
+            assert_eq!(shown.as_deref(), Ok("ok"), "{source}");
+        }
+        let error =
+            first_message("  - message: '${Math.random()}'\n", DialogueCtx::default()).unwrap_err();
+        assert!(error.contains("`Math.random` can be used only"), "{error}");
+    }
+
+    #[test]
+    fn a_seed_decides_the_random_numbers() {
+        const LINES: &str = "  - id: x\n    compute: '[Math.random(), Math.random()].join()'\n  \
+                             - message: '${lines.x.value}'\n";
+        let play = |seed: Option<u64>| {
+            first_message(LINES, DialogueCtx::builder().seed(seed).build()).unwrap()
+        };
+        assert_eq!(play(Some(1)), play(Some(1)));
+        assert_ne!(play(Some(1)), play(Some(2)));
+        assert_ne!(play(None), play(None));
+
+        // The seed taken when none is given plays the same again.
+        let dialogue: Dialogue = format!("nodes:\n  main:\n{LINES}").parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        let shown = runner.view().as_message().unwrap().text().to_owned();
+        assert_eq!(play(Some(runner.seed())), shown);
+    }
+
+    /// A `call` by a template is checked once its target is known.
+    #[test]
+    fn a_node_called_by_a_template_may_change_only_what_its_caller_may() {
+        let run = |mutates: &str| {
+            let dialogue: Dialogue = format!(
+                "params: {{ gold: mut integer, hp: mut integer }}\nnodes:\n  main:\n  \
+                 - call: '${{\"shop\"}}'\n  - exit: gold\n  \
+                 shop:\n    mutates: {mutates}\n    lines:\n    \
+                 - call: '${{\"pay\"}}'\n  \
+                 pay:\n    mutates: [gold]\n    lines:\n    - set: {{ gold: gold - 1 }}\n"
+            )
+            .parse()
+            .unwrap();
+            Runner::new(
+                Engine::default(),
+                dialogue,
+                with_args(r#"{"gold": 5, "hp": 1}"#),
+            )
+        };
+        assert_eq!(run("[gold]").unwrap().exit_code(), Some(4));
+        for mutates in ["[]", "[hp]"] {
+            let error = run(mutates).err().expect("the call should fail");
+            assert_eq!(
+                error.to_string(),
+                "node 'shop' calls 'pay', which may change 'gold', without saying so: \
+                 add it to the `mutates` of 'shop' too"
+            );
+        }
     }
 
     #[test]

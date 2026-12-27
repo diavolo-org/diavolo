@@ -124,44 +124,47 @@ nodes:
   - exit: 'lines.save.approved ? 1 : 0'  # 1 asks the host to save
 
   buy:
-  - id: cart
-    selection:
-      potion: { en: Potion (50G), ja: ポーション (50G) }
-      ether: { en: Ether (200G), ja: エーテル (200G) }
-      herb: Herb (10G)
-    options:
+    mutates: [gold, inventory]
+    lines:
+    - id: cart
+      selection:
+        potion: { en: Potion (50G), ja: ポーション (50G) }
+        ether: { en: Ether (200G), ja: エーテル (200G) }
+        herb: Herb (10G)
+      options:
+        message:
+          owner: 1
+          texts:
+            en: How many would you like?
+            ja: いくつ買う？
+        quantity:
+          max: 9
+          items:
+            ether: { max: 'Math.max(0, Math.min(3, Math.floor(gold / 200)))' }
+          total: { max: 10 }
+        initial: { potion: 1 }
+        max: 2
+        valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0) + 10 * (self.quantities.herb ?? 0)'
+    - if: lines.cart.selected.length === 0
+      return: false
+    - id: paid
+      call: pay
+      args:
+        amount: '50 * (lines.cart.quantities.potion ?? 0) + 200 * (lines.cart.quantities.ether ?? 0) + 10 * (lines.cart.quantities.herb ?? 0)'
+    - set:
+        inventory.potion: (inventory.potion ?? 0) + (lines.cart.quantities.potion ?? 0)
+        inventory.ether: (inventory.ether ?? 0) + (lines.cart.quantities.ether ?? 0)
+        inventory.herb: (inventory.herb ?? 0) + (lines.cart.quantities.herb ?? 0)
+    - owner: 1
       message:
-        owner: 1
-        texts:
-          en: How many would you like?
-          ja: いくつ買う？
-      quantity:
-        max: 9
-        items:
-          ether: { max: 'Math.max(0, Math.min(3, Math.floor(gold / 200)))' }
-        total: { max: 10 }
-      initial: { potion: 1 }
-      max: 2
-      valid: 'gold >= 50 * (self.quantities.potion ?? 0) + 200 * (self.quantities.ether ?? 0) + 10 * (self.quantities.herb ?? 0)'
-  - if: lines.cart.selected.length === 0
-    return: false
-  - id: paid
-    call: pay
-    args:
-      amount: '50 * (lines.cart.quantities.potion ?? 0) + 200 * (lines.cart.quantities.ether ?? 0) + 10 * (lines.cart.quantities.herb ?? 0)'
-  - set:
-      inventory.potion: (inventory.potion ?? 0) + (lines.cart.quantities.potion ?? 0)
-      inventory.ether: (inventory.ether ?? 0) + (lines.cart.quantities.ether ?? 0)
-      inventory.herb: (inventory.herb ?? 0) + (lines.cart.quantities.herb ?? 0)
-  - owner: 1
-    message:
-      en: Thank you! You have ${lines.paid.returned}G left.
-      ja: 毎度あり！残りは${lines.paid.returned}Gだよ。
-  - return: true
+        en: Thank you! You have ${lines.paid.returned}G left.
+        ja: 毎度あり！残りは${lines.paid.returned}Gだよ。
+    - return: true
 
   pay:
     params:
       amount: integer
+    mutates: [gold]
     lines:
     - set: { gold: gold - params.amount }
     - emit: play_sound
@@ -229,7 +232,7 @@ nodes:
 | `types` | no | Record types the params and events use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
 | `events` | no | Events the lines send to the host, in declaration order. See [Events](#events). |
-| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
+| `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params`, `mutates` and `lines` (see [Node params](#node-params) and [What a node changes](#what-a-node-changes)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params and no `mutates`. See [Names](#names). |
 
 ## Format version
 
@@ -261,7 +264,7 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 | `map<T>` | object whose values are of type `T`, under keys the value decides |
 | a type declared under `types`, such as `Quest`, or in an [import](#imports), such as `game.Quest` | object with the fields of the type |
 
-Every declared param is required. Params are exposed to expressions as global variables. The dialogue can change only `mut` params, and only with a [`set`](#set) line.
+Every declared param is required. Params are exposed to expressions as global variables. The dialogue can change only `mut` params, only with a [`set`](#set) line, and in a node other than `main` only those the node [names](#what-a-node-changes).
 
 Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`, `realtime`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
 
@@ -303,7 +306,7 @@ What an expression reads is a frozen copy of the value: writing into it has no e
 
 ### Node params
 
-A node other than `main` may take params too. It is then written as a map of `params` and `lines`; a node with no params is written as a list of its lines, as before.
+A node other than `main` may take params too. It is then written as a map of `params` and `lines`; a node with neither params nor [`mutates`](#what-a-node-changes) is written as a list of its lines, as before.
 
 ```yaml
 nodes:
@@ -321,6 +324,37 @@ nodes:
 ```
 
 A node's params are declared as the dialogue's are, with the same types (the dialogue's `types` included) and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
+
+### What a node changes
+
+`main` may change every `mut` param. Any other node changes none, unless it names them in `mutates`:
+
+```yaml
+params:
+  gold: mut integer
+  potions: mut integer
+nodes:
+  main:
+  - call: shop
+  shop:
+    mutates: [gold, potions]  # as `buy`, which it calls, changes them
+    lines:
+    - message: Welcome!
+    - call: buy
+  buy:
+    mutates: [gold, potions]
+    lines:
+    - set: { gold: gold - 30, potions: potions + 1 }
+```
+
+So the head of a node tells all that calling it can do to the params, without reading its lines or those of the nodes it calls:
+
+- A `set` of a param that `mutates` does not name is an error, also of only a key or a field in it (`bag.potion` needs `bag`).
+- A node names what the nodes it calls name too. A node that calls `main` names every `mut` param.
+- This is checked when the dialogue is parsed, but for a `call` by a template: that is checked when the line is run, once its target is known.
+- Only `mut` params can be named, each once. Naming one that is not changed is allowed, as only some of the targets of a template may change it.
+- The nodes of an [import](#imports) change nothing here, as they do not see the params of this file.
+- A node that only works something out needs no `mutates`: give it `params`, and let it `return` the result for its caller to set.
 
 ## Events
 
@@ -826,6 +860,17 @@ Evaluates a JavaScript expression when the line is run, and keeps its value as `
 
 Use it for what must not be evaluated again, such as a random number or a value from before a param changes, and to give a long expression a name. Like every property of `lines`, the value is seen only in the same node, and each visit gives a new one.
 
+It is the only line that can read what differs each time it is read: a random number (`Math.random()`) and the real time (`realtime.now()`). In any other line they are errors, when the dialogue is parsed or, where the code does not show it, when the line is run. A text in several languages is evaluated in each, for one, so a number drawn in it would be another one in every language. Draw it first, and use the value kept:
+
+```yaml
+- id: dice
+  compute: Math.floor(Math.random() * 6) + 1
+- if: lines.dice.value === 6
+  message: { en: "A ${lines.dice.value}!", fr: "Un ${lines.dice.value} !" }
+```
+
+The numbers come from a seed, which the host may give, so that a dialogue can be played the same way again.
+
 The value is a copy, taken when the line is run and frozen. It must be data: a string, a number, a boolean, `null`, `undefined`, a `bigint`, a `Temporal` value, or arrays and plain objects of these. A function, a `Date`, a `Map` or a promise is an error, as is an object that holds itself.
 
 ### `goto`
@@ -915,7 +960,7 @@ An `await` is needed where a later line depends on what the game did: lines that
 
 ### `return`
 
-Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
+Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. Like a [`compute`](#compute)'s, it must be data, and is a frozen copy: returning a function, a `Date` or a `Map` is an error. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
 
 ```yaml
 - return: 42
@@ -951,6 +996,10 @@ An expression gives a value and changes nothing: only `set` lines change the sta
 - Functions with a body of statements: `function`, methods, getters, and arrow functions written with `{ }`. An arrow function that is one expression can be used, as in `quests.filter(q => q.open)`.
 - Classes.
 
+Neither can a function that an expression calls change anything another one reads: the global object, the built-in ones (`Math`, `Array.prototype`, ...) and all that lines keep are frozen. `Reflect.set(globalThis, "x", 1)` gives `false`, and `Object.assign(Math, ...)` throws. What an expression makes itself, it can change: `[...list].sort()`.
+
+`Math.random` and `realtime` can be used only in a [`compute`](#compute) line.
+
 `eval` and `Function` throw, as code in a string cannot be checked. A `fetch` or a timer does not exist: what takes time or comes from outside is asked of the game with an [event](#emit-and-await).
 
 These globals are available:
@@ -964,7 +1013,7 @@ These globals are available:
 | `prev` | The previous line in the current node. |
 | `next` | The next line in the current node. |
 | `actors` | The actors the host gave, by actor ID (`actors[1]`), each with `id`, `name` and, if the host gave one, `data` (its own data about the actor, e.g. `actors[1].data.portrait`). In the text of one language `name` is the name in that language; elsewhere it is the name in the engine's language. Read-only. |
-| `realtime` | The real time: `realtime.now()` gives it as a `Temporal.Instant`, as the host's clock tells it now (in milliseconds). Unlike `Temporal.Now` and `Date.now()`, which give the dialogue's time, it moves while the game is paused and while a script runs, so it differs from run to run: it is for what really depends on the time of day or the date (`realtime.now().toZonedDateTimeISO('UTC').hour`), not for timing the dialogue. Read-only. |
+| `realtime` | The real time: `realtime.now()` gives it as a `Temporal.Instant`, as the host's clock tells it now (in milliseconds). Unlike `Temporal.Now` and `Date.now()`, which give the dialogue's time, it moves while the game is paused and while a script runs, so it differs from run to run: it is for what really depends on the time of day or the date (`realtime.now().toZonedDateTimeISO('UTC').hour`), not for timing the dialogue. Only in a [`compute`](#compute) line. Read-only. |
 
 Each line object has:
 
@@ -997,7 +1046,7 @@ Properties that have no value yet (e.g. `selected` before a selection) are `unde
 
 The times (`selected_at`, `returned_at`, `completed_at`) are on the dialogue's time, as `Temporal.Now.instant()` and `Date.now()` are: it only moves as the host advances it. An instant cannot be subtracted with `-`: take the time between two with `until`/`since`, e.g. `lines.b.selected_at.since(lines.a.selected_at).total('seconds')`, and compare them with `Temporal.Instant.compare(a, b)`.
 
-`visited`, `visited_count` and `entered_count` count every visit to the line; their `_in_call` forms count only the current call's. The other properties come from the line's latest visit by the current call of the node or by an earlier call; a node that calls itself does not see its nested calls' visits there, so after `call` returns, `returned` is what this call received.
+`visited`, `visited_count` and `entered_count` count every visit to the line; their `_in_call` forms count only the current call's. The other properties come from the line's latest visit by the current call of the node, and are `undefined` before it visits the line: each call starts afresh, and sees neither the answers given in an earlier one nor, when the node calls itself, those of its nested calls. What has to last from one call to the next is `return`ed, or kept in a `mut` [param](#params).
 
 ## Validation
 
@@ -1007,7 +1056,9 @@ Parsing fails when:
 - `nodes.main` is missing or takes params, or a node name is written twice.
 - A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
 - A node name, line id, item key, param name, event name or import name does not follow the rule for [names](#names).
-- A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
+- A node written as a map has no `lines`, a key other than `params`, `mutates` and `lines`, or a `mut` param.
+- `mutates` is written on `main`, names a param twice, or names one that is not declared or not `mut`.
+- A node other than `main` sets a param its `mutates` does not name, or calls, by a name that is not a template, a node that may change one.
 - A line has none of, or more than one of, the line type keys.
 - `owner` is used with a line other than `message` / `confirm` / `input`, or `options` with a line other than `message` / `choice` / `selection` / `confirm` / `input`.
 - A choice or selection list or map is empty, or a map has the same key twice.
@@ -1036,6 +1087,7 @@ Parsing fails when:
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - A `set` sets nothing, sets the same thing twice or both a value and something in it (`player` and `player.name`), or sets a param that is not declared or not `mut`, a field its type does not declare, or something in a list or in a value that is no map or record.
 - A `compute` has no `id`.
+- `Math.random` or `realtime` is used in a line other than `compute`.
 - JavaScript code (`if`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
