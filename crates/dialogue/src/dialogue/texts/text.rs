@@ -2,6 +2,7 @@ use crate::dialogue::hidden_char::{
     HiddenChar, find_escaped, find_written, is_forbidden_control, is_invisible_format,
 };
 
+use crate::dialogue::js::forbidden::{ForbiddenJs, find_forbidden};
 use crate::dialogue::js::parse::{end_position, error_message, parse_script};
 
 use boa_ast::expression::Expression;
@@ -72,6 +73,14 @@ pub enum ParseTextError {
         .found.escape()
     )]
     InvisibleChar { text: String, found: HiddenChar },
+    /// A `${...}` does more than give a value. The position is in the text as written.
+    #[error("'{text}': {found} (at line {line}, column {column})")]
+    Forbidden {
+        text: String,
+        found: ForbiddenJs,
+        line: u32,
+        column: u32,
+    },
 }
 
 impl Text {
@@ -122,6 +131,17 @@ impl Text {
             },
             _ => return Err(ParseTextError::EndsEarly(raw)),
         };
+
+        if let Some((found, at)) = find_forbidden(template) {
+            let (line, column) = (at.line_number(), at.column_number());
+            return Err(ParseTextError::Forbidden {
+                text: raw,
+                found,
+                line,
+                // The opening backtick is the first column of the first line.
+                column: if line == 1 { column - 1 } else { column },
+            });
+        }
 
         match template.elements() {
             [TemplateElement::String(cooked)] => {

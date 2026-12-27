@@ -1,4 +1,5 @@
 use crate::dialogue::hidden_char::{HiddenChar, find_written, is_bidi_control};
+use crate::dialogue::js::forbidden::{ForbiddenJs, find_forbidden};
 use crate::dialogue::js::parse::{end_position, error_message, parse_script};
 use crate::dialogue::name::is_blank;
 
@@ -9,7 +10,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
 
-/// Why a string cannot be a [`JsExpression`] or a [`JsScript`].
+/// Why a string cannot be a [`JsExpression`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseJsCodeError {
     #[error("JavaScript code must not be empty")]
@@ -29,92 +30,89 @@ pub enum ParseJsCodeError {
     /// or code that closes the parentheses it is evaluated in, such as `1); (2`.
     #[error("it is not a single expression (statements such as `a; b` are not allowed here)")]
     NotOneExpression,
+    /// It is a valid expression, but does more than give a value. The position is in the code
+    /// as written.
+    #[error("{found} (at line {line}, column {column})")]
+    Forbidden {
+        found: ForbiddenJs,
+        line: u32,
+        column: u32,
+    },
 }
 
-/// Defines a newtype over JavaScript source text that rejects an empty or blank string, one
-/// that holds a bidirectional control as written, and one that `$check` finds is not valid
-/// JavaScript of its kind. The code is parsed with Boa, as the engine will run it.
-macro_rules! js_code {
-    ($(#[$meta:meta])* $name:ident, check = $check:expr) => {
-        $(#[$meta])*
-        #[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize)]
-        #[serde(transparent)]
-        pub struct $name(String);
+/// A JavaScript expression, whose value a line uses.
+///
+/// It is one expression, evaluated as one: `{a: 1}` is an object, not a block, and statements
+/// such as `let a = 1; a` are an error. It only gives a value: it may not assign, `delete` or
+/// hold statements in a function (see [`ForbiddenJs`]).
+///
+/// It is never empty or blank, holds no bidirectional control as written, and is parsed with
+/// Boa when it is made, as the engine will run it.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Serialize)]
+#[serde(transparent)]
+pub struct JsExpression(String);
 
-        impl $name {
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
+impl TryFrom<String> for JsExpression {
+    type Error = ParseJsCodeError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        if is_blank(&s) {
+            Err(ParseJsCodeError::Empty)
+        } else if let Some(found) = find_written(&s, is_bidi_control) {
+            Err(ParseJsCodeError::InvisibleChar { found })
+        } else {
+            check_expression(&s)?;
+            Ok(JsExpression(s))
         }
-
-        impl TryFrom<String> for $name {
-            type Error = ParseJsCodeError;
-
-            fn try_from(s: String) -> Result<Self, Self::Error> {
-                if is_blank(&s) {
-                    Err(ParseJsCodeError::Empty)
-                } else if let Some(found) = find_written(&s, is_bidi_control) {
-                    Err(ParseJsCodeError::InvisibleChar { found })
-                } else {
-                    $check(&s)?;
-                    Ok($name(s))
-                }
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = ParseJsCodeError;
-
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
-                s.to_owned().try_into()
-            }
-        }
-
-        /// Reads a string only: a line that takes other values as well, such as
-        /// `return: 1`, turns them into code itself.
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                crate::dialogue::de::strict::string(deserializer)?
-                    .try_into()
-                    .map_err(serde::de::Error::custom)
-            }
-        }
-
-        impl Deref for $name {
-            type Target = str;
-
-            fn deref(&self) -> &Self::Target {
-                &self.0
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-    };
+    }
 }
 
-js_code! {
-    /// A JavaScript expression, whose value a line uses: `if`, `return` and `exit`.
-    ///
-    /// It is one expression, evaluated as one: `{a: 1}` is an object, not a block, and
-    /// statements such as `let a = 1; a` are an error.
-    JsExpression,
-    check = check_expression
+impl FromStr for JsExpression {
+    type Err = ParseJsCodeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.to_owned().try_into()
+    }
+}
+
+/// Reads a string only: a line that takes other values as well, such as `return: 1`, turns
+/// them into code itself.
+impl<'de> Deserialize<'de> for JsExpression {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        crate::dialogue::de::strict::string(deserializer)?
+            .try_into()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Deref for JsExpression {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for JsExpression {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for JsExpression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl JsExpression {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The source that evaluates the expression as one: in parentheses, each on a line of
     /// its own so that a `//` comment at the end of the expression does not hide the `)`.
     pub fn source(&self) -> String {
@@ -122,18 +120,12 @@ impl JsExpression {
     }
 }
 
-js_code! {
-    /// A JavaScript script, run for its effects: `eval`. It may hold any statements, such as
-    /// `gold -= 30; bought = true`.
-    JsScript,
-    check = check_script
-}
-
 fn expression_source(expression: &str) -> String {
     format!("(\n{expression}\n)")
 }
 
-/// Checks that `expression` parses as one expression, in the parentheses it is evaluated in.
+/// Checks that `expression` parses as one expression, in the parentheses it is evaluated in, and
+/// that it only gives a value.
 fn check_expression(expression: &str) -> Result<(), ParseJsCodeError> {
     let lines = end_position(expression).line_number();
     let (script, _) = parse_script(&expression_source(expression)).map_err(|error| {
@@ -147,19 +139,18 @@ fn check_expression(expression: &str) -> Result<(), ParseJsCodeError> {
     // statement.
     match &**script.statements() {
         [StatementListItem::Statement(statement)]
-            if matches!(**statement, Statement::Expression(_)) =>
-        {
-            Ok(())
-        }
-        _ => Err(ParseJsCodeError::NotOneExpression),
+            if matches!(**statement, Statement::Expression(_)) => {}
+        _ => return Err(ParseJsCodeError::NotOneExpression),
     }
-}
-
-/// Checks that `script` parses as a script.
-fn check_script(script: &str) -> Result<(), ParseJsCodeError> {
-    parse_script(script).map(|_| ()).map_err(|error| {
-        ParseJsCodeError::Syntax(error_message(&error, |line, column| Some((line, column))))
-    })
+    match find_forbidden(script.statements()) {
+        // The first line is that of the opening parenthesis.
+        Some((found, at)) => Err(ParseJsCodeError::Forbidden {
+            found,
+            line: at.line_number() - 1,
+            column: at.column_number(),
+        }),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -170,17 +161,13 @@ mod tests {
     fn code_is_kept_as_written() {
         for source in ["true", "prev.rejected", " x > 1 ", "a &&\nb", "3 // three"] {
             assert_eq!(source.parse::<JsExpression>().unwrap().as_str(), source);
-            assert_eq!(source.parse::<JsScript>().unwrap().as_str(), source);
         }
-        let script = "x = 1; y = 2";
-        assert_eq!(script.parse::<JsScript>().unwrap().as_str(), script);
     }
 
     #[test]
     fn expressions_are_one_expression() {
         assert!("{a: 1}.a === 1".parse::<JsExpression>().is_ok());
         assert!("(a, b)".parse::<JsExpression>().is_ok());
-        assert!("x = 1, y = 2".parse::<JsExpression>().is_ok());
         for source in ["1); (2", "1);\n(2"] {
             assert_eq!(
                 source.parse::<JsExpression>(),
@@ -197,8 +184,25 @@ mod tests {
                 ),
                 "{source:?}"
             );
-            assert!(source.parse::<JsScript>().is_ok(), "{source:?}");
         }
+    }
+
+    #[test]
+    fn expressions_only_give_a_value() {
+        assert_eq!(
+            "a &&\n  (gold -= 1)".parse::<JsExpression>(),
+            Err(ParseJsCodeError::Forbidden {
+                found: ForbiddenJs::Assignment,
+                line: 2,
+                column: 4,
+            })
+        );
+        let error = "delete bag.herb".parse::<JsExpression>().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "an expression cannot `delete`: give the param a new value with a `set` line \
+             (at line 1, column 1)"
+        );
     }
 
     #[test]
@@ -209,10 +213,6 @@ mod tests {
                     source.parse::<JsExpression>(),
                     Err(ParseJsCodeError::Syntax(_))
                 ),
-                "{source:?}"
-            );
-            assert!(
-                matches!(source.parse::<JsScript>(), Err(ParseJsCodeError::Syntax(_))),
                 "{source:?}"
             );
         }
@@ -232,12 +232,6 @@ mod tests {
             error("a +\n  b c")
         );
         assert!(error("a &&").ends_with("at the end"), "{}", error("a &&"));
-
-        let error = "x = 1;\ny = = 2"
-            .parse::<JsScript>()
-            .unwrap_err()
-            .to_string();
-        assert!(error.ends_with("at line 2, column 5"), "{error}");
     }
 
     #[test]
@@ -251,11 +245,6 @@ mod tests {
         for source in ["", " ", "\t", "\n  \n"] {
             assert_eq!(
                 source.parse::<JsExpression>(),
-                Err(ParseJsCodeError::Empty),
-                "{source:?}"
-            );
-            assert_eq!(
-                source.parse::<JsScript>(),
                 Err(ParseJsCodeError::Empty),
                 "{source:?}"
             );
@@ -283,7 +272,6 @@ mod tests {
                 .ends_with("in a string, write it as \\u202E"),
             "{error}"
         );
-        assert!("x = 1 // \u{2067}".parse::<JsScript>().is_err());
 
         // Written as escapes, or as marks, they are code like any other.
         for source in [r"'\u202E' + name", "'a\u{200F}b'"] {
@@ -297,7 +285,7 @@ mod tests {
         assert_eq!(serde_yaml::to_string(&expression).unwrap(), "x + 1\n");
 
         for yaml in ["''", "'   '"] {
-            let error = serde_yaml::from_str::<JsScript>(yaml).unwrap_err();
+            let error = serde_yaml::from_str::<JsExpression>(yaml).unwrap_err();
             assert!(error.to_string().contains("must not be empty"), "{error}");
         }
     }

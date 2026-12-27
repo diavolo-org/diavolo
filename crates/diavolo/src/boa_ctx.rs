@@ -11,15 +11,17 @@ use super::engine::Engine;
 use super::files::FileId;
 use super::visit::EventVisit;
 use dialogue::{
-    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
+    ChoiceTexts, GotoTarget, JsExpression, LineIf, ParamName, TemplateText, Text, Texts,
 };
 
+use boa_engine::context::HostHooks;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::realm::Realm;
 use boa_engine::{
-    Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
+    Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source,
+    js_string,
 };
 use language_tags::LanguageTag;
 
@@ -27,6 +29,25 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
+
+/// Keeps JavaScript from making more JavaScript, with `eval` or `Function`: the dialogue's own is
+/// checked when it is parsed, to hold only expressions that change nothing.
+struct Hooks;
+
+impl HostHooks for Hooks {
+    fn ensure_can_compile_strings(
+        &self,
+        _realm: Realm,
+        _parameters: &[JsString],
+        _body: &JsString,
+        _direct: bool,
+        _context: &mut Context,
+    ) -> JsResult<()> {
+        Err(JsNativeError::typ()
+            .with_message("a dialogue cannot run code from a string")
+            .into())
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct BoaCtx {
@@ -60,6 +81,7 @@ impl BoaCtx {
     pub(crate) fn new(clock: Clock) -> Self {
         let context = Context::builder()
             .clock(Rc::new(clock))
+            .host_hooks(Rc::new(Hooks))
             .build()
             .expect("a context with the default intrinsics builds");
         let realm = context.realm().clone();
@@ -121,12 +143,6 @@ impl BoaCtx {
     pub(crate) fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
         let source = expression.source();
         self.context.eval(Source::from_bytes(source.as_bytes()))
-    }
-
-    /// Runs `script`; its value is that of its last statement.
-    pub(crate) fn eval_script(&mut self, script: &JsScript) -> JsResult<JsValue> {
-        self.context
-            .eval(Source::from_bytes(script.as_str().as_bytes()))
     }
 
     /// Evaluates every language's text. Taking only the dialogue's [`Texts`], it cannot be
@@ -548,7 +564,7 @@ impl BoaCtx {
                         use super::visit_log::LineVisits;
 
                         match line_visits {
-                            LineVisits::Message(_state) => {}
+                            LineVisits::Message(_) | LineVisits::Set(_) => {}
                             LineVisits::Confirm(state) => {
                                 if let Some(approved) = state.confirmed(frame) {
                                     let key = js_string!("approved");
@@ -612,7 +628,7 @@ impl BoaCtx {
                                     line_obj.set(js_string!("value"), value, true, context)?;
                                 }
                             }
-                            LineVisits::Eval(state) => {
+                            LineVisits::Compute(state) => {
                                 if let Some(value) = state.value(frame) {
                                     let key = js_string!("value");
                                     line_obj.set(key, value.clone(), true, context)?;

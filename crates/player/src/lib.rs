@@ -9,7 +9,7 @@ mod session;
 pub use diavolo::dialogue::{
     Declarations, LoadDialogueError, LoadDialogueErrorKind, ParseDialogueError, imported_paths,
 };
-pub use diavolo::dialogue::{EventName, ItemKey, Keyboard, ParamType};
+pub use diavolo::dialogue::{EventName, FaceCategory, FaceTag, ItemKey, Keyboard, ParamType};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
@@ -185,7 +185,7 @@ impl Player {
     ///
     /// The change is not reported as [`PlayerEvent::ArgsChanged`]. Lines are evaluated when
     /// they are visited, so the current line (e.g. a message interpolating an arg) keeps
-    /// its text; the new values apply from the next evaluation (`if:`, texts, `eval:`).
+    /// its text; the new values apply from the next evaluation (`if:`, texts, `set:`).
     pub fn set_args(&mut self, args: &str) -> Result<(), Error> {
         let runner = self.runner.as_mut().ok_or(Error::NotPlaying)?;
         runner
@@ -735,8 +735,8 @@ params:
 nodes:
   main:
   - confirm: Attack?
-  - eval: hp = hp - 3
-  - eval: hp = hp - 1
+  - set: { hp: hp - 3 }
+  - set: { hp: hp - 1 }
 "#;
 
     const HP_CHECK: &str = r#"
@@ -1170,14 +1170,14 @@ nodes:
       a: A
     options:
       timeout: 0.5
-  - eval: count += 1
+  - set: { count: count + 1 }
   - choice:
       c: C
       d: D
     options:
       default: d
       timeout: 0
-  - eval: count += 1
+  - set: { count: count + 1 }
 "#;
 
     #[test]
@@ -1294,7 +1294,7 @@ params:
 nodes:
   main:
   - confirm: Take it?
-  - eval: bag = [...bag, "potion"]
+  - set: { bag: '[...bag, "potion"]' }
 "#;
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(BAG).args(r#"{"bag": ["ether"]}"#);
@@ -1391,7 +1391,7 @@ nodes:
     fn changes_of_several_args_are_sent_as_one_event() {
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(
-            "params:\n  hp: mut integer\n  mp: mut integer\nnodes:\n  main:\n  - eval: mp = 1; hp = 2\n  - confirm: OK?\n",
+            "params:\n  hp: mut integer\n  mp: mut integer\nnodes:\n  main:\n  - set: { mp: 1, hp: 2 }\n  - confirm: OK?\n",
         )
         .args(r#"{"hp": 10, "mp": 20}"#);
         let id = player.play(data).unwrap();
@@ -1420,7 +1420,7 @@ nodes:
     fn one_session_spans_every_played_dialogue() {
         let (mut player, session) = Player::new();
         let data = RawDialogueData::new(
-            "params:\n  hp: mut integer\nnodes:\n  main:\n  - eval: hp = 1\n  - confirm: OK?\n",
+            "params:\n  hp: mut integer\nnodes:\n  main:\n  - set: { hp: 1 }\n  - confirm: OK?\n",
         )
         .args(r#"{"hp": 10}"#);
         let first = player.play(data).unwrap();
@@ -1514,7 +1514,9 @@ nodes:
     #[test]
     fn a_dialogue_that_fails_on_an_input_ends_as_failed() {
         let (mut player, session) = Player::new();
-        let data = RawDialogueData::new("nodes:\n  main:\n  - confirm: OK?\n  - eval: nowhere()\n");
+        let data = RawDialogueData::new(
+            "nodes:\n  main:\n  - confirm: OK?\n  - id: x\n    compute: nowhere()\n",
+        );
         let id = run(
             &mut player,
             data,
@@ -1671,10 +1673,10 @@ events:
     result: string
 nodes:
   main:
-  - eval: gold = 1
+  - set: { gold: 1 }
   - id: faded
     emit: fade
-  - eval: gold = 2
+  - set: { gold: 2 }
   - id: fight
     await: battle
     args: { enemy: '"slime"' }
@@ -1786,7 +1788,7 @@ nodes:
         let (mut player, session) = Player::new();
         let id = player
             .play(RawDialogueData::new(
-                "events:\n  wait: {}\n  fade: {}\nnodes:\n  main:\n  - await: wait\n  - emit: fade\n  - eval: nothing.here\n",
+                "events:\n  wait: {}\n  fade: {}\nnodes:\n  main:\n  - await: wait\n  - emit: fade\n  - id: x\n    compute: nothing.here\n",
             ))
             .unwrap();
         let wait = sent(&events(&session)).pop().unwrap();

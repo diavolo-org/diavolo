@@ -14,7 +14,9 @@ use crate::args_state::ArgsError;
 use crate::call_stack::CallStackOverflow;
 use crate::events::EventResultError;
 use crate::visit::selection::SelectionError;
-use dialogue::{ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError, Qualified};
+use dialogue::{
+    ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError, ParamPath, Qualified,
+};
 
 /// Why [`Runner::new`](super::Runner::new) could not start a dialogue.
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +48,7 @@ pub enum StartError {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RunError {
-    /// JavaScript threw, e.g. a `ReferenceError`, a type check of an arg, or an `if` that is
+    /// JavaScript threw, e.g. a `ReferenceError`, or an `if` that is
     /// not a boolean.
     #[error("{0}")]
     Js(String),
@@ -101,6 +103,19 @@ pub enum RunError {
         event: Qualified<EventName>,
         arg: String,
         error: Box<PathError>,
+    },
+    /// A `set` gives a param, or a value in one, a value that is not of its type.
+    #[error("set of '{target}' {error}")]
+    SetType {
+        target: ParamPath,
+        error: Box<PathError>,
+    },
+    /// A `set` names a value in something that is not there, such as `bag.potion.count` while
+    /// `bag` has no `potion`.
+    #[error("set of '{target}': there is no '{missing}' to set it in")]
+    SetInMissing {
+        target: ParamPath,
+        missing: ParamPath,
     },
     /// Calls nested too deep, e.g. by a node calling itself endlessly.
     #[error(transparent)]

@@ -1,19 +1,18 @@
 //! Runtime state of dialogue args, shared between Rust and the Boa context.
 //!
-//! Values live in [`Data`] (as [`ArgValue`]) rather than inside JS closures, so the host can
-//! read them and detect changes made by `mut` args' setters.
+//! Values live in [`Data`] (as [`ArgValue`]) rather than inside JS closures. JS only reads them,
+//! as frozen copies: they are changed by the host, and by `set` lines ([`ArgsState::set`]).
 //!
-//! Change detection is pull-based: JS only runs synchronously inside `Runner` calls, so the
-//! setter just records the change, and the host collects it afterwards with
-//! [`ArgsState::take_changes`] (exposed through `Runner::take_outputs`).
+//! Change detection is pull-based: lines only run inside `Runner` calls, so a `set` just records
+//! the change, and the host collects it afterwards with [`ArgsState::take_changes`] (exposed
+//! through `Runner::take_outputs`).
 
-use super::arg_proxy::arg_proxy;
-use super::arg_value::{ArgValue, PathError, Step, path_string, type_at};
+use super::arg_value::{ArgValue, PathError};
 use super::data::Data;
-use dialogue::{ParamType, ParamVar, TypeScope};
+use dialogue::{ParamPath, ParamType, Params, TypeScope};
 
 use boa_engine::property::PropertyDescriptor;
-use boa_engine::{Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, js_string};
+use boa_engine::{Context, JsObject, JsResult, JsValue, NativeFunction, js_string};
 use indexmap::IndexMap;
 
 use std::cell::RefCell;
@@ -30,7 +29,7 @@ pub struct ArgChange {
     pub new: ArgValue,
 }
 
-/// Why one arg given by the host, or assigned from JS, was rejected.
+/// Why one arg given by the host was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArgError {
     /// The dialogue declares no arg of this name.
@@ -67,18 +66,19 @@ fn join_errors(errors: &[ArgError]) -> String {
 
 #[derive(Debug, Clone)]
 struct ArgSlot {
-    var: ParamVar,
-    /// Always the variant of `var`'s type, down to the values of a list, a map or a record, so
+    /// Always the variant of the arg's type, down to the values of a list, a map or a record, so
     /// that equal values compare equal however they were given (`1` or `1.0`, from the host or
     /// from JS).
     value: ArgValue,
     /// Counts the changes of `value`, so that JS gets the same object for a list, a map or a
-    /// record until it changes (see [`ArgsState::register_accessor`]).
+    /// record until it changes (see [`ArgsState::getter`]).
     revision: u64,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ArgsState {
+    /// The declarations of the args, whose names are the keys of `slots`.
+    params: Params,
     slots: IndexMap<String, ArgSlot>,
     /// What the args' types name.
     types: TypeScope,
@@ -93,7 +93,7 @@ impl ArgsState {
     /// `values` must be a JSON object giving a value of the declared type to every arg of
     /// `declared`, and nothing else. Every rejected arg is reported, not only the first.
     pub(crate) fn from_host(
-        declared: &dialogue::Params,
+        declared: &Params,
         types: TypeScope,
         values: &serde_json::Value,
     ) -> Result<Self, ArgsError> {
@@ -109,12 +109,7 @@ impl ArgsState {
             };
             match json_to_arg(key, var.param_type(), &types, value) {
                 Ok(value) => {
-                    let var = var.clone();
-                    let slot = ArgSlot {
-                        var,
-                        value,
-                        revision: 0,
-                    };
+                    let slot = ArgSlot { value, revision: 0 };
                     slots.insert(key.to_owned(), slot);
                 }
                 Err(error) => errors.push(error),
@@ -123,6 +118,7 @@ impl ArgsState {
 
         if errors.is_empty() {
             Ok(Self {
+                params: declared.clone(),
                 slots,
                 types,
                 pending: IndexMap::new(),
@@ -175,7 +171,7 @@ impl ArgsState {
     /// Sets args to values given by the host (a JSON object of some of the args).
     ///
     /// Any arg can be set, `mut` or not: `mut` only says whether the dialogue may change it.
-    /// The values are type-checked like assignments from JS, and either all of them or none
+    /// The values are type-checked, and either all of them or none
     /// is set. They are not reported by [`ArgsState::take_changes`], since the host made them.
     /// Every rejected arg is reported, not only the first.
     pub(crate) fn set_from_host(&mut self, values: &serde_json::Value) -> Result<(), ArgsError> {
@@ -183,12 +179,13 @@ impl ArgsState {
 
         let mut errors = undefined_args(map, |key| self.slots.contains_key(key));
         let mut validated = Vec::with_capacity(map.len());
-        for (key, slot) in &self.slots {
+        for (name, var) in self.params.iter() {
+            let key = name.as_str();
             let Some(value) = map.get(key) else {
                 continue;
             };
-            match json_to_arg(key, slot.var.param_type(), &self.types, value) {
-                Ok(value) => validated.push((key.clone(), value)),
+            match json_to_arg(key, var.param_type(), &self.types, value) {
+                Ok(value) => validated.push((key.to_owned(), value)),
                 Err(error) => errors.push(error),
             }
         }
@@ -208,167 +205,104 @@ impl ArgsState {
         Ok(())
     }
 
-    /// The value at `path` in the arg `key`, if it has one there.
-    pub(crate) fn value_at(&self, key: &str, path: &[Step]) -> Option<&ArgValue> {
-        self.get(key)?.at(path)
+    /// The type of `target`, which names a `mut` arg or a value in one, and what the names in
+    /// the type refer to. The dialogue checked its targets when it was parsed.
+    pub(crate) fn type_of(&self, target: &ParamPath) -> (&ParamType, &TypeScope) {
+        target
+            .resolve(&self.params, &self.types)
+            .expect("a dialogue sets only what it declares")
     }
 
-    /// Sets the value of `name` in the map or record at `path` in the `mut` arg `key` to `new`,
-    /// or removes it for `None`, and records the change of the arg. `new` is already checked
-    /// against its type, and only an optional field of a record is removed.
+    /// Gives each target its value, already checked against its type, and records the changes
+    /// of the args. No target is in another.
     ///
-    /// Fails if the arg has no map or record at `path` any more (it was assigned another value
-    /// since the path was read).
-    pub(crate) fn set_in(
+    /// Either all of them or none is set: it fails if there is nothing to set one in, such as
+    /// `bag.potion.n` while `bag` has no `potion`. The error is that target, and what is not
+    /// there.
+    pub(crate) fn set(
         &mut self,
-        key: &str,
-        path: &[Step],
-        name: &str,
-        new: Option<ArgValue>,
-    ) -> Result<(), String> {
-        let slot = self.slots.get_mut(key).expect("only args are changed");
-        let record = match type_at(slot.var.param_type(), path, &self.types) {
-            Some((ParamType::Record(name), scope)) => scope.record(name).map(|(record, _)| record),
-            _ => None,
-        };
-        let gone = || format!("arg '{key}' has no value at {} any more", path_string(path));
-        let Some(ArgValue::Object(values)) = slot.value.at(path) else {
-            return Err(gone());
-        };
-        if values.get(name) == new.as_ref() {
-            return Ok(());
-        }
-        // The value before the first change since the last `take_changes`.
-        let old = (!self.pending.contains_key(key)).then(|| slot.value.clone());
-        let Some(ArgValue::Object(values)) = slot.value.at_mut(path) else {
-            return Err(gone());
-        };
-        match new {
-            Some(new) => {
-                values.insert(name.to_owned(), new);
-                // A record's fields stay in the order its type declares them.
-                if let Some(record) = record {
-                    values.sort_by_cached_key(|field, _| record.index_of(field));
+        changes: Vec<(&ParamPath, ArgValue)>,
+    ) -> Result<(), (ParamPath, ParamPath)> {
+        for (target, _) in &changes {
+            for end in 0..target.path.len() {
+                let path = &target.path[..end];
+                if self.slots[target.param.as_str()].value.at(path).is_none() {
+                    let missing = ParamPath {
+                        param: target.param.clone(),
+                        path: path.to_vec(),
+                    };
+                    return Err(((*target).clone(), missing));
                 }
             }
-            None => {
-                values.shift_remove(name);
-            }
         }
-        slot.revision += 1;
-        if let Some(old) = old {
-            self.pending.insert(key.to_owned(), old);
+        for (target, value) in changes {
+            self.set_one(target, value);
         }
         Ok(())
     }
 
-    /// Assigns a value from JS, already checked against the arg's declared type by
-    /// [`js_to_arg`].
-    fn set_from_js(&mut self, key: &str, new: ArgValue) {
-        let slot = self.slots.get_mut(key).expect("only args get a setter");
-        debug_assert!(slot.var.is_mutable(), "only mutable args get a setter");
-        if new != slot.value {
-            let old = std::mem::replace(&mut slot.value, new);
-            slot.revision += 1;
-            self.pending.entry(key.to_owned()).or_insert(old);
+    fn set_one(&mut self, target: &ParamPath, new: ArgValue) {
+        let key = target.param.as_str();
+        let slot = self.slots.get_mut(key).expect("only args are set");
+        if slot.value.at(&target.path) == Some(&new) {
+            return;
+        }
+        self.pending
+            .entry(key.to_owned())
+            .or_insert_with(|| slot.value.clone());
+        slot.revision += 1;
+
+        let Some((name, parent)) = target.path.split_last() else {
+            slot.value = new;
+            return;
+        };
+        let Some(ArgValue::Object(values)) = slot.value.at_mut(parent) else {
+            unreachable!("checked before anything is set");
+        };
+        values.insert(name.to_string(), new);
+        // A record's fields stay in the order its type declares them.
+        let parent = ParamPath {
+            param: target.param.clone(),
+            path: parent.to_vec(),
+        };
+        if let Ok((ParamType::Record(record), types)) = parent.resolve(&self.params, &self.types)
+            && let Some((record, _)) = types.record(record)
+        {
+            values.sort_by_cached_key(|field, _| record.index_of(field));
         }
     }
 
     /// Defines every arg as a global accessor property of `context` whose getter reads the
-    /// value from `data`, so values set by the host are seen by JS. Mutable args also get a
-    /// setter going through `data`; assigning to an immutable arg is ignored (or throws in
-    /// strict mode), as for a read-only property.
+    /// value from `data`, so values set since are seen by JS. There is no setter: a `set` line
+    /// is the only way a dialogue changes an arg, whatever an expression manages to call.
     ///
-    /// The accessors lock `data`, so JS must never be evaluated while `data` is locked (the
+    /// The getters lock `data`, so JS must never be evaluated while `data` is locked (the
     /// `lines`/`self`/`prev`/`next` getters rely on the same rule).
     pub(crate) fn register_in_boa_context(
         &self,
         context: &mut Context,
         data: &Rc<RefCell<Data>>,
     ) -> JsResult<()> {
-        for (key, slot) in &self.slots {
-            Self::register_accessor(context, data.clone(), key, &slot.var, self.types.clone())?;
-        }
-        Ok(())
-    }
-
-    /// Defines the accessor of the arg `key`, declared as `var`.
-    ///
-    /// A list, a map or a record is given to JS as a frozen copy (see [`ArgValue::to_js`]), so
-    /// the dialogue changes a `mut` one only by assigning a whole new value, which the setter
-    /// checks down to its values. The copy is kept until the value changes, so that reading the
-    /// arg twice gives the same object.
-    fn register_accessor(
-        context: &mut Context,
-        data: Rc<RefCell<Data>>,
-        key: &str,
-        var: &ParamVar,
-        types: TypeScope,
-    ) -> JsResult<()> {
-        let data_for_getter = data.clone();
-        let key_for_getter = key.to_owned();
-        // A `mut` list, map or record is a proxy of the arg, which can be written into (see
-        // `arg_proxy`); any other value is copied.
-        let getter = if var.is_mutable() && !var.param_type().is_scalar() {
-            let proxies = JsObject::with_null_proto();
-            let proxy = arg_proxy(
-                data.clone(),
-                key,
-                var.param_type(),
-                types.clone(),
-                &proxies,
+        for key in self.slots.keys() {
+            let getter = Self::getter(data.clone(), key.clone());
+            let descriptor = PropertyDescriptor::builder()
+                .get(getter.to_js_function(context.realm()))
+                .enumerable(true)
+                .configurable(false)
+                .build();
+            context.global_object().define_property_or_throw(
+                js_string!(key.as_str()),
+                descriptor,
                 context,
             )?;
-            // SAFETY: the closure captures nothing; the proxy is a traced capture.
-            unsafe {
-                NativeFunction::from_closure_with_captures(
-                    |_this, _args, proxy: &JsObject, _context| Ok(proxy.clone().into()),
-                    proxy,
-                )
-            }
-        } else {
-            Self::copying_getter(data_for_getter, key_for_getter)
-        };
-
-        let mut descriptor = PropertyDescriptor::builder()
-            .get(getter.to_js_function(context.realm()))
-            .enumerable(true)
-            .configurable(false);
-
-        // Without a setter, an assignment is ignored in sloppy mode and throws in strict mode.
-        if var.is_mutable() {
-            let key_for_setter = key.to_owned();
-            let param_type = var.param_type().clone();
-            // SAFETY: same as the getter, with the arg's type and the dialogue's types.
-            let setter = unsafe {
-                NativeFunction::from_closure(move |_this, args, context| {
-                    let value = args.first().cloned().unwrap_or_default();
-                    // Checked before `data` is locked: reading an object may run its getters,
-                    // which may read args.
-                    let new = js_to_arg(&key_for_setter, &param_type, &types, &value, context)?
-                        .map_err(|error| JsNativeError::typ().with_message(error.to_string()))?;
-                    tracing::debug!("Arg '{key_for_setter}' set to {new}");
-                    data.borrow_mut().args.set_from_js(&key_for_setter, new);
-                    Ok(JsValue::undefined())
-                })
-            };
-            descriptor = descriptor.set(setter.to_js_function(context.realm()));
         }
-        let descriptor = descriptor.build();
-
-        context
-            .global_object()
-            .define_property_or_throw(js_string!(key), descriptor, context)?;
         Ok(())
     }
 
-    /// The getter of an arg given to JS as a copy: a scalar, or a list, a map or a record that
-    /// is not `mut`, frozen (see [`ArgValue::to_js`]). The copy is kept until the value changes,
-    /// so that reading the arg twice gives the same object.
-    fn copying_getter(
-        data_for_getter: Rc<RefCell<Data>>,
-        key_for_getter: String,
-    ) -> NativeFunction {
+    /// The getter of an arg, which gives a copy: a list, a map or a record is frozen (see
+    /// [`ArgValue::to_js`]), and its copy is kept until the value changes, so that reading the
+    /// arg twice gives the same object.
+    fn getter(data: Rc<RefCell<Data>>, key: String) -> NativeFunction {
         // The copy given to JS last, and the revision of the value it copies.
         let cache = JsObject::with_null_proto();
         // SAFETY: the closure captures only `Rc<RefCell<Data>>` and `String`. Arg values are
@@ -378,8 +312,8 @@ impl ArgsState {
             NativeFunction::from_closure_with_captures(
                 move |_this, _args, cache: &JsObject, context| {
                     let (value, revision) = {
-                        let data = data_for_getter.borrow();
-                        let Some(slot) = data.args.slots.get(&key_for_getter) else {
+                        let data = data.borrow();
+                        let Some(slot) = data.args.slots.get(&key) else {
                             return Ok(JsValue::undefined());
                         };
                         if !slot.value.is_compound() {
@@ -433,23 +367,6 @@ fn json_to_arg(
     })
 }
 
-/// Checks a JS value against the type `ty` of the arg (or call arg) `key`. Reading an
-/// object's properties may run JS, so it may throw.
-pub(crate) fn js_to_arg(
-    key: &str,
-    ty: &ParamType,
-    types: &TypeScope,
-    value: &JsValue,
-    context: &mut Context,
-) -> JsResult<Result<ArgValue, ArgError>> {
-    Ok(
-        ArgValue::from_js(value, ty, types, context)?.map_err(|error| ArgError::TypeMismatch {
-            key: key.to_owned(),
-            error,
-        }),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,19 +404,10 @@ mod tests {
         }
     }
 
-    /// Assigns `value` to the arg `key` as its setter in JS does.
-    fn assign(state: &mut ArgsState, key: &str, value: JsValue) -> Result<(), String> {
-        let slot = state.slots.get(key).ok_or("undefined")?;
-        if !slot.var.is_mutable() {
-            return Err("not mutable".into());
-        }
-        let ty = slot.var.param_type().clone();
-        let mut context = Context::default();
-        let new = js_to_arg(key, &ty, &state.types, &value, &mut context)
-            .unwrap()
-            .map_err(|error| error.to_string())?;
-        state.set_from_js(key, new);
-        Ok(())
+    /// Sets `target` as a `set` line does.
+    fn set(state: &mut ArgsState, target: &str, value: impl Into<ArgValue>) {
+        let target = target.parse().unwrap();
+        state.set(vec![(&target, value.into())]).unwrap();
     }
 
     /// The errors of an [`ArgsError::Invalid`].
@@ -588,8 +496,8 @@ mod tests {
     #[test]
     fn changes_are_coalesced_and_cleared() {
         let mut state = state();
-        assign(&mut state, "count", 2.into()).unwrap();
-        assign(&mut state, "count", 3.into()).unwrap();
+        set(&mut state, "count", 2);
+        set(&mut state, "count", 3);
         assert!(state.has_changes());
         assert_eq!(state.take_changes(), vec![change("count", 1, 3)]);
         assert!(!state.has_changes());
@@ -600,43 +508,30 @@ mod tests {
     #[test]
     fn reverted_change_is_not_reported() {
         let mut state = state();
-        assign(&mut state, "count", 5.into()).unwrap();
-        assign(&mut state, "count", 1.into()).unwrap();
+        set(&mut state, "count", 5);
+        set(&mut state, "count", 1);
         assert!(!state.has_changes());
         assert!(state.take_changes().is_empty());
     }
 
     #[test]
-    fn same_number_in_another_form_is_not_a_change() {
+    fn the_same_value_is_not_a_change() {
         let mut state = state();
-        // `ratio` was given as `1.0`; JS `1` and `1.0` are the same number
-        assign(&mut state, "ratio", 1.into()).unwrap();
-        assign(&mut state, "ratio", 1.0.into()).unwrap();
+        set(&mut state, "ratio", 1.0);
         assert!(state.take_changes().is_empty());
 
-        assign(&mut state, "ratio", 0.5.into()).unwrap();
+        set(&mut state, "ratio", 0.5);
         assert_eq!(state.take_changes(), vec![change("ratio", 1.0, 0.5)]);
     }
 
     #[test]
     fn changes_keep_first_change_order() {
         let mut state = state();
-        assign(&mut state, "ratio", 2.into()).unwrap();
-        assign(&mut state, "count", 2.into()).unwrap();
-        assign(&mut state, "ratio", 3.into()).unwrap();
+        set(&mut state, "ratio", 2.0);
+        set(&mut state, "count", 2);
+        set(&mut state, "ratio", 3.0);
         let keys: Vec<_> = state.take_changes().into_iter().map(|c| c.key).collect();
         assert_eq!(keys, ["ratio", "count"]);
-    }
-
-    #[test]
-    fn type_mismatch_is_rejected() {
-        let mut state = state();
-        assert!(assign(&mut state, "count", js_string!("x").into()).is_err());
-        assert!(assign(&mut state, "count", 1.5.into()).is_err());
-        assert!(assign(&mut state, "ratio", f64::NAN.into()).is_err());
-        assert!(assign(&mut state, "ratio", true.into()).is_err());
-        assert!(state.take_changes().is_empty());
-        assert_eq!(state.get("count"), Some(&ArgValue::from(1)));
     }
 
     #[test]
@@ -675,7 +570,7 @@ mod tests {
     #[test]
     fn host_value_overrides_pending_change() {
         let mut state = state();
-        assign(&mut state, "count", 2.into()).unwrap();
+        set(&mut state, "count", 2);
         state.set_from_host(&json!({"count": 9})).unwrap();
         // A change by the dialogue that was not sent yet is overwritten by the host's value and not
         // reported.
@@ -720,61 +615,40 @@ mod tests {
     }
 
     #[test]
-    fn changes_in_place_are_coalesced_like_assignments() {
+    fn values_in_args_are_set_and_reported_as_changes_of_the_arg() {
         let dialogue: dialogue::Dialogue =
-            "types:\n  Item:\n    n: integer\n    note?: string\nparams:\n  bag: mut map<Item>\nnodes:\n  main: []\n"
+            "types:\n  Item:\n    note?: string\n    n: integer\nparams:\n  bag: mut map<Item>\n  gold: mut integer\nnodes:\n  main: []\n"
                 .parse()
                 .unwrap();
         let types = dialogue.type_scope();
         let mut state = ArgsState::from_host(
             dialogue.params(),
             types,
-            &json!({"bag": {"potion": {"n": 1}}}),
+            &json!({"bag": {"potion": {"n": 1}}, "gold": 5}),
         )
         .unwrap();
-        let potion = [Step::Key("potion".into())];
         let original = state.get("bag").cloned().unwrap();
 
-        state.set_in("bag", &potion, "n", Some(2.into())).unwrap();
-        state.set_in("bag", &potion, "n", Some(1.into())).unwrap();
+        set(&mut state, "bag.potion.n", 2);
+        set(&mut state, "bag.potion.n", 1);
         assert!(state.take_changes().is_empty(), "set back to its value");
 
-        state
-            .set_in("bag", &potion, "note", Some("new".into()))
-            .unwrap();
-        state.set_in("bag", &potion, "n", Some(3.into())).unwrap();
-        state.set_in("bag", &[], "potion", None).unwrap();
-        state
-            .set_in(
-                "bag",
-                &[],
-                "potion",
-                Some(original.at(&potion).unwrap().clone()),
-            )
-            .unwrap();
-        state
-            .set_in("bag", &potion, "note", Some("x".into()))
-            .unwrap();
+        set(&mut state, "bag.potion.n", 3);
+        set(&mut state, "bag.potion.note", "x");
         let changes = state.take_changes();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].old, original);
         // Fields stay in the order their type declares them.
         assert_eq!(
             changes[0].new.to_string(),
-            r#"{"potion":{"n":1,"note":"x"}}"#
+            r#"{"potion":{"note":"x","n":3}}"#
         );
 
-        assert_eq!(
-            state.set_in("bag", &[Step::Key("ether".into())], "n", Some(1.into())),
-            Err("arg 'bag' has no value at .ether any more".into())
-        );
-    }
-
-    #[test]
-    fn immutable_and_unknown_args_are_rejected() {
-        let mut state = state();
-        assert!(assign(&mut state, "name", js_string!("b").into()).is_err());
-        assert!(assign(&mut state, "missing", 1.into()).is_err());
-        assert_eq!(state.get("name"), Some(&ArgValue::from("a")));
+        // With nothing to set one of them in, none is set.
+        let gold: ParamPath = "gold".parse().unwrap();
+        let ether: ParamPath = "bag.ether.n".parse().unwrap();
+        let missing = state.set(vec![(&gold, 1.into()), (&ether, 1.into())]);
+        assert_eq!(missing, Err((ether, "bag.ether".parse().unwrap())));
+        assert!(state.take_changes().is_empty());
     }
 }

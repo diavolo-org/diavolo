@@ -20,7 +20,7 @@ nodes:
   - message: You have ${gold}G.
   - confirm: Buy a potion for 30G?
   - if: prev.approved
-    eval: gold -= 30
+    set: { gold: gold - 30 }
 "#;
     player.play(RawDialogueData::new(dialogue).args(r#"{"gold": 100}"#))?;
 
