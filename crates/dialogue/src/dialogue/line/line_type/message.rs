@@ -1,5 +1,9 @@
+mod data;
+
 use crate::dialogue::de::strict;
 use crate::dialogue::texts::Texts;
+
+pub use data::MessageData;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -43,6 +47,11 @@ impl Message {
             .as_ref()
             .and_then(|options| options.kind)
             .unwrap_or_default()
+    }
+
+    /// The host's own data about the message (`options.data`), if written.
+    pub fn data(&self) -> Option<&MessageData> {
+        self.options.as_ref()?.data.as_ref()
     }
 
     /// Whether it is a system message (`options.kind: system`).
@@ -139,6 +148,13 @@ pub struct MessageOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub listeners: Option<Listeners>,
+    /// The host's own data about the message, which the dialogue does not read.
+    #[serde(
+        default,
+        deserialize_with = "strict::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data: Option<MessageData>,
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]

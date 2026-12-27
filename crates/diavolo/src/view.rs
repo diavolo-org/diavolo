@@ -136,7 +136,13 @@ impl View {
             data.playback.fast_forward_since(),
         );
 
-        MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
+        MessageView::new(
+            actor,
+            message.kind(),
+            text.to_owned(),
+            message.data().cloned(),
+            lifecycle,
+        )
     }
 
     fn confirm_view(

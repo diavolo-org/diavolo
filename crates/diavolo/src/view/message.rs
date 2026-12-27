@@ -2,7 +2,7 @@ use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use crate::engine::config::TypingConfig;
 use crate::visit::ShownMessage;
-use dialogue::{MessageKind, TypingSpeedFactor};
+use dialogue::{MessageData, MessageKind, TypingSpeedFactor};
 use language_tags::LanguageTag;
 
 use std::time::Duration;
@@ -15,6 +15,7 @@ pub struct MessageView {
     actor: Option<ViewActor>,
     kind: MessageKind,
     text: String,
+    data: Option<MessageData>,
     lifecycle: MessageLifecycle,
 }
 
@@ -106,12 +107,14 @@ impl MessageView {
         actor: Option<ViewActor>,
         kind: MessageKind,
         text: String,
+        data: Option<MessageData>,
         lifecycle: MessageLifecycle,
     ) -> Self {
         Self {
             actor,
             kind,
             text,
+            data,
             lifecycle,
         }
     }
@@ -152,6 +155,12 @@ impl MessageView {
         &self.text
     }
 
+    /// The host's own data about the message (`options.data`), as written in the dialogue, e.g.
+    /// the voice to play. `None` when it is not written.
+    pub fn data(&self) -> Option<&MessageData> {
+        self.data.as_ref()
+    }
+
     pub fn lifecycle(&self) -> MessageLifecycle {
         self.lifecycle
     }
@@ -176,7 +185,13 @@ mod tests {
     use super::*;
 
     fn view(text: &str, lifecycle: MessageLifecycle) -> MessageView {
-        MessageView::new(None, MessageKind::default(), text.to_owned(), lifecycle)
+        MessageView::new(
+            None,
+            MessageKind::default(),
+            text.to_owned(),
+            None,
+            lifecycle,
+        )
     }
 
     #[test]

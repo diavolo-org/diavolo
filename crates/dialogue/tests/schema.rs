@@ -215,6 +215,12 @@ fn valid_cases_are_accepted() {
             in_main("- choice:\n    buy_item: Buy\n    _2: 買う\n  options:\n    default: buy_item"),
         ),
         ("item key index", in_main("- choice:\n    '0': a\n    '12': b")),
+        (
+            "message data",
+            in_main(
+                "- message: Hi\n  options:\n    data: { voice: a_01, volume: 0.5, x: [1, null, { y: true }] }\n- confirm: Hi\n  options:\n    message: { data: {} }",
+            ),
+        ),
         ("node name with _ and digits", "nodes:\n  main: []\n  buy_potion2: []\n".into()),
         (
             "choice options",
@@ -982,6 +988,18 @@ fn invalid_cases_are_rejected() {
             in_main("- choice: [a]\n  options:\n    message:\n      texts: m\n      ownr: 1"),
         ),
         // null option values
+        (
+            "message data null",
+            in_main("- message: a\n  options:\n    data:"),
+        ),
+        (
+            "message data string",
+            in_main("- message: a\n  options:\n    data: voice"),
+        ),
+        (
+            "message data list",
+            in_main("- message: a\n  options:\n    data: [voice]"),
+        ),
         (
             "emotion null",
             in_main("- message: a\n  options:\n    emotion: null"),

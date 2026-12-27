@@ -534,6 +534,10 @@
           "description": "Actor IDs of the listeners.",
           "type": "array",
           "items": { "$ref": "#/$defs/u8" }
+        },
+        "data": {
+          "description": "The host's own data about the message, such as the voice to play: any JSON under any keys. It is given to the host as written, and `${...}` in it is not evaluated.",
+          "type": "object"
         }
       }
     },

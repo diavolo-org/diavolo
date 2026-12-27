@@ -499,6 +499,8 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
       color: "#ff0000"
       size: 32
     listeners: [1]
+    data:
+      voice: intro_01
 ```
 
 | Key | Description |
@@ -511,8 +513,27 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
 | `options.font.color` | String. |
 | `options.font.size` | Number. |
 | `options.listeners` | List of actor IDs. |
+| `options.data` | The host's own data; see [Data for the host](#data-for-the-host). |
 
 All `options` keys are optional.
+
+#### Data for the host
+
+`options.data` is a map of whatever the game needs to know about the message and this format has no key for, such as the voice to play, a portrait or a camera angle:
+
+```yaml
+- message: Who goes there?
+  owner: 1
+  options:
+    data:
+      voice: guard_012
+      camera: { target: guard, zoom: 1.5 }
+```
+
+- The dialogue does not read it, and the host gets it as written: any JSON values, under keys of the game's choosing, which need not follow the rule for [names](#names). So a misspelled key is no error here.
+- Nothing in it is evaluated: `${gold}` is these seven characters. For what depends on the state of the game, send an [event](#emit-and-await).
+- It is the same in every language. For a voice per language, let the game pick the file by `voice` and its own language.
+- Data about an actor, whatever they say, is better given with the actor (`actors[1].data`).
 
 #### Speakers
 
@@ -747,7 +768,7 @@ Without `options.max`, every item given may be selected.
 |---|---|
 | `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
 | `options.response.yes` / `no` | Texts of the two answers. Both are required when `response` is given. |
-| `options.message` | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+| `options.message` | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`, `data`). |
 
 The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
 
@@ -788,7 +809,7 @@ Asks the player for a text.
 | `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
 | `pattern` | none | A regular expression the whole answer has to match. |
 | `valid` | none | A JavaScript expression, as a [selection's](#selection). |
-| `message` | none | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+| `message` | none | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`, `data`). |
 
 `initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`, evaluated when the line is reached.
 
@@ -1018,7 +1039,7 @@ Parsing fails when:
 
 - `version` is not a quoted `MAJOR.MINOR`, or is a version the parser does not read. This is reported before anything else in the file.
 - `nodes.main` is missing or takes params, or a node name is written twice.
-- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
+- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`), except within a message's `data`: leave an optional key out, and write an empty map or list as `{}` or `[]`.
 - A node name, line id, item key, param name, event name or import name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
