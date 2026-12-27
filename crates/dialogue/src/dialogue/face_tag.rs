@@ -57,8 +57,8 @@ macro_rules! face_tags {
             }
         }
 
-        /// What kind of expression a [`FaceTag`] is, for example to group a list of them, or to
-        /// show a picture of the same category when there is none for the tag itself.
+        /// What kind of expression a [`FaceTag`] is, for example to group a list of them. To
+        /// find a similar expression, use [`FaceTag::fallbacks`].
         ///
         /// Each tag is in one category, the one it fits best. The categories are diavolo's own,
         /// not Danbooru's.
@@ -250,6 +250,113 @@ face_tags! {
     }
 }
 
+impl FaceTag {
+    /// The expressions to show instead when there is no picture for this one, closest first.
+    ///
+    /// They can be of another category. Those of a tag that is not
+    /// [sexual](FaceTag::is_sexual) never are. When there is a picture for none of them either,
+    /// show the character's usual face: anything else would say something the dialogue does not.
+    /// Do not go on to the fallbacks of a fallback, which lead further and further away.
+    ///
+    /// ```
+    /// use diavolo_dialogue::FaceTag;
+    ///
+    /// /// The expression to show for `tag`, of those there are pictures for.
+    /// fn choose(tag: FaceTag, pictures: &[FaceTag]) -> Option<FaceTag> {
+    ///     std::iter::once(tag)
+    ///         .chain(tag.fallbacks().iter().copied())
+    ///         .find(|tag| pictures.contains(tag))
+    /// }
+    ///
+    /// let pictures = [FaceTag::Happy, FaceTag::Confident, FaceTag::Smug];
+    /// assert_eq!(choose(FaceTag::Happy, &pictures), Some(FaceTag::Happy));
+    /// assert_eq!(choose(FaceTag::Doyagao, &pictures), Some(FaceTag::Smug));
+    /// assert_eq!(choose(FaceTag::Crying, &pictures), None);
+    /// ```
+    pub const fn fallbacks(self) -> &'static [FaceTag] {
+        use FaceTag::*;
+
+        match self {
+            Expressionless => &[Serious, Unamused, Bored],
+            Serious => &[Determined, Expressionless],
+            Thinking => &[Pensive, Serious, Expressionless],
+            Pensive => &[Thinking, Serious, Expressionless],
+            Happy => &[Smile, LightSmile, Grin, Laughing],
+            Smile => &[LightSmile, Happy, Grin],
+            LightSmile => &[Smile, Happy],
+            Grin => &[Happy, Smile, Laughing],
+            Laughing => &[Happy, Grin, Smile],
+            StifledLaugh => &[Laughing, Grin, Smile, Happy],
+            HappyTears => &[Happy, Smile, LightSmile],
+            Excited => &[Happy, Laughing, Grin, Smile],
+            Ecstasy => &[Excited, Happy, Laughing, Smile],
+            Confident => &[Smirk, Determined, Smug, Grin, Smile],
+            Determined => &[Serious, Confident],
+            Smug => &[Smirk, Doyagao, Confident, Grin],
+            Smirk => &[Smug, Doyagao, Confident, Grin],
+            Doyagao => &[Smug, Smirk, Confident, Grin],
+            EvilSmile => &[EvilGrin, Smirk, Smug, CrazySmile],
+            EvilGrin => &[EvilSmile, CrazySmile, Smirk, Grin],
+            CrazySmile => &[EvilGrin, Crazy, EvilSmile],
+            Crazy => &[CrazySmile, EvilGrin, EvilSmile],
+            Angry => &[Furious, Scowl, Annoyed, Frown],
+            Furious => &[Angry, Scowl],
+            Annoyed => &[Scowl, Frown, Angry, Pout, Unamused],
+            Frustrated => &[Annoyed, Scowl, Angry, Frown],
+            Scowl => &[Angry, Annoyed, Frown],
+            Frown => &[Annoyed, Scowl, Angry],
+            Pout => &[Sulking, Annoyed, Frown, Angry],
+            Sulking => &[Pout, Frown, Annoyed, Angry],
+            Envy => &[Frustrated, Pout, Annoyed, Frown],
+            Disgust => &[Disdain, Scowl, Frown, Annoyed],
+            Disdain => &[Disgust, Jitome, Unamused, Scowl],
+            Skeptical => &[Jitome, Unamused, Serious, Frown],
+            Bored => &[Unamused, Jitome, Expressionless],
+            Unamused => &[Jitome, Bored, Expressionless, Annoyed],
+            Jitome => &[Unamused, Bored, Disdain, Expressionless],
+            Sigh => &[Unamused, Bored, Disappointed, Exhausted],
+            Sad => &[Depressed, Lonely, Disappointed, Worried],
+            SadSmile => &[LightSmile, Lonely, Sad, Smile],
+            Crying => &[Sobbing, Sad],
+            Sobbing => &[Crying, Sad],
+            Depressed => &[Despair, Sad, Lonely, Disappointed],
+            Despair => &[Depressed, Horrified, Sad],
+            Disappointed => &[Sad, Depressed, Frown, Sigh],
+            Lonely => &[Sad, Depressed],
+            Guilt => &[Sad, Depressed, Worried],
+            Surprised => &[Confused, Flustered, Panicking],
+            Confused => &[Worried, Surprised, Nervous],
+            Scared => &[Horrified, Distress, Panicking, Worried, Nervous],
+            Horrified => &[Scared, Screaming, Panicking, Despair, Surprised],
+            Screaming => &[Horrified, Panicking, Scared, Surprised],
+            Panicking => &[Flustered, Distress, Scared, Nervous, Surprised],
+            Traumatized => &[Despair, Horrified, Depressed, Scared],
+            Distress => &[Scared, Worried, Panicking, Sad],
+            Worried => &[Nervous, Distress, Confused, Sad],
+            Nervous => &[Worried, NervousSmile, Flustered, Confused],
+            NervousSmile => &[ForcedSmile, Nervous, Worried, Smile],
+            ForcedSmile => &[NervousSmile, SadSmile, LightSmile, Smile],
+            Embarrassed => &[Blush, Shy, Flustered],
+            Shy => &[Embarrassed, Blush, Flustered],
+            Flustered => &[Embarrassed, Panicking, Nervous, Blush, Surprised],
+            Blush => &[Embarrassed, Shy, Flustered],
+            Sleepy => &[Exhausted, Bored, Expressionless],
+            Exhausted => &[Sleepy, Sigh],
+            Drunk => &[Blush, Sleepy, Happy],
+            Pain => &[Wince, Distress, Sad],
+            Wince => &[Pain, Distress],
+            SeductiveSmile => &[NaughtyFace, LightSmile, Smirk, Smile],
+            NaughtyFace => &[SeductiveSmile, Smirk, Smug, Grin],
+            Aroused => &[Torogao, Blush, Embarrassed],
+            Torogao => &[Aroused, Ahegao, Blush, Embarrassed],
+            Ahegao => &[Ohogao, Ohhoai, Torogao, FuckedSilly, Aroused],
+            Ohogao => &[Ahegao, Ohhoai, Torogao, FuckedSilly, Aroused],
+            Ohhoai => &[Ahegao, Ohogao, Torogao, FuckedSilly, Aroused],
+            FuckedSilly => &[Ahegao, Torogao, Ohogao, Ohhoai, Aroused, Exhausted],
+        }
+    }
+}
+
 /// The string is not the name of a [`FaceTag`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown face tag {0:?}")]
@@ -339,6 +446,24 @@ mod tests {
         assert!(FaceTag::Ahegao.is_sexual());
         assert!(!FaceTag::Blush.is_sexual());
         assert!(!FaceTag::Ecstasy.is_sexual());
+    }
+
+    #[test]
+    fn fallbacks_are_other_tags_without_repeats() {
+        for &tag in FaceTag::ALL {
+            let fallbacks = tag.fallbacks();
+            let distinct: BTreeSet<_> = fallbacks.iter().collect();
+            assert!(!fallbacks.is_empty(), "{tag}");
+            assert!(!fallbacks.contains(&tag), "{tag}");
+            assert_eq!(distinct.len(), fallbacks.len(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn only_sexual_tags_fall_back_to_sexual_ones() {
+        for tag in FaceTag::ALL.iter().filter(|tag| !tag.is_sexual()) {
+            assert!(!tag.fallbacks().iter().any(|tag| tag.is_sexual()), "{tag}");
+        }
     }
 
     #[test]
