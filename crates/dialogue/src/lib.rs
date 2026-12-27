@@ -3,6 +3,9 @@ mod dialogue;
 // The crate's public API: every public item is listed here, and only here. A `pub` item a
 // module does not get listed is not reachable from outside, which `unreachable_pub` reports.
 
+/// The names `options.face_tag` takes, from the crate [`face_tag`].
+pub use face_tag::{FaceCategory, FaceTag, ParseFaceTagError};
+
 pub use dialogue::actor_info::{ActorCount, ActorInfo};
 pub use dialogue::declarations::Declarations;
 pub use dialogue::dialogue_name::DialogueName;

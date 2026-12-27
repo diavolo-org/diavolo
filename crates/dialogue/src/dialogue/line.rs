@@ -685,7 +685,7 @@ message:
   ja: こんにちは、世界。
 owner: 1
 options:
-  emotion: happy
+  face_tag: happy
   speed: 1.0
   listeners:
   - 1

@@ -72,7 +72,7 @@ nodes:
       en: Welcome, ${player_name}! You have ${gold}G.
       ja: いらっしゃい、${player_name}さん！所持金は${gold}Gだね。
     options:
-      emotion: happy
+      face_tag: happy
       speed: 1.2
       font:
         weight: 700
@@ -189,7 +189,7 @@ nodes:
         yes: { en: Take it, ja: 受ける }
         no: { en: Not now, ja: やめておく }
       message:
-        emotion: thinking
+        face_tag: thinking
   - if: lines.accept.rejected
     goto: '${lines.board.visited_count < 3 ? "board" : "give_up"}'
   - owner: 1
@@ -475,7 +475,7 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
 - message: Hello
   owner: 0
   options:
-    emotion: happy
+    face_tag: happy
     speed: 1.0
     font:
       weight: 700
@@ -488,7 +488,7 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
 |---|---|
 | `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
 | `options.kind` | `speech` (default) or `system`; see [Speakers](#speakers). |
-| `options.emotion` | Free-form string. |
+| `options.face_tag` | The speaker's facial expression, by one of the [names of `face-tag`](https://github.com/diavolo-org/diavolo/blob/main/crates/face-tag/README.md#the-names), such as `happy` or `embarrassed`. Leave it out for the usual face. |
 | `options.speed` | Typing speed factor (number). |
 | `options.font.weight` | Integer (e.g. `400`, `700`). |
 | `options.font.color` | String. |
@@ -700,7 +700,7 @@ Without `options.max`, every item given may be selected.
 |---|---|
 | `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
 | `options.response.yes` / `no` | Texts of the two answers. Both are required when `response` is given. |
-| `options.message` | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+| `options.message` | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`). |
 
 The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
 
@@ -741,7 +741,7 @@ Asks the player for a text.
 | `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
 | `pattern` | none | A regular expression the whole answer has to match. |
 | `valid` | none | A JavaScript expression, as a [selection's](#selection). |
-| `message` | none | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+| `message` | none | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`). |
 
 `initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`, evaluated when the line is reached.
 

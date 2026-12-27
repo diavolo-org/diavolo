@@ -714,6 +714,17 @@ nodes:
     }
 
     #[test]
+    fn unknown_face_tag_is_rejected() {
+        let error = "nodes:\n  main:\n  - message: hi\n    options:\n      face_tag: hapy\n"
+            .parse::<Dialogue>()
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("unknown face tag \"hapy\""),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn unknown_message_kind_is_rejected() {
         let result = "nodes:\n  main:\n  - message: hi\n    options:\n      kind: narrator\n"
             .parse::<Dialogue>();
@@ -1299,7 +1310,7 @@ nodes:
       en: Hello
       ja: こんにちは
     options:
-      emotion: happy
+      face_tag: happy
       speed: 1.0
   - choice:
     - indexed zero

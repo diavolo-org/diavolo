@@ -34,7 +34,11 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `bevy-diavolo`: the `DialogueEvent` message and `DialogueCommand::CompleteEvent`.
 - `diavolo-cli`: `diavolo play` shows events in its log, and lets you complete the ones a
   dialogue waits for. `Esc` quits, as `q` does.
-
+- `face-tag`: a new crate, with the facial expressions of characters as an enum, `FaceTag`, named
+  as Danbooru's tags. It gives the category of each and the closest others to show instead, and
+  can be used without diavolo.
+- `diavolo`: `View::face_tag`, the speaker's facial expression. `diavolo-player` and
+  `bevy-diavolo` have `FaceTag` too.
 - `diavolo-dialogue`: `set` lines, which give `mut` params, or keys and fields in them, new
   values, all at once or none. See
   [`set`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#set).
@@ -45,6 +49,11 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ### Changed
 
+- `diavolo-dialogue`: breaking, also for dialogue files: a message's `options.face_tag` replaces
+  `options.emotion`. It takes only the names of
+  [`face-tag`](https://github.com/diavolo-org/diavolo/blob/main/crates/face-tag/README.md#the-names),
+  so rename the key, and choose one of those for each value. `MessageOptions::face_tag` replaces
+  `MessageOptions::emotion`.
 - `diavolo-dialogue`: breaking: JavaScript in a dialogue can only be expressions that change
   nothing. Assignments, `++`, `--`, `delete`, functions with a body of statements and classes
   are errors when a dialogue is parsed, in `${...}` too.

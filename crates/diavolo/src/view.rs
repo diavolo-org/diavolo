@@ -22,7 +22,8 @@ use super::visit_log::ShownVisit;
 
 use crate::files::Files;
 use dialogue::{
-    Choice, Confirm, EventName, Input, InputOptions, LineType, Message, MessageKind, Selection,
+    Choice, Confirm, EventName, FaceTag, Input, InputOptions, LineType, Message, MessageKind,
+    Selection,
 };
 
 /// What the dialogue shows now, as the host should present it. Made by the runner from the
@@ -136,7 +137,13 @@ impl View {
             data.playback.fast_forward_since(),
         );
 
-        MessageView::new(actor, message.kind(), text.to_owned(), lifecycle)
+        MessageView::new(
+            actor,
+            message.kind(),
+            message.face_tag(),
+            text.to_owned(),
+            lifecycle,
+        )
     }
 
     fn confirm_view(
@@ -328,6 +335,13 @@ impl View {
     /// What kind of message is shown (`options.kind`), `None` when no message is shown.
     pub fn message_kind(&self) -> Option<MessageKind> {
         self.as_message().map(MessageView::kind)
+    }
+
+    /// The facial expression of the speaker of the message shown (`options.face_tag`). `None`
+    /// when no message is shown, and when the message does not write it: show the usual face.
+    /// When there is no picture for it, see [`FaceTag::fallbacks`].
+    pub fn face_tag(&self) -> Option<FaceTag> {
+        self.as_message().and_then(MessageView::face_tag)
     }
 
     /// Whether the message shown is a system message (`options.kind: system`): one from the
