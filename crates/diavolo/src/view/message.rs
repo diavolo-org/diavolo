@@ -2,7 +2,7 @@ use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use crate::engine::config::TypingConfig;
 use crate::visit::ShownMessage;
-use dialogue::{MessageKind, TypingSpeedFactor};
+use dialogue::{FaceTag, MessageKind, TypingSpeedFactor};
 use language_tags::LanguageTag;
 
 use std::time::Duration;
@@ -14,6 +14,7 @@ pub struct MessageView {
     /// The speaker, `None` when no actor speaks the message (narration or a system message).
     actor: Option<ViewActor>,
     kind: MessageKind,
+    face_tag: Option<FaceTag>,
     text: String,
     lifecycle: MessageLifecycle,
 }
@@ -105,12 +106,14 @@ impl MessageView {
     pub(crate) fn new(
         actor: Option<ViewActor>,
         kind: MessageKind,
+        face_tag: Option<FaceTag>,
         text: String,
         lifecycle: MessageLifecycle,
     ) -> Self {
         Self {
             actor,
             kind,
+            face_tag,
             text,
             lifecycle,
         }
@@ -125,6 +128,11 @@ impl MessageView {
     /// What kind of message it is (`options.kind`).
     pub fn kind(&self) -> MessageKind {
         self.kind
+    }
+
+    /// The speaker's facial expression (`options.face_tag`), `None` when not written.
+    pub fn face_tag(&self) -> Option<FaceTag> {
+        self.face_tag
     }
 
     /// The part of the text shown so far: the whole of it once the message has completed.
@@ -176,7 +184,13 @@ mod tests {
     use super::*;
 
     fn view(text: &str, lifecycle: MessageLifecycle) -> MessageView {
-        MessageView::new(None, MessageKind::default(), text.to_owned(), lifecycle)
+        MessageView::new(
+            None,
+            MessageKind::default(),
+            None,
+            text.to_owned(),
+            lifecycle,
+        )
     }
 
     #[test]

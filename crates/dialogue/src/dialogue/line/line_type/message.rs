@@ -1,6 +1,7 @@
 use crate::dialogue::de::strict;
 use crate::dialogue::texts::Texts;
 
+use face_tag::FaceTag;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -43,6 +44,11 @@ impl Message {
             .as_ref()
             .and_then(|options| options.kind)
             .unwrap_or_default()
+    }
+
+    /// The speaker's facial expression, from `options.face_tag`.
+    pub fn face_tag(&self) -> Option<FaceTag> {
+        self.options.as_ref().and_then(|options| options.face_tag)
     }
 
     /// Whether it is a system message (`options.kind: system`).
@@ -117,10 +123,10 @@ pub struct MessageOptions {
     pub kind: Option<MessageKind>,
     #[serde(
         default,
-        deserialize_with = "strict::some_string",
+        deserialize_with = "strict::some",
         skip_serializing_if = "Option::is_none"
     )]
-    pub emotion: Option<String>,
+    pub face_tag: Option<FaceTag>,
     #[serde(
         default,
         deserialize_with = "strict::some",

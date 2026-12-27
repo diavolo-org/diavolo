@@ -26,6 +26,7 @@ dialogue = { package = "diavolo-dialogue", version = "0.0.1", path = "crates/dia
 diavolo = { version = "0.0.1", path = "crates/diavolo" }
 diavolo-player = { version = "0.0.1", path = "crates/player" }
 diavolo-tester = { version = "0.0.1", path = "crates/tester" }
+face-tag = { version = "0.0.1", path = "crates/face-tag" }
 
 # The Boa crates must be one version: dialogue parses texts with the parser that diavolo's
 # engine later runs them with.

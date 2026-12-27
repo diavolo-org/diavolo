@@ -133,7 +133,7 @@
     },
 
     "line": {
-      "description": "A line has exactly one of: message, choice, selection, confirm, input, eval, goto, call, emit, await, return, exit.",
+      "description": "A line has exactly one of: message, choice, selection, confirm, input, set, compute, goto, call, emit, await, return, exit.",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/messageLine" },
@@ -141,7 +141,8 @@
         { "$ref": "#/$defs/choiceLine" },
         { "$ref": "#/$defs/selectionLine" },
         { "$ref": "#/$defs/inputLine" },
-        { "$ref": "#/$defs/evalLine" },
+        { "$ref": "#/$defs/setLine" },
+        { "$ref": "#/$defs/computeLine" },
         { "$ref": "#/$defs/gotoLine" },
         { "$ref": "#/$defs/callLine" },
         { "$ref": "#/$defs/emitLine" },
@@ -352,16 +353,41 @@
         }
       }
     },
-    "evalLine": {
+    "jsValue": {
+      "description": "A value, given by a JavaScript expression, or written as a number or a boolean.",
+      "anyOf": [
+        { "$ref": "#/$defs/jsCode" },
+        { "type": ["number", "boolean"] }
+      ]
+    },
+    "setLine": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["eval"],
+      "required": ["set"],
       "properties": {
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
-        "eval": {
-          "description": "JavaScript script: any statements.",
-          "$ref": "#/$defs/jsCode"
+        "set": {
+          "description": "New values of `mut` params, by the name of the param (`gold`), or of a key or field in it (`bag.potion`). Every value is evaluated before any is set. A list is set only as a whole.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+          },
+          "additionalProperties": { "$ref": "#/$defs/jsValue" }
+        }
+      }
+    },
+    "computeLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "compute"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "compute": {
+          "description": "Evaluated when the line is reached, and kept as `lines.<id>.value`.",
+          "$ref": "#/$defs/jsValue"
         }
       }
     },
@@ -516,7 +542,25 @@
           "description": "speech (default): part of the story, an actor's line or narration. system: a message from the game itself (e.g. \"Save the game?\"), with no owner; a host may refuse dialogues that contain one.",
           "enum": ["speech", "system"]
         },
-        "emotion": { "type": "string" },
+        "face_tag": {
+          "description": "The speaker's facial expression, a name of the crate face-tag.",
+          "enum": [
+            "expressionless", "serious", "thinking", "pensive",
+            "happy", "smile", "light_smile", "grin", "laughing", "stifled_laugh", "happy_tears", "excited", "ecstasy",
+            "confident", "determined", "smug", "smirk", "doyagao",
+            "evil_smile", "evil_grin", "crazy_smile", "crazy",
+            "angry", "furious", "annoyed", "frustrated", "scowl", "frown", "pout", "sulking", "envy",
+            "disgust", "disdain", "skeptical",
+            "bored", "unamused", "jitome", "sigh",
+            "sad", "sad_smile", "crying", "sobbing", "depressed", "despair", "disappointed", "lonely", "guilt",
+            "surprised", "confused",
+            "scared", "horrified", "screaming", "panicking", "traumatized", "distress",
+            "worried", "nervous", "nervous_smile", "forced_smile",
+            "embarrassed", "shy", "flustered", "blush",
+            "sleepy", "exhausted", "drunk", "pain", "wince",
+            "seductive_smile", "naughty_face", "aroused", "torogao", "ahegao", "ohogao", "ohhoai", "fucked_silly"
+          ]
+        },
         "speed": {
           "description": "Typing speed factor.",
           "type": "number"

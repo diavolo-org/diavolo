@@ -3,6 +3,9 @@ mod dialogue;
 // The crate's public API: every public item is listed here, and only here. A `pub` item a
 // module does not get listed is not reachable from outside, which `unreachable_pub` reports.
 
+/// The names `options.face_tag` takes, from the crate [`face_tag`].
+pub use face_tag::{FaceCategory, FaceTag, ParseFaceTagError};
+
 pub use dialogue::actor_info::{ActorCount, ActorInfo};
 pub use dialogue::declarations::Declarations;
 pub use dialogue::dialogue_name::DialogueName;
@@ -18,20 +21,21 @@ pub use dialogue::imports::{
     DeclaredEvent, DuplicateImportError, Import, ImportName, ImportPath, ImportedContent,
     ImportedFile, Imports, ParseImportNameError, ParseImportPathError, imported_paths,
 };
+pub use dialogue::js::forbidden::ForbiddenJs;
 pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLOBALS};
 pub use dialogue::line::{
-    Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Confirm, ConfirmOptions,
-    ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval, EventCall, Exit,
+    Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Compute, Confirm,
+    ConfirmOptions, ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, EventCall, Exit,
     ExitValue, FontProperties, Goto, GotoTarget, GotoValue, Input, InputOptions, InputOptionsError,
     ItemConditions, ItemKey, ItemQuantity, Items, Keyboard, Listeners, MAX_QUANTITY, Message,
     MessageKind, MessageOptions, Normalization, Owner, ParseGotoTargetError, ParseItemKeyError,
     ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
-    Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout,
-    TotalQuantity, TypingSpeedFactor,
+    Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Set, SetError,
+    Timeout, TotalQuantity, TypingSpeedFactor,
 };
 pub use dialogue::line::{
-    JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,
-    ParseLineIdError, ParseLineIfError,
+    JsExpression, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError, ParseLineIdError,
+    ParseLineIfError,
 };
 pub use dialogue::line_location::{DialogueLocation, LineLocation};
 pub use dialogue::load::{LoadDialogueError, LoadDialogueErrorKind};
@@ -40,8 +44,9 @@ pub use dialogue::node::{MutableNodeParamError, Node};
 pub use dialogue::node_key::{NodeKey, ParseNodeKeyError};
 pub use dialogue::nodes::{Nodes, NodesError};
 pub use dialogue::params::{
-    DuplicateParamError, Mutability, ParamName, ParamType, ParamVar, Params, ParamsIter,
-    ParseParamNameError, ParseParamTypeError, ParseParamVarError,
+    DuplicateParamError, Mutability, ParamName, ParamPath, ParamPathError, ParamType, ParamVar,
+    Params, ParamsIter, ParseParamNameError, ParseParamPathError, ParseParamTypeError,
+    ParseParamVarError,
 };
 pub use dialogue::qualified::{ParseQualifiedError, Qualified};
 pub use dialogue::texts::{

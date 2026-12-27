@@ -11,6 +11,7 @@ keywords = ["dialogue", "gamedev", "yaml", "parser"]
 categories = ["game-development", "parser-implementations"]
 
 [dependencies]
+face-tag = { workspace = true, features = ["serde"] }
 thiserror.workspace = true
 indexmap = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }

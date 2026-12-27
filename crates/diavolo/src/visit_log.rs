@@ -91,9 +91,13 @@ impl VisitLog {
                     now,
                 ),
             ),
-            LineVisits::Eval(visits) => visits.push(
+            LineVisits::Set(visits) => {
+                evaluated_line.into_set_or_panic();
+                visits.push(frame, SetVisit::new(now))
+            }
+            LineVisits::Compute(visits) => visits.push(
                 frame,
-                EvalVisit::new(evaluated_line.into_eval_or_panic(), now),
+                ComputeVisit::new(evaluated_line.into_compute_or_panic(), now),
             ),
             LineVisits::Goto(visits) => {
                 let (target, _line_index) = evaluated_line.into_goto_or_panic();
@@ -200,7 +204,8 @@ pub(crate) enum LineVisits {
     Selection(VisitsOf<SelectionVisit>),
     Input(VisitsOf<InputVisit>),
     Confirm(VisitsOf<ConfirmVisit>),
-    Eval(VisitsOf<EvalVisit>),
+    Set(VisitsOf<SetVisit>),
+    Compute(VisitsOf<ComputeVisit>),
     Goto(VisitsOf<GotoVisit>),
     Call(VisitsOf<CallVisit>),
     /// Of an `emit` or an `await` line.
@@ -228,7 +233,8 @@ impl LineVisits {
             LineVisits::Choice(s) => s.latest(frame).map(ShownVisit::Choice),
             LineVisits::Selection(s) => s.latest(frame).map(ShownVisit::Selection),
             LineVisits::Input(s) => s.latest(frame).map(ShownVisit::Input),
-            LineVisits::Eval(_)
+            LineVisits::Set(_)
+            | LineVisits::Compute(_)
             | LineVisits::Goto(_)
             | LineVisits::Call(_)
             | LineVisits::Event(_)
@@ -244,7 +250,8 @@ impl LineVisits {
             LineVisits::Choice(s) => !s.is_empty(),
             LineVisits::Selection(s) => !s.is_empty(),
             LineVisits::Input(s) => !s.is_empty(),
-            LineVisits::Eval(s) => !s.is_empty(),
+            LineVisits::Set(s) => !s.is_empty(),
+            LineVisits::Compute(s) => !s.is_empty(),
             LineVisits::Goto(s) => !s.is_empty(),
             LineVisits::Call(s) => !s.is_empty(),
             LineVisits::Event(s) => !s.is_empty(),
@@ -260,7 +267,8 @@ impl LineVisits {
             LineVisits::Choice(s) => s.len(),
             LineVisits::Selection(s) => s.len(),
             LineVisits::Input(s) => s.len(),
-            LineVisits::Eval(s) => s.len(),
+            LineVisits::Set(s) => s.len(),
+            LineVisits::Compute(s) => s.len(),
             LineVisits::Goto(s) => s.len(),
             LineVisits::Call(s) => s.len(),
             LineVisits::Event(s) => s.len(),
@@ -278,7 +286,8 @@ impl LineVisits {
             LineVisits::Choice(s) => s.count_in(frame),
             LineVisits::Selection(s) => s.count_in(frame),
             LineVisits::Input(s) => s.count_in(frame),
-            LineVisits::Eval(s) => s.count_in(frame),
+            LineVisits::Set(s) => s.count_in(frame),
+            LineVisits::Compute(s) => s.count_in(frame),
             LineVisits::Goto(s) => s.count_in(frame),
             LineVisits::Call(s) => s.count_in(frame),
             LineVisits::Event(s) => s.count_in(frame),
@@ -296,7 +305,8 @@ impl From<&LineType> for LineVisits {
             LineType::Choice(_) => LineVisits::Choice(ChoiceVisits::default()),
             LineType::Selection(_) => LineVisits::Selection(SelectionVisits::default()),
             LineType::Input(_) => LineVisits::Input(InputVisits::default()),
-            LineType::Eval(_) => LineVisits::Eval(EvalVisits::default()),
+            LineType::Set(_) => LineVisits::Set(SetVisits::default()),
+            LineType::Compute(_) => LineVisits::Compute(ComputeVisits::default()),
             LineType::Goto(_) => LineVisits::Goto(GotoVisits::default()),
             LineType::Call(_) => LineVisits::Call(CallVisits::default()),
             LineType::Emit(_) | LineType::Await(_) => LineVisits::Event(EventVisits::default()),
@@ -378,7 +388,8 @@ type ConfirmVisits = VisitsOf<ConfirmVisit>;
 type ChoiceVisits = VisitsOf<ChoiceVisit>;
 type SelectionVisits = VisitsOf<SelectionVisit>;
 type InputVisits = VisitsOf<InputVisit>;
-type EvalVisits = VisitsOf<EvalVisit>;
+type SetVisits = VisitsOf<SetVisit>;
+type ComputeVisits = VisitsOf<ComputeVisit>;
 type GotoVisits = VisitsOf<GotoVisit>;
 type CallVisits = VisitsOf<CallVisit>;
 type EventVisits = VisitsOf<EventVisit>;
@@ -410,8 +421,8 @@ impl InputVisits {
     }
 }
 
-impl EvalVisits {
-    /// The value of the script on the visit.
+impl ComputeVisits {
+    /// The value of the expression on the visit.
     pub(crate) fn value(&self, frame: FrameId) -> Option<&JsValue> {
         self.latest(frame).map(|s| s.value())
     }
