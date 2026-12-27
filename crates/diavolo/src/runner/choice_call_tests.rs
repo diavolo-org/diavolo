@@ -62,12 +62,15 @@ nodes:
         talk: { call: talk }
   - message: Come again! ${lines.menu.visited_count}
   goods:
-  - choice: { herb: Herb, ring: Ring }
-    options:
-      call: sure
-      args: { item: self.selected, price: 'self.selected === "herb" ? 10 : 90' }
+    mutates: [gold]
+    lines:
+    - choice: { herb: Herb, ring: Ring }
+      options:
+        call: sure
+        args: { item: self.selected, price: 'self.selected === "herb" ? 10 : 90' }
   sure:
     params: { item: string, price: integer }
+    mutates: [gold]
     lines:
     - confirm: Buy ${params.item} for ${params.price}?
     - if: prev.approved
@@ -196,12 +199,43 @@ nodes:
     options: { call: close }
   - exit: 7
   close:
-  - set: { open: 'false' }
+    mutates: [open]
+    lines:
+    - set: { open: 'false' }
 "#,
         r#"{"open": true}"#,
     );
     select(&mut runner, "0");
     assert_eq!(runner.exit_code(), Some(7));
+}
+
+/// As a `call` line by a template, it is checked once its target is known.
+#[test]
+fn an_item_may_call_only_what_changes_no_more_than_its_node() {
+    let mut runner = try_start(
+        r#"
+params: { gold: mut integer }
+nodes:
+  main:
+  - call: menu
+  menu:
+  - choice: { look: Look, pay: Pay }
+    options: { call: '${self.selected}' }
+  look:
+  - message: ${gold}
+  pay:
+    mutates: [gold]
+    lines:
+    - set: { gold: 0 }
+"#,
+        r#"{"gold": 5}"#,
+    );
+    select(&mut runner, "look");
+    assert_eq!(layers(&runner), ["look"]);
+    accept(&mut runner, Action::Cancel);
+    let error = (runner.dispatch(Action::Select("pay".parse().unwrap()))).unwrap_err();
+    let expected = "node 'menu' calls 'pay', which may change 'gold', without saying so";
+    assert!(error.to_string().contains(expected), "{error}");
 }
 
 #[test]

@@ -10,6 +10,7 @@ pub struct DialogueCtx {
     /// The args given by the host, not yet checked against the dialogue's declaration.
     args: serde_json::Value,
     allows_system_messages: bool,
+    seed: Option<u64>,
 }
 
 impl Default for DialogueCtx {
@@ -18,6 +19,7 @@ impl Default for DialogueCtx {
             actors: Actors::default(),
             args: no_args(),
             allows_system_messages: true,
+            seed: None,
         }
     }
 }
@@ -43,6 +45,11 @@ impl DialogueCtx {
         self.allows_system_messages
     }
 
+    /// The seed of the dialogue's random numbers, if the host gave one.
+    pub fn seed(&self) -> Option<u64> {
+        self.seed
+    }
+
     /// Checks the args given by the host against the dialogue's declaration and builds their
     /// initial state.
     pub(crate) fn args_state(
@@ -59,6 +66,7 @@ pub struct DialogueCtxBuilder {
     actors: Option<Actors>,
     args: Option<serde_json::Value>,
     allow_system_messages: Option<bool>,
+    seed: Option<u64>,
 }
 
 impl DialogueCtxBuilder {
@@ -96,6 +104,16 @@ impl DialogueCtxBuilder {
         self
     }
 
+    /// The seed of the dialogue's random numbers (`Math.random()`): with the same seed, args and
+    /// answers, a dialogue goes the same way again, e.g. in a test or a replay. `None` takes a
+    /// new one each time, which [`Runner::seed`](crate::Runner::seed) tells.
+    pub fn seed(mut self, seed: Option<u64>) -> Self {
+        if seed.is_some() {
+            self.seed = seed;
+        }
+        self
+    }
+
     pub fn build(self) -> DialogueCtx {
         let defaults = DialogueCtx::default();
         DialogueCtx {
@@ -104,6 +122,7 @@ impl DialogueCtxBuilder {
             allows_system_messages: self
                 .allow_system_messages
                 .unwrap_or(defaults.allows_system_messages),
+            seed: self.seed,
         }
     }
 }

@@ -149,7 +149,7 @@ impl Runner {
 
     /// Calls the node that the item `key` of the current choice, now selected, calls, if any.
     fn open_selected(&mut self, key: &ItemKey) -> Result<(), RunError> {
-        let (choice, file, visit_index) = {
+        let (choice, caller, visit_index) = {
             let data = self.store.data.borrow();
             let Some(LineType::Choice(choice)) = data.current_line_type(&self.files) else {
                 unreachable!("an item was selected, so the line is a choice");
@@ -158,7 +158,7 @@ impl Runner {
             let visit_index = (data.visit_log)
                 .latest_choice_index(cursor, data.call_stack.current_frame_id())
                 .expect("the choice shown has been visited");
-            (choice, cursor.node.file, visit_index)
+            (choice, cursor.node.clone(), visit_index)
         };
         let calls = {
             let data = self.store.data.borrow();
@@ -172,7 +172,7 @@ impl Runner {
         };
 
         self.store.data.borrow_mut().evaluating = Evaluating::Answered;
-        let called = Self::eval_call(&mut self.boa_ctx, &self.files, file, call);
+        let called = Self::eval_call(&mut self.boa_ctx, &self.files, &caller, call);
         self.store.data.borrow_mut().evaluating = Evaluating::Line;
         let (_, node, params) = called?;
 

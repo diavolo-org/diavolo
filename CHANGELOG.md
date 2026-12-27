@@ -79,6 +79,11 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `lines.<id>.value`. See
   [`compute`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#compute).
 - `diavolo`: `RunError::SetType` and `RunError::SetInMissing`, for a `set` that fails.
+- A seed for the random numbers of a dialogue, to play it the same way again:
+  `DialogueCtxBuilder::seed` and `Runner::seed` of `diavolo`, `RawDialogueData::seed` and
+  `Player::seed` of `diavolo-player`, `AssetDialogueData::seed` of `bevy-diavolo`, and
+  `diavolo play --seed`.
+- `diavolo-dialogue`: `Node::mutates`, `Dialogue::changed_by` and `JsExpression::for_compute`.
 
 ### Changed
 
@@ -90,6 +95,22 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo-dialogue`: breaking: JavaScript in a dialogue can only be expressions that change
   nothing. Assignments, `++`, `--`, `delete`, functions with a body of statements and classes
   are errors when a dialogue is parsed, in `${...}` too.
+- `diavolo-dialogue`: breaking, also for dialogue files: a node other than `main` has to name in
+  `mutates` the `mut` params that it, or a node it calls, changes. Write
+  `buy: { mutates: [gold], lines: [...] }`, and the same on the nodes that call `buy`. See
+  [What a node changes](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#what-a-node-changes).
+  `Node::new` takes these names and `Node::into_parts` gives them.
+- `diavolo-dialogue`: breaking, also for dialogue files: only a `compute` line can use
+  `Math.random()` and `realtime`. Compute the value in a line before, and read it as
+  `lines.<id>.value`.
+- `diavolo`: breaking, also for dialogue files: what `lines` tells of a line, such as `selected`
+  or `value`, is of the current call of the node only, and `undefined` until that call visits the
+  line. It was that of an earlier call. `visited` and `visited_count` still count every call.
+  Return what the next call needs, or keep it in a `mut` param.
+- `diavolo`: breaking: the global object and the built-in objects of JavaScript are frozen, so no
+  expression can change what another one reads (`Object.assign(Math, ...)`).
+- `diavolo`: breaking: the value of a `return` has to be data, as that of a `compute`, and is a
+  frozen copy. A function, a `Date` or a `Map` is an error.
 - `diavolo`: breaking: expressions read frozen copies of the values of `mut` params too.
   An object read from one no longer shows the values the param gets later.
 - `diavolo`: breaking: `eval()` and `Function()` throw in JavaScript.
@@ -114,7 +135,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `wait` line that ends. Handle its error as that of `Runner::dispatch`, and call
   `Runner::take_outputs` after it too.
 - `diavolo-player`: breaking: `Error::Parse` holds a `LoadDialogueError`, which names the file.
-- `RawDialogueData` of `diavolo-player` and `DialogueAsset` of `bevy-diavolo` have new fields,
+- `RawDialogueData` of `diavolo-player`, and `DialogueAsset` and `AssetDialogueData` of
+  `bevy-diavolo` have new fields,
   which breaks code that lists them all.
 - `diavolo-player`: a dialogue that fails sends the changes to args made before the failing
   line, before `Ended`.

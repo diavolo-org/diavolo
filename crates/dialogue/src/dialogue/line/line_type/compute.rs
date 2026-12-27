@@ -1,5 +1,5 @@
 use super::super::JsExpression;
-use super::r#return::{deserialize_value, serialize_value};
+use super::r#return::{deserialize_compute, serialize_value};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 /// (`lines.<id>.value`), then goes on to the next line. The line must have an `id`, as a value
 /// that nothing can name is of no use.
 ///
-/// It is written as the value of `return` is, but for `null`.
+/// It is written as the value of `return` is, but for `null`, and is the only line whose
+/// expression may read a random number or the real time (see [`JsExpression::for_compute`]).
 ///
 /// It reads and writes the value of the `compute` key; [`Line`](crate::Line) reads and writes
 /// the key.
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 pub struct Compute {
     #[serde(
         serialize_with = "serialize_value",
-        deserialize_with = "deserialize_value"
+        deserialize_with = "deserialize_compute"
     )]
     pub expression: JsExpression,
 }
@@ -31,6 +32,7 @@ mod tests {
             ("gold * 2\n", "gold * 2"),
             ("true\n", "true"),
             ("1.5\n", "1.5"),
+            ("Math.random()\n", "Math.random()"),
             ("undefined\n", "undefined"),
             ("'null'\n", "null"),
         ] {

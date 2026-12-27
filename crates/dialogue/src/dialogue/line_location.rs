@@ -43,7 +43,7 @@ impl Display for LineLocation {
 /// events or imports.
 ///
 /// Displayed as the line (`main[2]`) or as the path of the declaration in the file (`params`,
-/// `nodes.shop.params`, `types.Quest`, `events.start_battle`, `imports.shop`).
+/// `nodes.shop.params`, `nodes.shop.mutates`, `types.Quest`, `events.start_battle`, `imports.shop`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DialogueLocation {
     /// A line.
@@ -52,6 +52,8 @@ pub enum DialogueLocation {
     Params,
     /// The `params` of a node, which always exists.
     NodeParams(NodeKey),
+    /// The `mutates` of a node, which always exists.
+    NodeMutates(NodeKey),
     /// A record type under `types`, which is always declared.
     Type(TypeName),
     /// An event under `events`, which is always declared.
@@ -88,6 +90,7 @@ impl Display for DialogueLocation {
             DialogueLocation::Line(line) => line.fmt(f),
             DialogueLocation::Params => f.write_str("params"),
             DialogueLocation::NodeParams(node) => write!(f, "nodes.{node}.params"),
+            DialogueLocation::NodeMutates(node) => write!(f, "nodes.{node}.mutates"),
             DialogueLocation::Type(name) => write!(f, "types.{name}"),
             DialogueLocation::Event(name) => write!(f, "events.{name}"),
             DialogueLocation::Import(name) => write!(f, "imports.{name}"),

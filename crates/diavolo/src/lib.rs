@@ -13,6 +13,7 @@ mod files;
 mod input_rules;
 mod marked_text;
 mod playback;
+mod random;
 mod runner;
 mod snapshot;
 mod store;

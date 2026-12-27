@@ -2,7 +2,7 @@ use crate::dialogue::hidden_char::{
     HiddenChar, find_escaped, find_written, is_forbidden_control, is_invisible_format,
 };
 
-use crate::dialogue::js::forbidden::{ForbiddenJs, find_forbidden};
+use crate::dialogue::js::forbidden::{ForbiddenJs, Reads, find_forbidden};
 use crate::dialogue::js::parse::{end_position, error_message, parse_script};
 
 use boa_ast::expression::Expression;
@@ -132,7 +132,7 @@ impl Text {
             _ => return Err(ParseTextError::EndsEarly(raw)),
         };
 
-        if let Some((found, at)) = find_forbidden(template) {
+        if let Some((found, at)) = find_forbidden(template, &interner, Reads::Stable) {
             let (line, column) = (at.line_number(), at.column_number());
             return Err(ParseTextError::Forbidden {
                 text: raw,

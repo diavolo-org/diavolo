@@ -132,7 +132,7 @@ impl VisitLog {
         self.get(node_id)
     }
 
-    /// The latest visit to the line at `cursor` that `frame` can see (see
+    /// The latest visit to the line at `cursor` that `frame` made (see
     /// [`VisitsOf::latest`]), if it is a `T` line.
     pub(crate) fn latest_visit_mut<T: Visit>(
         &mut self,
@@ -148,7 +148,7 @@ impl VisitLog {
         self.line_visits_mut(cursor).and_then(T::visits_mut)
     }
 
-    /// The latest visit to the line at `cursor` that `frame` can see, if it is a line that is
+    /// The latest visit to the line at `cursor` that `frame` made, if it is a line that is
     /// shown, as the visit of its line type.
     pub(crate) fn shown_visit(&self, cursor: &Cursor, frame: FrameId) -> Option<ShownVisit<'_>> {
         self.line_visits(cursor)?.shown_visit(frame)
@@ -246,7 +246,7 @@ pub(crate) enum ShownVisit<'a> {
 }
 
 impl LineVisits {
-    /// The latest visit that `frame` can see, if the line is one that is shown and has one.
+    /// The latest visit that `frame` made, if the line is one that is shown and has one.
     fn shown_visit(&self, frame: FrameId) -> Option<ShownVisit<'_>> {
         match self {
             LineVisits::Message(s) => s.latest(frame).map(ShownVisit::Message),
@@ -381,21 +381,21 @@ impl<T: Visit> VisitsOf<T> {
         self.visits.get_mut(index)
     }
 
-    /// The latest visit that `frame` can see: one it made itself or one made before it was
-    /// called. Visits by its nested calls (a node calling itself) are skipped; they belong to
-    /// those calls, which have larger ids.
+    /// The latest visit that `frame` made itself. What other calls of the node did, earlier or
+    /// nested ones (a node calling itself), belongs to those calls: a node starts each call
+    /// knowing nothing of them but the counts.
     pub(crate) fn latest(&self, frame: FrameId) -> Option<&T> {
         self.latest_index(frame).map(|index| &self.visits[index])
     }
 
-    /// The index of the latest visit that `frame` can see; see [`latest`](Self::latest).
+    /// The index of the latest visit that `frame` made itself; see [`latest`](Self::latest).
     pub(crate) fn latest_index(&self, frame: FrameId) -> Option<usize> {
         self.frames
             .iter()
-            .rposition(|&visit_frame| visit_frame <= frame)
+            .rposition(|&visit_frame| visit_frame == frame)
     }
 
-    /// The latest visit that `frame` can see; see [`latest`](Self::latest).
+    /// The latest visit that `frame` made itself; see [`latest`](Self::latest).
     pub(crate) fn latest_mut(&mut self, frame: FrameId) -> Option<&mut T> {
         self.latest_index(frame)
             .map(move |index| &mut self.visits[index])
@@ -423,7 +423,7 @@ type EventVisits = VisitsOf<EventVisit>;
 type WaitVisits = VisitsOf<WaitVisit>;
 type ReturnVisits = VisitsOf<ReturnVisit>;
 
-// These read the latest visit that `frame` can see; see `VisitsOf::latest`.
+// These read the latest visit that `frame` made; see `VisitsOf::latest`.
 
 impl ConfirmVisits {
     pub(crate) fn confirmed(&self, frame: FrameId) -> Option<bool> {
