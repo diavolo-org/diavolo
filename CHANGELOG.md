@@ -129,6 +129,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 - `diavolo-dialogue`: a line's `options` may be written before its `message` or `confirm` also
   when they hold `kind`, which was an error.
+- `diavolo`: `self.entered_count` and `self.entered_count_in_call` in the `options.valid` of a
+  `selection` were one too many. They are now the same as in the line's texts.
 
 ## 0.0.1 - 2026-12-27
 

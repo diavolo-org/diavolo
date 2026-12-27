@@ -1139,7 +1139,7 @@ Each line object has:
 | `visited` | all | Whether the line has been visited. |
 | `visited_count` | all | Number of visits. |
 | `visited_in_call` / `visited_count_in_call` | all | The same, counting only the current call's own visits: not those of an earlier call of the node, nor of its nested calls when it calls itself. |
-| `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
+| `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`, or the same as them in the line's `options.valid` and in the args a choice's item calls a node with, where they count this time already. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
 | `selected` | `choice` | Selected item key, a string (`"0"` for the first item of a list choice). |
 | `selected_at` | `choice` | `Temporal.Instant` of the selection. |
 | `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |

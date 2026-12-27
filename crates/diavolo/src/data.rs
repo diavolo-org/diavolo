@@ -23,11 +23,22 @@ pub(crate) struct Data {
     pub(crate) args: ArgsState,
     pub(crate) events: EventsState,
     pub(crate) clock: Clock,
-    /// Whether a line's `if` is being evaluated: the line has not been entered yet.
-    pub(crate) evaluating_if: bool,
-    /// Whether the args a choice's item calls a node with are being evaluated: the visit to the
-    /// line has been recorded already, unlike when anything else is evaluated for it.
-    pub(crate) evaluating_choice_args: bool,
+    /// What of the current line JavaScript is evaluated for.
+    pub(crate) evaluating: Evaluating,
+}
+
+/// What of the current line is evaluated, which tells whether the line has been entered and
+/// whether its visit is recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Evaluating {
+    /// Its `if`: the line has not been entered yet.
+    If,
+    /// The line itself: it is being entered, and its visit is recorded afterwards.
+    #[default]
+    Line,
+    /// What is evaluated on the player's answer, its `valid` or the args a choice's item calls
+    /// a node with: its visit is recorded already.
+    Answered,
 }
 
 /// A dialogue with no actor nor arg, started at the Unix epoch.
@@ -49,8 +60,7 @@ impl Data {
             args: ArgsState::default(),
             events: EventsState::default(),
             clock,
-            evaluating_if: false,
-            evaluating_choice_args: false,
+            evaluating: Evaluating::default(),
         }
     }
 
