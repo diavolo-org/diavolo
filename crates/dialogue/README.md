@@ -1080,7 +1080,7 @@ Waits for some seconds, then goes on by itself: for a pause between two messages
 
 ### `return`
 
-Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
+Returns from the current node. The value is evaluated as a JavaScript expression (not a template), so a string must be quoted inside it. Like a [`compute`](#compute)'s, it must be data, and is a frozen copy: returning a function, a `Date` or a `Map` is an error. `null` returns `undefined`. The returned value is available as `lines.<id>.returned` on the `call` line.
 
 ```yaml
 - return: 42

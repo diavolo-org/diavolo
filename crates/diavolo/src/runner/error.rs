@@ -11,6 +11,7 @@
 use super::MAX_LINES_WITHOUT_WAITING;
 use crate::arg_value::PathError;
 use crate::args_state::ArgsError;
+use crate::boa_ctx::ScriptError;
 use crate::call_stack::CallStackOverflow;
 use crate::events::EventResultError;
 use crate::visit::selection::SelectionError;
@@ -137,8 +138,8 @@ fn in_file(file: &Option<String>) -> String {
         .map_or_else(String::new, |path| format!(" in {path}"))
 }
 
-impl From<boa_engine::JsError> for RunError {
-    fn from(error: boa_engine::JsError) -> Self {
+impl From<ScriptError> for RunError {
+    fn from(error: ScriptError) -> Self {
         Self::Js(error.to_string())
     }
 }
@@ -280,8 +281,8 @@ impl From<RunError> for ActionError {
     }
 }
 
-impl From<boa_engine::JsError> for ActionError {
-    fn from(error: boa_engine::JsError) -> Self {
+impl From<ScriptError> for ActionError {
+    fn from(error: ScriptError) -> Self {
         Self::Failed(error.into())
     }
 }

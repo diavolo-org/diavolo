@@ -2,7 +2,7 @@ use super::impl_visit;
 
 use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
-use boa_engine::JsValue;
+use crate::kept_value::KeptValue;
 use dialogue::{NodeKey, Qualified};
 
 impl_visit!(CallVisit, Call);
@@ -22,7 +22,7 @@ pub(crate) struct CallVisit {
 #[derive(Debug, Clone)]
 pub(crate) struct Returned {
     pub returned_at: Timestamp,
-    pub value: JsValue,
+    pub value: KeptValue,
 }
 
 impl CallVisit {
@@ -47,7 +47,7 @@ impl CallVisit {
         self.returned.as_ref()
     }
 
-    pub(crate) fn ret(&mut self, value: JsValue, now: Timestamp) {
+    pub(crate) fn ret(&mut self, value: KeptValue, now: Timestamp) {
         if self.returned.is_some() {
             debug_assert!(false, "Call already returned");
             tracing::warn!("Call already returned");
@@ -83,10 +83,10 @@ mod tests {
         assert_eq!(state.args(), &args);
         assert!(state.returned().is_none());
 
-        state.ret(JsValue::from(1), timestamp_at(2));
+        state.ret(KeptValue::from(1), timestamp_at(2));
 
         let returned = state.returned().unwrap();
-        assert_eq!(returned.value, JsValue::from(1));
+        assert_eq!(returned.value, KeptValue::from(1));
         assert_eq!(returned.returned_at, timestamp_at(2));
     }
 
@@ -96,7 +96,7 @@ mod tests {
     #[should_panic(expected = "Call already returned")]
     fn second_ret_panics_in_debug() {
         let mut state = CallVisit::new(NodeKey::main().into(), Vec::new(), timestamp_at(1));
-        state.ret(JsValue::from(1), timestamp_at(2));
-        state.ret(JsValue::from(2), timestamp_at(3));
+        state.ret(KeptValue::from(1), timestamp_at(2));
+        state.ret(KeptValue::from(2), timestamp_at(3));
     }
 }

@@ -90,6 +90,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo-dialogue`: breaking: JavaScript in a dialogue can only be expressions that change
   nothing. Assignments, `++`, `--`, `delete`, functions with a body of statements and classes
   are errors when a dialogue is parsed, in `${...}` too.
+- `diavolo`: breaking: the value of a `return` has to be data, as that of a `compute`, and is a
+  frozen copy. A function, a `Date` or a `Map` is an error.
 - `diavolo`: breaking: expressions read frozen copies of the values of `mut` params too.
   An object read from one no longer shows the values the param gets later.
 - `diavolo`: breaking: `eval()` and `Function()` throw in JavaScript.
@@ -131,6 +133,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   when they hold `kind`, which was an error.
 - `diavolo`: `self.entered_count` and `self.entered_count_in_call` in the `options.valid` of a
   `selection` were one too many. They are now the same as in the line's texts.
+- `diavolo`: a `Runner` whose dialogue kept a list or an object with `compute` or `return` was
+  never freed.
 
 ## 0.0.1 - 2026-12-27
 

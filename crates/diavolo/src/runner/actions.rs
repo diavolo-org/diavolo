@@ -352,11 +352,9 @@ impl Runner {
         self.store.data.borrow_mut().evaluating = Evaluating::Answered;
         let result = self.boa_ctx.eval_boolean(valid);
         self.store.data.borrow_mut().evaluating = Evaluating::Line;
-        result?.map_err(|value| {
+        result?.map_err(|given| {
             RunError::InvalidValue(format!(
-                "{line} valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
-                value.display(),
-                value.type_of()
+                "{line} valid must evaluate to a boolean, but '{valid}' evaluated to {given}"
             ))
         })
     }

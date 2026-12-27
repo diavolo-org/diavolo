@@ -96,19 +96,6 @@ pub(crate) fn epoch_millis(time: SystemTime) -> i64 {
     }
 }
 
-/// Boa's clock: what `Date` and `Temporal` read as the current time.
-impl boa_engine::context::Clock for Clock {
-    /// The dialogue time, which only moves forward.
-    fn now(&self) -> boa_engine::context::time::JsInstant {
-        let elapsed = self.now().0;
-        boa_engine::context::time::JsInstant::new(elapsed.as_secs(), elapsed.subsec_nanos())
-    }
-
-    fn system_time_millis(&self) -> i64 {
-        self.epoch_millis(self.now())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,9 +115,5 @@ mod tests {
         let shared = clock.clone();
         clock.advance(Duration::from_millis(1500));
         assert_eq!(shared.now().since_start(), Duration::from_millis(1500));
-        assert_eq!(
-            boa_engine::context::Clock::system_time_millis(&shared),
-            clock.epoch_millis(Timestamp::default()) + 1500
-        );
     }
 }

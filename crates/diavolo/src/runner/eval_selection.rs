@@ -2,11 +2,9 @@
 //! starts with, and the range of the total.
 
 use super::RunError;
-use super::eval_items;
-use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
+use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts, GivenItem, PlainValue};
 use crate::visit::TotalRange;
 use crate::visit::selection::SelectionBounds;
-use boa_engine::JsValue;
 use dialogue::{
     ChoiceTexts, ItemKey, Items, JsExpression, MAX_QUANTITY, QuantityBound, QuantityRange,
     Selection,
@@ -109,11 +107,13 @@ fn eval_items(
     selection: &Selection,
     source: &JsExpression,
 ) -> Result<EvaluatedItems> {
-    let value = ctx.eval_expression(source)?;
+    let given = ctx.eval_items(source, &ITEM_PROPERTIES)?;
     let line = eval_line_range(ctx, selection)?;
-    let items = read_items(ctx, &value, selection.has_quantity(), line).map_err(|error| {
-        RunError::InvalidValue(format!("selection items from '{source}': {error}"))
-    })?;
+    let items = given
+        .and_then(|items| read_items(items, selection.has_quantity(), line))
+        .map_err(|error| {
+            RunError::InvalidValue(format!("selection items from '{source}': {error}"))
+        })?;
 
     let count = items.len();
     if selection.min() > count {
@@ -147,57 +147,54 @@ fn eval_items(
 /// The properties an item may have besides its key and text.
 const ITEM_PROPERTIES: [&str; 3] = ["min", "max", "initial"];
 
-/// Reads `value` as an array of items, with `line` the range of an item that gives none.
+/// The ranges and the initial quantities of the `items` an expression gave, with `line` the range
+/// of an item that gives none.
 fn read_items(
-    ctx: &mut BoaCtx,
-    value: &JsValue,
+    items: Vec<GivenItem>,
     has_quantity: bool,
     line: QuantityRange,
 ) -> std::result::Result<Vec<Item>, String> {
-    let objects = eval_items::read_items(ctx, value, &ITEM_PROPERTIES)?;
-    let mut items = Vec::with_capacity(objects.len());
-    for object in objects {
-        let place = object.place();
-        let min = object.get(ctx, "min")?;
-        let max = object.get(ctx, "max")?;
-        let initial = object.get(ctx, "initial")?;
+    let mut read = Vec::with_capacity(items.len());
+    for item in items {
+        let place = item.place();
+        let min = item.get("min")?;
+        let max = item.get("max")?;
+        let initial = item.get("initial")?;
 
-        let bound = |value: &JsValue, side: Bound, name: &str, line: i64| {
-            if value.is_undefined() {
+        let bound = |value: Option<&PlainValue>, side: Bound, name: &str, line: i64| {
+            let Some(value) = value else {
                 return Ok(line);
-            }
+            };
             if !has_quantity {
                 return Err(format!("{place} has {name}, which needs options.quantity"));
             }
             quantity_on(value, side).map_err(|rule| {
-                format!(
-                    "{place} {name} must be an integer {rule}, but it is {}",
-                    value.display()
-                )
+                format!("{place} {name} must be an integer {rule}, but it is {value}")
             })
         };
         let range = QuantityRange {
-            min: bound(&min, Bound::Min, "min", line.min)?,
-            max: bound(&max, Bound::Max, "max", line.max)?,
+            min: bound(min, Bound::Min, "min", line.min)?,
+            max: bound(max, Bound::Max, "max", line.max)?,
         };
-        let initial = match initial.as_boolean() {
-            _ if initial.is_undefined() => 0,
-            Some(selected) => i64::from(selected),
-            None => quantity_on(&initial, Bound::Any).map_err(|rule| {
-                format!(
-                    "{place} initial must be a boolean or an integer {rule}, but it is {}",
-                    initial.display()
-                )
-            })?,
+        let initial = match initial {
+            None => 0,
+            Some(value) => match value.as_bool() {
+                Some(selected) => i64::from(selected),
+                None => quantity_on(value, Bound::Any).map_err(|rule| {
+                    format!(
+                        "{place} initial must be a boolean or an integer {rule}, but it is {value}"
+                    )
+                })?,
+            },
         };
-        items.push(Item {
-            key: object.key,
-            text: object.text,
+        read.push(Item {
+            key: item.key,
+            text: item.text,
             range,
             initial,
         });
     }
-    Ok(items)
+    Ok(read)
 }
 
 /// The range of the sum of `selection`'s quantities, its expressions evaluated now.
@@ -234,7 +231,7 @@ enum Bound {
 
 /// The quantity `value` is, if it is an integer within ±[`MAX_QUANTITY`] on the side of 0
 /// `side` allows; else the rule it breaks, as in "from 0 to 9007199254740991".
-fn quantity_on(value: &JsValue, side: Bound) -> std::result::Result<i64, &'static str> {
+fn quantity_on(value: &PlainValue, side: Bound) -> std::result::Result<i64, &'static str> {
     let quantity = value
         .as_number()
         .filter(|n| n.fract() == 0.0 && n.abs() <= MAX_QUANTITY as f64)
@@ -275,11 +272,10 @@ fn eval_quantity_bound(
         QuantityBound::Value(value) => return Ok(*value),
         QuantityBound::Expression(source) => source,
     };
-    let value = ctx.eval_expression(source)?;
+    let value = ctx.eval_plain(source)?;
     quantity_on(&value, side).map_err(|rule| {
         RunError::InvalidValue(format!(
-            "selection {place} must be an integer {rule}, but '{source}' evaluated to {}",
-            value.display()
+            "selection {place} must be an integer {rule}, but '{source}' evaluated to {value}"
         ))
     })
 }

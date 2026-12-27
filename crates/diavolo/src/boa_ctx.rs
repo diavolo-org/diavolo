@@ -1,19 +1,37 @@
-mod evaluated;
+//! The JavaScript engine: evaluates a dialogue's expressions and texts, and gives them the
+//! dialogue's state to read.
+//!
+//! Only this module knows the engine, Boa: what it gives the rest of the crate is plain Rust data.
 
+mod arg_value;
+mod args;
+mod clock;
+mod copy_cache;
+mod error;
+mod evaluated;
+mod items;
+mod kept;
+mod plain_value;
+
+pub(crate) use error::ScriptError;
 pub(crate) use evaluated::{
     EvaluatedChoiceItem, EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts,
 };
+pub(crate) use items::GivenItem;
+pub(crate) use kept::NotData;
+pub(crate) use plain_value::PlainValue;
 
-use super::arg_value::ArgValue;
+use super::arg_value::{ArgValue, PathError};
 use super::clock::Clock;
 use super::data::{Data, Evaluating};
 use super::engine::Engine;
 use super::files::FileId;
+use super::kept_value::KeptValue;
 use super::visit::EventVisit;
 use crate::marked_text::{MarkedText, SpanKind};
 use dialogue::{
-    ChoiceTexts, GotoTarget, JsExpression, LineIf, Markup, MarkupNode, ParamName, TemplateText,
-    Text, Texts,
+    ChoiceTexts, GotoTarget, JsExpression, LineIf, Markup, MarkupNode, ParamName, ParamType,
+    TemplateText, Text, Texts, TypeScope,
 };
 
 use boa_engine::context::HostHooks;
@@ -22,14 +40,13 @@ use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
 use boa_engine::realm::Realm;
 use boa_engine::{
-    Context, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source,
+    Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Source,
     js_string,
 };
 use language_tags::LanguageTag;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 /// Keeps JavaScript from making more JavaScript, with `eval` or `Function`: the dialogue's own is
@@ -51,6 +68,12 @@ impl HostHooks for Hooks {
     }
 }
 
+/// Frees what the engine no longer uses, which it otherwise does as it sees fit.
+#[cfg(test)]
+pub(crate) fn collect_garbage() {
+    boa_engine::gc::force_collect();
+}
+
 #[derive(Debug)]
 pub(crate) struct BoaCtx {
     context: Context,
@@ -62,20 +85,6 @@ pub(crate) struct BoaCtx {
     /// The global objects of each file entered so far. Each has its own, so that an imported
     /// file sees no arg or variable of the file that calls it, nor the other way round.
     realms: HashMap<FileId, Realm>,
-}
-
-impl Deref for BoaCtx {
-    type Target = Context;
-
-    fn deref(&self) -> &Self::Target {
-        &self.context
-    }
-}
-
-impl DerefMut for BoaCtx {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.context
-    }
 }
 
 impl BoaCtx {
@@ -102,7 +111,7 @@ impl BoaCtx {
         file: FileId,
         data: &Rc<RefCell<Data>>,
         engine: &Engine,
-    ) -> JsResult<()> {
+    ) -> Result<(), ScriptError> {
         if self.file == file {
             return Ok(());
         }
@@ -119,30 +128,69 @@ impl BoaCtx {
 
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
     /// or falsy, is a `TypeError`.
-    pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> JsResult<bool> {
-        self.eval_boolean(line_if.expression())?.map_err(|result| {
-            JsNativeError::typ()
-                .with_message(format!(
-                    "if must evaluate to a boolean, but `{line_if}` evaluated to {} ({})",
-                    result.display(),
-                    result.type_of()
-                ))
-                .into()
+    pub(crate) fn eval_if(&mut self, line_if: &LineIf) -> Result<bool, ScriptError> {
+        self.eval_boolean(line_if.expression())?.map_err(|given| {
+            let message =
+                format!("if must evaluate to a boolean, but `{line_if}` evaluated to {given}");
+            JsError::from(JsNativeError::typ().with_message(message)).into()
         })
     }
 
-    /// Evaluates `expression`, which should give a boolean: `Err` holds the value it gave
-    /// instead, for the caller to say what it was for.
+    /// Evaluates `expression`, which should give a boolean: `Err` tells the value it gave
+    /// instead and its type, for the caller to say what it was for.
     pub(crate) fn eval_boolean(
         &mut self,
         expression: &JsExpression,
-    ) -> JsResult<Result<bool, JsValue>> {
+    ) -> Result<Result<bool, String>, ScriptError> {
         let value = self.eval_expression(expression)?;
-        Ok(value.as_boolean().ok_or(value))
+        Ok(value
+            .as_boolean()
+            .ok_or_else(|| format!("{} ({})", value.display(), value.type_of())))
+    }
+
+    /// Evaluates `expression`, which should give a number or a boolean.
+    pub(crate) fn eval_plain(
+        &mut self,
+        expression: &JsExpression,
+    ) -> Result<PlainValue, ScriptError> {
+        Ok(PlainValue::new(&self.eval_expression(expression)?))
+    }
+
+    /// Evaluates `expression`, which should give a value of type `ty`, whose record types are
+    /// named in `types`.
+    pub(crate) fn eval_arg(
+        &mut self,
+        expression: &JsExpression,
+        ty: &ParamType,
+        types: &TypeScope,
+    ) -> Result<Result<ArgValue, PathError>, ScriptError> {
+        let value = self.eval_expression(expression)?;
+        Ok(arg_value::from_js(&value, ty, types, &mut self.context)?)
+    }
+
+    /// Evaluates `expression`, which should give data, to be kept.
+    pub(crate) fn eval_data(
+        &mut self,
+        expression: &JsExpression,
+    ) -> Result<Result<KeptValue, NotData>, ScriptError> {
+        let value = self.eval_expression(expression)?;
+        Ok(kept::from_js(&value, &mut self.context)?)
+    }
+
+    /// Evaluates `expression`, which should give an array of items: objects with a `key` and a
+    /// `text`, and of the other properties only `others`. The keys must be unique. `Err` says
+    /// what is wrong with them.
+    pub(crate) fn eval_items(
+        &mut self,
+        expression: &JsExpression,
+        others: &'static [&'static str],
+    ) -> Result<Result<Vec<GivenItem>, String>, ScriptError> {
+        let value = self.eval_expression(expression)?;
+        Ok(items::read_items(&mut self.context, &value, others))
     }
 
     /// Evaluates `expression` as one expression: `{a: 1}` is an object, not a block.
-    pub(crate) fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
+    fn eval_expression(&mut self, expression: &JsExpression) -> JsResult<JsValue> {
         let source = expression.source();
         self.context.eval(Source::from_bytes(source.as_bytes()))
     }
@@ -152,17 +200,23 @@ impl BoaCtx {
     ///
     /// The text of one language is evaluated in it: `actors[i].name` is the name in that
     /// language. A text for every language is evaluated in the engine's.
-    pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts<String>> {
-        self.eval_each(texts, Self::eval_text)
+    pub(crate) fn eval_texts(
+        &mut self,
+        texts: &Texts,
+    ) -> Result<EvaluatedTexts<String>, ScriptError> {
+        Ok(self.eval_each(texts, Self::eval_text)?)
     }
 
     /// Evaluates every language's text, which may have tags, as [`BoaCtx::eval_texts`] does.
-    pub(crate) fn eval_markups(&mut self, texts: &Texts<Markup>) -> JsResult<EvaluatedTexts> {
-        self.eval_each(texts, |ctx, markup| {
+    pub(crate) fn eval_markups(
+        &mut self,
+        texts: &Texts<Markup>,
+    ) -> Result<EvaluatedTexts, ScriptError> {
+        Ok(self.eval_each(texts, |ctx, markup| {
             let mut marked = MarkedText::default();
             ctx.eval_nodes(markup.nodes(), &mut marked)?;
             Ok(marked)
-        })
+        })?)
     }
 
     /// Evaluates `nodes` in order, adding them to `marked`. What an expression gives is added as
@@ -211,25 +265,29 @@ impl BoaCtx {
     pub(crate) fn eval_choice_texts(
         &mut self,
         texts: &ChoiceTexts,
-    ) -> JsResult<EvaluatedChoiceTexts> {
+    ) -> Result<EvaluatedChoiceTexts, ScriptError> {
         let evaluated = texts
             .iter()
             .map(|(key, texts)| Ok((key.clone(), self.eval_markups(texts)?)))
-            .collect::<JsResult<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, ScriptError>>()?;
         Ok(EvaluatedChoiceTexts::new(evaluated))
     }
 
     /// The value of `text`: a literal's as parsed, a template's by running it.
-    pub(crate) fn eval_text(&mut self, text: &Text) -> JsResult<String> {
+    fn eval_text(&mut self, text: &Text) -> JsResult<String> {
         match text {
             Text::Literal(literal) => Ok(literal.value().to_owned()),
-            Text::Template(template) => self.eval_template(template),
+            Text::Template(template) => self.run_template(template),
         }
     }
 
     /// Runs `template` as a template literal. The dialogue checked when it was loaded that
     /// the template is one template literal and nothing else.
-    pub(crate) fn eval_template(&mut self, template: &TemplateText) -> JsResult<String> {
+    pub(crate) fn eval_template(&mut self, template: &TemplateText) -> Result<String, ScriptError> {
+        Ok(self.run_template(template)?)
+    }
+
+    fn run_template(&mut self, template: &TemplateText) -> JsResult<String> {
         tracing::debug!("Evaluating template: {}", template);
         let result = self
             .context
@@ -279,11 +337,13 @@ impl BoaCtx {
         &mut self,
         data: &Rc<RefCell<Data>>,
         engine: &Engine,
-    ) -> JsResult<()> {
+    ) -> Result<(), ScriptError> {
         let language = engine.config().language().clone();
-        let lines_getter = Self::lines_getter(data.clone(), false);
+        // Shared, so that `self.value === lines.a.value` where they are of the same line.
+        let copies = JsObject::with_null_proto();
+        let lines_getter = Self::lines_getter(data.clone(), false, copies.clone());
         // Only `self` has `entered_count`, so it reads lines built with it.
-        let self_lines_getter = Self::lines_getter(data.clone(), true);
+        let self_lines_getter = Self::lines_getter(data.clone(), true, copies);
         let self_getter = Self::line_getter(data.clone(), self_lines_getter, 0);
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
@@ -360,7 +420,7 @@ impl BoaCtx {
     ) -> JsResult<JsObject> {
         let object = JsObject::with_null_proto();
         for (name, value) in params {
-            let value = value.to_js(context)?;
+            let value = arg_value::to_js(value, context)?;
             object.set(js_string!(name.as_str()), value, true, context)?;
         }
         object.set_integrity_level(IntegrityLevel::Frozen, context)?;
@@ -432,10 +492,13 @@ impl BoaCtx {
         lines_getter: NativeFunction,
         offset: isize,
     ) -> NativeFunction {
+        // SAFETY: `Data` holds no GC-managed value, and `lines_getter` is a traced capture: it leads
+        // to the engine's objects, which untraced would never be freed.
         unsafe {
-            NativeFunction::from_closure(
+            NativeFunction::from_closure_with_captures(
                 move |_this: &JsValue,
                       _args: &[JsValue],
+                      lines_getter: &NativeFunction,
                       context: &mut Context|
                       -> JsResult<JsValue> {
                     let property_name = match offset {
@@ -458,6 +521,7 @@ impl BoaCtx {
                         .get(idx + offset, context)
                         .or(Ok(JsValue::undefined()))
                 },
+                lines_getter,
             )
         }
     }
@@ -522,19 +586,26 @@ impl BoaCtx {
             Self::create_instant(clock.epoch_millis(completed.completed_at), context)?;
         line_obj.set(js_string!("completed_at"), completed_at, true, context)?;
         if let Some(result) = &completed.result {
-            let result = result.to_js(context)?;
+            let result = arg_value::to_js(result, context)?;
             line_obj.set(js_string!("result"), result, true, context)?;
         }
         Ok(())
     }
 
     /// With `with_entered_count`, the current line gets `entered_count` and
-    /// `entered_count_in_call`, for `self`.
-    fn lines_getter(data: Rc<RefCell<Data>>, with_entered_count: bool) -> NativeFunction {
+    /// `entered_count_in_call`, for `self`. `copies` caches the JS copies of the values that
+    /// lines keep.
+    fn lines_getter(
+        data: Rc<RefCell<Data>>,
+        with_entered_count: bool,
+        copies: JsObject,
+    ) -> NativeFunction {
+        // SAFETY: `Data` holds no GC-managed value, and `copies` is a traced capture.
         unsafe {
-            NativeFunction::from_closure(
+            NativeFunction::from_closure_with_captures(
                 move |_this: &JsValue,
                       _args: &[JsValue],
+                      copies: &JsObject,
                       context: &mut Context|
                       -> JsResult<JsValue> {
                     tracing::debug!("Accessing 'lines' property from BoaCtx");
@@ -543,6 +614,7 @@ impl BoaCtx {
                     // Visits by nested calls of this node (when it calls itself) are left out:
                     // each line shows what this call, or an earlier one, did there.
                     let frame = data.call_stack.current_frame_id();
+                    let node = data.call_stack.current_node();
                     let current_index = data.call_stack.current_line_position().index();
                     let lines_obj = JsObject::with_object_proto(context.intrinsics());
 
@@ -608,6 +680,19 @@ impl BoaCtx {
                                 line_obj.set(key, entered_count, true, context)?;
                             }
                         }
+
+                        // A line has the same object for what it kept until another visit's
+                        // is read.
+                        let kept_to_js = |visit: usize, kept: &KeptValue, context: &mut _| {
+                            let name = format!("{node}/{index}");
+                            copy_cache::get_or_make(
+                                copies,
+                                &name,
+                                visit as u64,
+                                context,
+                                |context| kept::to_js(kept, context),
+                            )
+                        };
 
                         use super::visit_log::LineVisits;
 
@@ -677,9 +762,10 @@ impl BoaCtx {
                                 }
                             }
                             LineVisits::Compute(state) => {
-                                if let Some(value) = state.value(frame) {
+                                if let Some((visit, value)) = state.value(frame) {
                                     let key = js_string!("value");
-                                    line_obj.set(key, value.clone(), true, context)?;
+                                    let value = kept_to_js(visit, value, context)?;
+                                    line_obj.set(key, value, true, context)?;
                                 }
                             }
                             LineVisits::Goto(state) => {
@@ -709,9 +795,9 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
 
-                                if let Some(returned) = state.returned(frame) {
+                                if let Some((visit, returned)) = state.returned(frame) {
                                     let key = js_string!("returned");
-                                    let value = returned.value.clone();
+                                    let value = kept_to_js(visit, &returned.value, context)?;
                                     line_obj.set(key, value, true, context)?;
 
                                     let key = js_string!("returned_at");
@@ -758,6 +844,7 @@ impl BoaCtx {
                     lines_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
                     Ok(lines_obj.into())
                 },
+                copies,
             )
         }
     }
