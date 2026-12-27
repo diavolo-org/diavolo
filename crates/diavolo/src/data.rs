@@ -23,8 +23,21 @@ pub(crate) struct Data {
     pub(crate) args: ArgsState,
     pub(crate) events: EventsState,
     pub(crate) clock: Clock,
-    /// Whether a line's `if` is being evaluated: the line has not been entered yet.
-    pub(crate) evaluating_if: bool,
+    /// What of the current line JavaScript is evaluated for.
+    pub(crate) evaluating: Evaluating,
+}
+
+/// What of the current line is evaluated, which tells whether the line has been entered and
+/// whether its visit is recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Evaluating {
+    /// Its `if`: the line has not been entered yet.
+    If,
+    /// The line itself: it is being entered, and its visit is recorded afterwards.
+    #[default]
+    Line,
+    /// Its `valid`, on the player's answer: its visit is recorded already.
+    Valid,
 }
 
 /// A dialogue with no actor nor arg, started at the Unix epoch.
@@ -46,7 +59,7 @@ impl Data {
             args: ArgsState::default(),
             events: EventsState::default(),
             clock,
-            evaluating_if: false,
+            evaluating: Evaluating::default(),
         }
     }
 

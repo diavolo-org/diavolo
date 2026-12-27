@@ -4,7 +4,7 @@
 
 use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
-use crate::data::Data;
+use crate::data::{Data, Evaluating};
 use crate::events::EventId;
 use crate::input_rules::InputRefusal;
 use crate::view::View;
@@ -291,7 +291,10 @@ impl Runner {
 
     /// Evaluates the `valid` of `line`, a selection or an input, which must give a boolean.
     fn eval_valid(&mut self, valid: &JsExpression, line: &str) -> Result<bool, RunError> {
-        self.boa_ctx.eval_boolean(valid)?.map_err(|value| {
+        self.store.data.borrow_mut().evaluating = Evaluating::Valid;
+        let result = self.boa_ctx.eval_boolean(valid);
+        self.store.data.borrow_mut().evaluating = Evaluating::Line;
+        result?.map_err(|value| {
             RunError::InvalidValue(format!(
                 "{line} valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
                 value.display(),
