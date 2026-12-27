@@ -9,6 +9,9 @@ mod clock;
 mod data;
 mod dialogue_ctx;
 mod engine;
+mod events;
+mod files;
+mod input_rules;
 mod playback;
 mod runner;
 mod store;
@@ -35,9 +38,11 @@ pub use dialogue_ctx::{
 };
 pub use engine::Engine;
 pub use engine::config::{CharsPerSecond, Config, InvalidConfigValue, TypingConfig};
+pub use events::{EventId, EventResultError, Output, SentEvent};
+pub use input_rules::InputRefusal;
 pub use runner::{Action, Dispatched, Rejection, RunError, Runner, StartError};
 pub use view::{
-    ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, Selectable, SelectionItem,
+    ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, InputView, Selectable, SelectionItem,
     SelectionView, View,
 };
 pub use visit::{SelectionError, TotalRange};

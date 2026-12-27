@@ -1,0 +1,5 @@
+imports:
+  game: ../game.dialogue.d.yml
+nodes:
+  main:
+  - emit: game.nothing

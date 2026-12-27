@@ -10,11 +10,21 @@ let dialogue: Dialogue = "nodes:\n  main:\n  - message: Hello world\n".parse()?;
 
 `Dialogue::from_yaml` (also `str::parse`) parses the text and then validates it (see [Validation](#validation)). A `Dialogue` is always valid: its fields are read through methods, and to change one, take it apart with `into_parts` and put it back with `Dialogue::from_parts`, which validates it again.
 
+A dialogue with [`imports`](#imports) is read with `Dialogue::load`, which asks for the content of each file by its path: this crate reads no files itself.
+
+```rust
+let dialogue = Dialogue::load("dialogues/intro.dialogue.yml", |path| std::fs::read_to_string(path))?;
+```
+
+Its errors are `LoadDialogueError`s, which name the file. A host that has to read the files before, e.g. asynchronously, finds them with `imported_paths`. `Declarations` is a [declaration file](#declaration-files), and `all_events` of either lists the events a game has to handle.
+
 A failed validation is `ParseDialogueError::Validation` with every contradiction found (`ValidationErrors`), each with its kind, its line (`main[2]`) and, when read from text, its line and column in the text. Deserializing through serde (`serde_yaml::from_str`) validates too, but reports the contradictions as a message only.
 
 ## File naming
 
 Name dialogue files `<name>.dialogue.yml`, e.g. `intro.dialogue.yml`. The parser does not look at the file name, but this pattern lets editors pick the [JSON Schema](#json-schema) by file name, and bevy-diavolo loads only files with this extension.
+
+Name [declaration files](#declaration-files) `<name>.dialogue.d.yml`, e.g. `game.dialogue.d.yml`. They have a schema of their own, and `*.dialogue.yml` does not match them.
 
 ## Example
 
@@ -28,7 +38,7 @@ nodes:
 
 ### Feature tour
 
-A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, and `goto`, `call`, `return` and `exit` with templates and expressions.
+A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, and `goto`, `call`, `return` and `exit` with templates and expressions.
 
 <!-- allow-non-english: shows multilingual texts -->
 ```yaml
@@ -49,6 +59,11 @@ params:
   gold: mut integer
   inventory: mut map<integer>
   visits: mut integer
+events:
+  play_sound:
+    params:
+      sound: string
+  fade_out: {}
 nodes:
   main:
   - message: It was a quiet morning in the village.
@@ -86,6 +101,16 @@ nodes:
   - call: '${lines.menu.selected === "leave" ? "farewell" : lines.menu.selected}'
   - if: lines.menu.selected !== "leave"
     goto: menu
+  - if: visits === 1
+    id: nickname
+    input:
+      en: What shall I call you next time?
+      ja: 次からはなんと呼べばいい？
+    owner: 1
+    options:
+      initial: ${player_name}
+      hint: { en: Up to 12 characters, ja: 12文字まで }
+      max_length: 12
   - id: save
     confirm:
       en: Save the game?
@@ -139,6 +164,9 @@ nodes:
       amount: integer
     lines:
     - eval: gold -= params.amount
+    - emit: play_sound
+      args:
+        sound: '"coin"'
     - return: gold
 
   quest:
@@ -186,6 +214,7 @@ nodes:
       timeout: 5
   - owner: 1
     message: '${lines.words.selected === "1" ? "See you tomorrow!" : "Take care."}'
+  - await: fade_out
 ```
 
 ## Top-level keys
@@ -196,8 +225,10 @@ nodes:
 | `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '0.0'`. See [Format version](#format-version). |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
-| `types` | no | Record types the params use by name, in declaration order. See [Compound types](#compound-types). |
+| `imports` | no | Other files whose nodes, events and types this one uses: a map of names to paths. See [Imports](#imports). |
+| `types` | no | Record types the params and events use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
+| `events` | no | Events the lines send to the host, in declaration order. See [Events](#events). |
 | `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params` and `lines` (see [Node params](#node-params)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params. See [Names](#names). |
 
 ## Format version
@@ -212,7 +243,7 @@ Quote it: YAML reads `0.0` as the number 0, and `1.10` as `1.1`.
 
 ## Names
 
-Node names, line ids, item keys and param names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)).
+Node names, line ids, item keys, param names, event names and import names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
 
 Unknown top-level keys are rejected.
 
@@ -228,7 +259,7 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 | `boolean` | boolean |
 | `list<T>` | array of values of type `T` |
 | `map<T>` | object whose values are of type `T`, under keys the value decides |
-| a type declared under `types`, such as `Quest` | object with the fields of the type |
+| a type declared under `types`, such as `Quest`, or in an [import](#imports), such as `game.Quest` | object with the fields of the type |
 
 Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
 
@@ -306,6 +337,94 @@ nodes:
 
 A node's params are declared as the dialogue's are, with the same types (the dialogue's `types` included) and names, but never `mut`. Each `call` of the node gives every one of them a value with `args` (see [`call`](#call)). The node reads them as `params.<name>`: a read-only object of the current call's params, so a node calling itself sees its own. In `main`, `params` is empty.
 
+## Events
+
+A dialogue asks the game to do something by sending it an event, with an [`emit` or an `await`](#emit-and-await) line. `events` declares every event the dialogue sends, so that a misspelled name or arg is an error when the file is read, and a host can check that it handles them all:
+
+```yaml
+events:
+  walk_to:
+    params:
+      place: string
+  start_battle:
+    params:
+      enemy: string
+    result: string
+  fade_out: {}
+```
+
+- The name follows the rule for [names](#names). As an event asks the game to do something, name it so: `start_battle`, not `battle_started`, which `await` would seem to wait for without sending it.
+- `params` are declared as a node's are, with the same types, and never `mut`. Leave it out for an event that takes none.
+- `result` is the type of what the game gives back when it is done: any type a param can have. Leave it out for an event that gives nothing back.
+
+The declaration does not say whether a dialogue waits for the event: that is up to each line that sends it.
+
+An event is for what happens once, or has a result. To share state with the game, use a `mut` [param](#params).
+
+## Imports
+
+A dialogue can call the nodes of other files, and use the events and the types they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), and a record type wherever a type is written:
+
+```yaml
+# intro.dialogue.yml
+imports:
+  game: ./game.dialogue.d.yml
+  shop: ./common/shop.dialogue.yml
+params:
+  gold: mut integer
+  quests: list<game.Quest>
+nodes:
+  main:
+  - emit: game.shake_screen
+    args:
+      strength: 0.5
+  - id: bought
+    call: shop.buy
+    args:
+      gold: gold
+  - eval: gold -= lines.bought.returned
+```
+
+- A path is relative to the file it is written in, with `/` on every system, and names the whole file, extension included.
+- An imported file can import others. A cycle is an error.
+- Only what a file declares itself can be used through it, not what it imports: a file that needs `game.Quest` imports `game`.
+- `goto` stays within its node.
+
+An imported file is a [declaration file](#declaration-files) if it has no `nodes`, and otherwise a dialogue file like any other, which can also be played alone:
+
+- Any of its nodes can be called, `main` too.
+- A node sees its own file and nothing of the one that calls it: its own nodes, `lines`, `types` and `imports`, and none of the caller's params or of the variables its scripts made. What it needs is given as `args`, and what it decides comes back with `return`: so it cannot change the `mut` params of the caller.
+- It must have no top-level `params`, as nobody would give them values. Give its nodes [params](#node-params) instead.
+- Actors are shared: `owner: 1` is the same actor in both files. Its `actor.count` must not be above that of the file that imports it.
+- Imported from several files, it is still one: `visited_count` of its lines counts the calls from everywhere.
+
+The host sees an event by the name it is declared with, `shake_screen`, whatever the import is called. So files that declare an event of the same name must declare the same one: params of the same names and types, and the same type of result. Record types are the same if their fields are, whatever they are called.
+
+### Declaration files
+
+A file that only declares, for several dialogues to share, as TypeScript's `.d.ts` files do:
+
+```yaml
+# game.dialogue.d.yml
+types:
+  Quest:
+    id: string
+    title: string
+events:
+  shake_screen:
+    params:
+      strength: number
+  start_quest:
+    params:
+      quest: Quest
+```
+
+- It has `imports`, `types` and `events`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
+- It imports only other declaration files.
+- It cannot be played.
+
+Declare in it what several dialogues share. What only one uses is declared in that dialogue, and can still be imported from there.
+
 ## Lines
 
 Every line has exactly one of these keys, which decides its type:
@@ -316,9 +435,12 @@ Every line has exactly one of these keys, which decides its type:
 | `choice` | Shows choices and waits for a selection. | `options` |
 | `selection` | Shows items to select any number of, and waits for them to be committed. | `options` |
 | `confirm` | Asks a yes/no question. | `owner`, `options` |
+| `input` | Asks the player for a text, and waits for the answer. | `owner`, `options` |
 | `eval` | Runs a JavaScript statement. | |
 | `goto` | Jumps to a line in the current node. | |
-| `call` | Calls another node. | |
+| `call` | Calls another node. | `args` |
+| `emit` | Sends an event to the game, and goes on. | `args` |
+| `await` | Sends an event to the game, and waits until it is done. | `args` |
 | `return` | Returns from the current node with a value. | |
 | `exit` | Ends the whole dialogue with an exit code. | |
 
@@ -331,7 +453,7 @@ Any other key is rejected.
 
 ### Texts
 
-Wherever text is expected (`message`, `confirm`, choice items, `options.message.texts`, `options.response.yes/no`), either form is accepted:
+Wherever text is expected (`message`, `confirm`, choice items, `input`, `options.message.texts`, `options.response.yes/no`, and `options.initial`, `hint` and `suggestions` of an `input`), either form is accepted:
 
 ```yaml
 message: Hello            # one text, shown whatever the language
@@ -596,6 +718,94 @@ Without `options.max`, every item given may be selected.
 
 The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
 
+### `input`
+
+Asks the player for a text.
+
+<!-- allow-non-english: shows multilingual texts -->
+```yaml
+- id: code
+  input:
+    en: Enter the four digits on the door.
+    ja: 扉に書かれた4桁の数字を入力してください。
+  owner: 1
+  options:
+    pattern: '[0-9]{4}'
+    normalize: nfkc
+    keyboard: numeric
+    hint:
+      en: Four digits, such as 0123
+      ja: 0123のような4桁の数字
+- if: lines.code.value === "4096"
+  message: { en: The door opens., ja: 扉が開いた。 }
+```
+
+- **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`. The answer is given once it has been shown in full.
+- **The answer** is a string, read as `lines.<id>.value`. Numbers are for `selection`, which knows their range; others can be converted (`Number(lines.age.value)`).
+- **The host edits the text**, with its own text field and input method, and submits the whole. The dialogue does not see it before that.
+
+| Option | Default | Description |
+|---|---|---|
+| `initial` | empty | A text: what the field starts with. It is not checked until it is submitted. |
+| `hint` | none | A text: what is expected, to show by the field. When to show it is up to the host: always, or once an answer is refused. |
+| `suggestions` | none | A list of texts: answers the host may offer. Any other is taken too. |
+| `keyboard` | `text` | The keyboard to offer (see [Keyboard](#keyboard)). |
+| `trim` | `true` | Whether whitespace around the answer is removed. |
+| `normalize` | `nfc` | The Unicode form the answer is brought into: `nfc` or `nfkc`. |
+| `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
+| `pattern` | none | A regular expression the whole answer has to match. |
+| `valid` | none | A JavaScript expression, as a [selection's](#selection). |
+| `message` | none | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+
+`initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`, evaluated when the line is reached.
+
+<!-- allow-non-english: shows multilingual texts -->
+```yaml
+- id: name
+  input: { en: What is your name?, ja: お名前は？ }
+  options:
+    max_length: 12
+    suggestions:
+    - { en: Alex, ja: アレックス }
+    - { en: Robin, ja: ロビン }
+```
+
+A suggestion the player picks is an answer as if typed: it is checked in the same way, and `lines.<id>.value` is its text in the language shown. When later lines have to tell which one was picked, use a `choice`, whose keys are the same in every language.
+
+#### Checking an answer
+
+A submitted answer goes through these steps, and the first that fails refuses it:
+
+1. **Characters**: line breaks, other control characters, bidirectional controls and U+FEFF are refused.
+2. **Clean up**: it is normalized, then trimmed. All later steps, and `lines.<id>.value`, see the result.
+   - `nfc` makes characters that look the same be the same, however they were typed.
+   - `nfkc` also makes full-width letters and digits half-width, as Japanese input methods type them, and half-width kana full-width. It changes other characters too (a circled 1 becomes `1`), so it is for codes and numbers, not for names.
+3. **Length**: `min_length`, then `max_length`. As `min_length` is 1, an empty answer is refused, and with `trim` a blank one. With `min_length: 0` the question may be left unanswered: an empty answer then skips the next step.
+4. **`pattern`**: a JavaScript regular expression with the `v` flag, matched against the whole answer as HTML's `pattern` is, and written without `/`: `'[0-9]{4}'` takes four digits and nothing around them. `\p{L}` is a letter of any language, and `(?i:yes|no)` ignores case.
+5. **`valid`**, for what the others cannot say, such as a comparison with a param. `self.value` is the answer. `false` refuses it, `true` takes it, and any other value is an error.
+
+A refused answer changes nothing in the dialogue, and the question stays open. The host is told which step refused it, until the next submission, and words that itself or shows `hint`.
+
+These limit what can be answered at all. They are not for telling a right answer from a wrong one: to let the player get a riddle wrong, take any text and look at it in a later line's `if`. And when the player is to see the answers and pick one, that is a `choice`.
+
+#### Keyboard
+
+`keyboard` says which on-screen keyboard suits the answer. The names are those of HTML's [`inputmode`](https://developer.mozilla.org/docs/Web/HTML/Global_attributes/inputmode), so that a web host can pass them on, and each has a counterpart on iOS and Android:
+
+| `keyboard` | For |
+|---|---|
+| `text` | Anything: the usual keyboard of the player's language |
+| `numeric` | Digits, such as a code |
+| `decimal` | Numbers with a decimal separator, which is `,` in some languages |
+| `tel` | Digits, `*` and `#` |
+| `email` | Text with `@` at hand |
+| `url` | Text with `/` and `.` at hand |
+
+- **It is a hint, and checks nothing**: the player may have a real keyboard, or paste. What is taken is up to `pattern`. Neither is the keyboard guessed from `pattern`.
+- **A host may ignore it**, as a terminal does.
+- `numeric` often has no minus sign: use `text` when an answer may be negative.
+- `inputmode`'s `search` and `none` are left out: one is about the key that submits, the other about a host that draws its own keyboard.
+
 ### `eval`
 
 Runs the value as a JavaScript script (not a template). It may hold several statements.
@@ -630,9 +840,12 @@ Calls a node by name. When the called node returns (by `return` or by reaching i
 ```yaml
 - call: foo
 - call: '${lines.choice_a.selected === "foo" ? "foo" : "bar"}'
+- call: shop.buy
 ```
 
-The node called is available as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
+`shop.buy` is the node `buy` of the file [imported](#imports) as `shop`. A template can give such a name too.
+
+The node called is available, as it is named here, as `lines.<id>.target` on the `call` line, from its visit on (before the node returns).
 
 A node that takes [params](#node-params) is called with `args`: a value for each of its params, and for nothing else. Each value is evaluated as a JavaScript expression, as the value of `return` is, in the order written, before the node is called; its result must be of the param's type, as an arg from the host must.
 
@@ -642,6 +855,50 @@ A node that takes [params](#node-params) is called with `args`: a value for each
     name: '"Alice"'
     times: score + 1
 ```
+
+### `emit` and `await`
+
+Send an [event](#events) to the game. `emit` goes on to the next line at once; `await` waits until the game has completed the event, which also gives its result:
+
+```yaml
+- emit: walk_to
+  args:
+    place: '"door"'
+- message: Come with me.
+- id: battle
+  await: start_battle
+  args:
+    enemy: '"slime"'
+- if: lines.battle.result === "win"
+  message: You won!
+```
+
+The value is the name of a declared event, not a template: of this file, or of an [import](#imports) (`game.shake_screen`). `args` are as a [`call`](#call)'s: a value for each param of the event, and for nothing else, whose type is checked when the line is run.
+
+Either line can send any event, with a `result` or not, as a function can be called without using what it returns.
+
+- While an `await` waits, the player's inputs do nothing. There is no time limit, as a dialogue cannot know how long a battle takes: the dialogue waits until the game completes the event, or stops it.
+- Skipping and fast-forward do not drop events.
+- Changes to `mut` params made before an event reach the game before it.
+
+Later lines can look at the event a line sent last. `lines.<id>.completed` says whether the game has completed it, so a dialogue can go on while the game does what an `emit` asked, and see how far it is:
+
+```yaml
+- id: walk
+  emit: walk_to
+  args:
+    place: '"garden"'
+- message: Nice weather today.
+- if: '!lines.walk.completed'
+  message: Hey, wait for me!
+```
+
+- Once the event is completed, its result is `lines.<id>.result`. Reading it before is an error, rather than an `undefined` that goes unnoticed: use `await`, or look at `completed` first. It can only happen after an `emit`, as an `await` is completed before the next line runs.
+- `completed` is read when a line runs, as everything else is: a message being shown does not change when the event is completed.
+- `completed` is no way to wait. The game cannot complete the event while lines run, so a `goto` that loops until it is `true` would never end, and is stopped as any loop without a line that waits. Use `await`.
+- `completed` stays `false` when the game never completes the event.
+
+An `await` is needed where a later line depends on what the game did: lines that do not wait run at once, so after an `emit` an `if` about the battle would be evaluated before the battle starts.
 
 ### `return`
 
@@ -671,7 +928,7 @@ JavaScript is evaluated in these places:
 | Where | How |
 |---|---|
 | Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if`, `return`, `exit` (string), `args` of `call` | The whole value is one JavaScript expression |
+| `if`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
 | `eval` | The whole value is a JavaScript script: any statements |
 
 An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. A script may hold any statements; its value is that of the last one. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
@@ -704,16 +961,21 @@ Each line object has:
 | `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
 | `selected_at` | `selection` | `Temporal.Instant` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
+| `value` | `input` | The answer, a string. |
 | `value` | `eval` | Value of the script on the last visit: that of its last statement. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
 | `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
 | `returned` | `call` | Value returned by the called node. |
 | `returned_at` | `call` | `Temporal.Instant` of the return. |
+| `args` | `emit`, `await` | The value each param of the event got on the last visit: read-only, in the order the event declares them, `{}` if it takes none. |
+| `completed` | `emit`, `await` | Whether the event sent on the last visit has been completed; `false` before the first visit. |
+| `result` | `emit`, `await` | The event's result, read-only, once it is completed; `undefined` for an event without one. Reading it after the event is sent and before it is completed is an error. |
+| `completed_at` | `emit`, `await` | `Temporal.Instant` of the completion. |
 
 Properties that have no value yet (e.g. `selected` before a selection) are `undefined`.
 
-The times (`selected_at`, `returned_at`) are on the dialogue's time, as `Temporal.Now.instant()` and `Date.now()` are: it only moves as the host advances it. An instant cannot be subtracted with `-`: take the time between two with `until`/`since`, e.g. `lines.b.selected_at.since(lines.a.selected_at).total('seconds')`, and compare them with `Temporal.Instant.compare(a, b)`.
+The times (`selected_at`, `returned_at`, `completed_at`) are on the dialogue's time, as `Temporal.Now.instant()` and `Date.now()` are: it only moves as the host advances it. An instant cannot be subtracted with `-`: take the time between two with `until`/`since`, e.g. `lines.b.selected_at.since(lines.a.selected_at).total('seconds')`, and compare them with `Temporal.Instant.compare(a, b)`.
 
 `visited`, `visited_count` and `entered_count` count every visit to the line; their `_in_call` forms count only the current call's. The other properties come from the line's latest visit by the current call of the node or by an earlier call; a node that calls itself does not see its nested calls' visits there, so after `call` returns, `returned` is what this call received.
 
@@ -724,17 +986,24 @@ Parsing fails when:
 - `version` is not a quoted `MAJOR.MINOR`, or is a version the parser does not read. This is reported before anything else in the file.
 - `nodes.main` is missing or takes params, or a node name is written twice.
 - A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
-- A node name, line id, item key or param name does not follow the rule for [names](#names).
+- A node name, line id, item key, param name, event name or import name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
-- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `selection` / `confirm`.
+- `owner` is used with a line other than `message` / `confirm` / `input`, or `options` with a line other than `message` / `choice` / `selection` / `confirm` / `input`.
 - A choice or selection list or map is empty, or a map has the same key twice.
-- A param type is unknown, or names a record type not declared under `types`.
+- A type is unknown, or names a record type not declared under `types`.
+- An import path is not a relative path of a file with `/`, or the file cannot be read or is wrong itself.
+- An imported file imports itself, through others or not, is a dialogue with top-level `params` or with a higher `actor.count`, or is a dialogue imported by a declaration file.
+- A name after an import (`shop.buy`) is of no import, or of nothing the imported file declares itself.
+- Two of the files, imported ones included, declare different events of the same name.
 - A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, a field is declared twice (`due` and `due?`), or a record type contains itself.
 - A selection's options contradict themselves or its items: `max` is 0, `min` is above `max` or above the number of items, `initial` names a key that is not an item, names one twice or selects more than `max`, `initial` is a map without `quantity` or a list with it, a quantity range leaves out 0, a quantity in `initial` is outside its range, `quantity.items` names a key that is not an item, or `quantity.total.min` is above `quantity.total.max`.
 - A selection whose items come from an expression has `options.initial` or `options.quantity.items`.
-- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities) is written with a decimal point (`1.0`).
-- `args` is used with a line other than `call`.
+- An input's `max_length` is 0, its `min_length` is above its `max_length`, its `suggestions` is empty, or its `pattern` is empty, holds a bidirectional control as written, or is not a valid regular expression.
+- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, an input's `min_length` and `max_length`) is written with a decimal point (`1.0`).
+- `args` is used with a line other than `call` / `emit` / `await`.
+- An event has a key other than `params` and `result`, or a `mut` param.
+- An `emit` or an `await` names an event not declared under `events`, gives an arg that is not a param of the event, or gives no arg for one of them.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its item keys.
@@ -747,7 +1016,7 @@ Parsing fails when:
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - JavaScript code (`if`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `return`, `exit`), or holds a bidirectional control as written.
 
-`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg is checked only when the line is run.
+`goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
 
 ## JSON Schema
 
@@ -761,25 +1030,31 @@ Or map the [file naming](#file-naming) pattern to the schema in the editor setti
 
 ```json
 "yaml.schemas": {
-  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"]
+  "<path or URL to>/dialogue.schema.json": ["*.dialogue.yml"],
+  "<path or URL to>/declarations.schema.json": ["*.dialogue.d.yml"]
 }
 ```
 
-The schema checks structure only. Whatever the schema rejects, the parser rejects too; these are checked by the parser alone:
+[`schema/declarations.schema.json`](schema/declarations.schema.json) is the one of [declaration files](#declaration-files).
+
+The schemas check structure only. Whatever they reject, the parser rejects too; these are checked by the parser alone:
 
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its item keys.
 - A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
+- An input's `options.min_length` is above its `options.max_length`, or its `options.pattern` is not a valid regular expression.
 - Two lines in the same node have the same `id`.
 - A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a field is declared twice (`due` and `due?`), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
+- An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
-- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, and a selection's `min`, `max` and quantities.
+- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
-- A param or a field names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
+- Anything about the imported files: that they exist and can be imported, that a name after an import (`shop.buy`) is declared there, and that events of the same name are the same.
+- A param, a field or an event's `result` names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 
 The schema does check that a selection's `options.initial` is a list without `options.quantity` and a map with it, and that a selection whose items come from an expression has neither `options.initial` nor `options.quantity.items`.
 

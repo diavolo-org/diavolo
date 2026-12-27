@@ -6,6 +6,8 @@ use super::arg_value::ArgValue;
 use super::clock::Clock;
 use super::data::Data;
 use super::engine::Engine;
+use super::files::FileId;
+use super::visit::EventVisit;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
 };
@@ -13,12 +15,14 @@ use dialogue::{
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::PropertyDescriptor;
+use boa_engine::realm::Realm;
 use boa_engine::{
     Context, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
 };
 use language_tags::LanguageTag;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -28,6 +32,11 @@ pub(crate) struct BoaCtx {
     /// The language of the text being evaluated, while [`BoaCtx::eval_texts`] evaluates the
     /// text of one language: `actors` gives names in it.
     text_language: Rc<RefCell<Option<LanguageTag>>>,
+    /// The file whose JavaScript runs.
+    file: FileId,
+    /// The global objects of each file entered so far. Each has its own, so that an imported
+    /// file sees no arg or variable of the file that calls it, nor the other way round.
+    realms: HashMap<FileId, Realm>,
 }
 
 impl Deref for BoaCtx {
@@ -51,10 +60,35 @@ impl BoaCtx {
             .clock(Rc::new(clock))
             .build()
             .expect("a context with the default intrinsics builds");
+        let realm = context.realm().clone();
         Self {
             context,
             text_language: Rc::default(),
+            file: FileId::MAIN,
+            realms: HashMap::from([(FileId::MAIN, realm)]),
         }
+    }
+
+    /// Makes `file` the one whose JavaScript runs, before the first line of a node in it. The
+    /// first time, its runtime globals are defined, but no args: those are the dialogue's own.
+    pub(crate) fn enter_file(
+        &mut self,
+        file: FileId,
+        data: &Rc<RefCell<Data>>,
+        engine: &Engine,
+    ) -> JsResult<()> {
+        if self.file == file {
+            return Ok(());
+        }
+        self.file = file;
+        if let Some(realm) = self.realms.get(&file) {
+            self.context.enter_realm(realm.clone());
+            return Ok(());
+        }
+        let realm = self.context.create_realm()?;
+        self.realms.insert(file, realm.clone());
+        self.context.enter_realm(realm);
+        self.define_properties(data, engine)
     }
 
     /// Evaluates a line's `if`. Only `true` and `false` are accepted: any other value, truthy
@@ -175,15 +209,16 @@ impl BoaCtx {
             .expect("Boa script should run without errors");
     }
 
-    /// Defines the runtime globals. `language` is the engine's: `actors` gives names in it,
-    /// but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in that one.
+    /// Defines the runtime globals of the current file. `actors` gives names in the engine's
+    /// language, but in the text of another language, as [`BoaCtx::eval_texts`] evaluates, in
+    /// that one.
     /// `realtime` reads the real time from `engine`'s wall clock.
     pub(crate) fn define_properties(
         &mut self,
-        data: Rc<RefCell<Data>>,
-        language: LanguageTag,
-        engine: Engine,
+        data: &Rc<RefCell<Data>>,
+        engine: &Engine,
     ) -> JsResult<()> {
+        let language = engine.config().language().clone();
         let lines_getter = Self::lines_getter(data.clone(), false);
         // Only `self` has `entered_count`, so it reads lines built with it.
         let self_lines_getter = Self::lines_getter(data.clone(), true);
@@ -191,7 +226,7 @@ impl BoaCtx {
         let prev_getter = Self::line_getter(data.clone(), lines_getter.clone(), -1);
         let next_getter = Self::line_getter(data.clone(), lines_getter.clone(), 1);
         let actors_getter = Self::actors_getter(data.clone(), language, self.text_language.clone());
-        let params_getter = Self::params_getter(data);
+        let params_getter = Self::params_getter(data.clone());
 
         // The names come from `dialogue`, which keeps params from taking them.
         let [lines, self_, prev, next, actors, params, realtime] = dialogue::RUNTIME_GLOBALS;
@@ -201,7 +236,7 @@ impl BoaCtx {
         Self::define_property(&mut self.context, next, next_getter)?;
         Self::define_property(&mut self.context, actors, actors_getter)?;
         Self::define_property(&mut self.context, params, params_getter)?;
-        self.define_realtime(realtime, engine)?;
+        self.define_realtime(realtime, engine.clone())?;
 
         Ok(())
     }
@@ -365,24 +400,74 @@ impl BoaCtx {
         }
     }
 
-    /// With `with_entered_count`, the current line gets `entered_count` and
-    /// `entered_count_in_call`, for `self`.
     /// A getter for `self.<name>` that throws: read in the line's `if`, the count would
     /// include a visit that may not happen.
     fn not_in_if_getter(name: &'static str) -> NativeFunction {
         let visited_name = name.replace("entered", "visited");
+        Self::throwing_getter(format!(
+            "self.{name} is not available in if, \
+             since the line has not been entered yet: use self.{visited_name}"
+        ))
+    }
+
+    /// A getter that throws a `TypeError` with `message`.
+    fn throwing_getter(message: String) -> NativeFunction {
+        // SAFETY: the closure holds no GC-managed value, only the message.
         unsafe {
             NativeFunction::from_closure(move |_, _, _| {
-                Err(JsNativeError::typ()
-                    .with_message(format!(
-                        "self.{name} is not available in if, \
-                         since the line has not been entered yet: use self.{visited_name}"
-                    ))
-                    .into())
+                Err(JsNativeError::typ().with_message(message.clone()).into())
             })
         }
     }
 
+    /// Sets what an `emit` or an `await` line tells of `visit`, its latest: `None` before the
+    /// first.
+    fn set_event_properties(
+        line_obj: &JsObject,
+        visit: Option<&EventVisit>,
+        clock: &Clock,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let completed = visit.and_then(EventVisit::completed);
+        line_obj.set(js_string!("completed"), completed.is_some(), true, context)?;
+        let Some(visit) = visit else {
+            return Ok(());
+        };
+
+        let args = Self::params_object(visit.args(), context)?;
+        line_obj.set(js_string!("args"), args, true, context)?;
+
+        let Some(completed) = completed else {
+            // `undefined` could go unnoticed: say that there is no result yet instead.
+            let message = format!(
+                "result of event '{}' is not available before the event is completed: \
+                 send it with `await`, or check `completed` first",
+                visit.event()
+            );
+            line_obj.define_property_or_throw(
+                js_string!("result"),
+                PropertyDescriptor::builder()
+                    .get(Self::throwing_getter(message).to_js_function(context.realm()))
+                    .enumerable(true)
+                    .configurable(false)
+                    .build(),
+                context,
+            )?;
+            return Ok(());
+        };
+
+        let completed_at =
+            Self::create_instant(clock.epoch_millis(completed.completed_at), context)?;
+        line_obj.set(js_string!("completed_at"), completed_at, true, context)?;
+        if let Some(result) = &completed.result {
+            let result = result.to_js(context)?;
+            line_obj.set(js_string!("result"), result, true, context)?;
+        }
+        Ok(())
+    }
+
+    /// With `with_entered_count`, the current line gets `entered_count` and
+    /// `entered_count_in_call`, for `self`.
     fn lines_getter(data: Rc<RefCell<Data>>, with_entered_count: bool) -> NativeFunction {
         unsafe {
             NativeFunction::from_closure(
@@ -519,6 +604,12 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
+                            LineVisits::Input(state) => {
+                                if let Some(answer) = state.answer(frame) {
+                                    let value = js_string!(answer);
+                                    line_obj.set(js_string!("value"), value, true, context)?;
+                                }
+                            }
                             LineVisits::Eval(state) => {
                                 if let Some(value) = state.value(frame) {
                                     let key = js_string!("value");
@@ -565,6 +656,12 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
+                            LineVisits::Event(state) => Self::set_event_properties(
+                                &line_obj,
+                                state.latest(frame),
+                                &data.clock,
+                                context,
+                            )?,
                             LineVisits::Return(_state) => {}
                             LineVisits::Exit => {}
                         }
@@ -655,11 +752,7 @@ mod tests {
     fn runtime_globals_are_defined() {
         let mut boa_ctx = BoaCtx::new(Clock::default());
         boa_ctx
-            .define_properties(
-                Rc::new(RefCell::new(Data::default())),
-                "en".parse().unwrap(),
-                Engine::default(),
-            )
+            .define_properties(&Rc::new(RefCell::new(Data::default())), &Engine::default())
             .unwrap();
         for name in dialogue::RUNTIME_GLOBALS {
             let defined = boa_ctx

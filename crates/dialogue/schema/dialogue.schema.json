@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/dialogue.schema.json",
   "title": "diavolo dialogue",
-  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, declared and non-recursive types, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
+  "description": "A diavolo dialogue script. Checks for structure only: owner range, system messages without owner, choice defaults, selection initials and bounds, goto and call targets, declared events and their args, imports and what they declare, declared and non-recursive types, unique line ids, keys and languages, template literal and JavaScript syntax are checked by the parser (Dialogue::from_str).",
   "type": "object",
   "additionalProperties": false,
   "required": ["nodes"],
@@ -39,11 +39,23 @@
       "propertyNames": { "$ref": "#/$defs/paramName" },
       "additionalProperties": { "$ref": "#/$defs/paramVar" }
     },
+    "imports": {
+      "description": "Dialogue files and declaration files whose nodes, events and types this file uses, as `<import>.<name>`. An imported dialogue has no top-level `params`, and no more actors than this one; files must not import each other in a cycle. Both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/importName" },
+      "additionalProperties": { "$ref": "#/$defs/importPath" }
+    },
     "types": {
-      "description": "Record types the params use by name (`quest: Quest`, `quests: list<Quest>`). A type must not contain itself, through its fields or theirs; every type a param or a field names must be declared here. Both are checked by the parser.",
+      "description": "Record types the params and events use by name (`quest: Quest`, `quests: list<Quest>`). A type must not contain itself, through its fields or theirs; every type a param, a field or an event's result names must be declared here, or in an import whose name it starts with (`game.Quest`). Both are checked by the parser.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/typeName" },
       "additionalProperties": { "$ref": "#/$defs/recordType" }
+    },
+    "events": {
+      "description": "Events the `emit` and `await` lines send to the host. Every event sent must be declared here, or in an import whose name it starts with (`game.shake`), and every type named must be declared under `types`: both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/eventName" },
+      "additionalProperties": { "$ref": "#/$defs/event" }
     },
     "nodes": {
       "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
@@ -67,15 +79,15 @@
     "u8": { "type": "integer", "minimum": 0, "maximum": 255 },
 
     "paramVar": {
-      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. A `mut` map or record can be written into; a list is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
+      "description": "The type of a param, after `mut ` if the dialogue may assign it: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`, here or in an import (`game.Quest`). A `mut` map or record can be written into; a list is changed by assigning a whole new value. That `<` and `>` pair up is checked by the parser.",
       "type": "string",
-      "pattern": "^(mut )?((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+      "pattern": "^(mut )?((map|list)<)*(string|integer|number|boolean|([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Z][A-Za-z0-9_]*)>*$"
     },
 
     "paramType": {
-      "description": "A type: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`. That `<` and `>` pair up is checked by the parser.",
+      "description": "A type: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`, here or in an import (`game.Quest`). That `<` and `>` pair up is checked by the parser.",
       "type": "string",
-      "pattern": "^((map|list)<)*(string|integer|number|boolean|[A-Z][A-Za-z0-9_]*)>*$"
+      "pattern": "^((map|list)<)*(string|integer|number|boolean|([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Z][A-Za-z0-9_]*)>*$"
     },
 
     "typeName": {
@@ -121,16 +133,19 @@
     },
 
     "line": {
-      "description": "A line has exactly one of: message, choice, selection, confirm, eval, goto, call, return, exit.",
+      "description": "A line has exactly one of: message, choice, selection, confirm, input, eval, goto, call, emit, await, return, exit.",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/messageLine" },
         { "$ref": "#/$defs/confirmLine" },
         { "$ref": "#/$defs/choiceLine" },
         { "$ref": "#/$defs/selectionLine" },
+        { "$ref": "#/$defs/inputLine" },
         { "$ref": "#/$defs/evalLine" },
         { "$ref": "#/$defs/gotoLine" },
         { "$ref": "#/$defs/callLine" },
+        { "$ref": "#/$defs/emitLine" },
+        { "$ref": "#/$defs/awaitLine" },
         { "$ref": "#/$defs/returnLine" },
         { "$ref": "#/$defs/exitLine" }
       ]
@@ -140,6 +155,48 @@
       "description": "Name of a node. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`.",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "eventName": {
+      "description": "Name of an event.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "importName": {
+      "description": "Name of an import, written before what its file declares (`shop.buy`).",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "importPath": {
+      "description": "Path of the file, extension included, relative to this file and with `/` on every system: `./common/shop.dialogue.yml`.",
+      "type": "string",
+      "pattern": "^(?!.*(^|/)\\.\\.?$)[^/\\\\]+(/[^/\\\\]+)*$"
+    },
+    "nodeRef": {
+      "description": "Name of a node, of this file or of an import (`shop.buy`).",
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "eventRef": {
+      "description": "Name of an event, of this file or of an import (`game.shake`).",
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "event": {
+      "description": "What an event takes and gives back. `{}` for an event with neither.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "params": {
+          "description": "Params a line that sends the event gives values for (its `args`). Never `mut`.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/paramName" },
+          "additionalProperties": { "$ref": "#/$defs/paramType" }
+        },
+        "result": {
+          "description": "Type of the result the host gives when it completes the event, read as `lines.<id>.result`. Leave it out for an event without one.",
+          "$ref": "#/$defs/paramType"
+        }
+      }
     },
     "paramName": {
       "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params, realtime) or a built-in global (Date, Math, undefined, ...).",
@@ -212,6 +269,19 @@
         "confirm": { "$ref": "#/$defs/texts" },
         "owner": { "$ref": "#/$defs/owner" },
         "options": { "$ref": "#/$defs/confirmOptions" }
+      }
+    },
+    "inputLine": {
+      "description": "Asks the player for a text, read as `lines.<id>.value`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "input": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/inputOptions" }
       }
     },
     "choiceLine": {
@@ -308,6 +378,17 @@
         }
       }
     },
+    "args": {
+      "description": "A value for each param of the node called or the event sent, each evaluated as one JavaScript expression as `return` is. null gives undefined.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/paramName" },
+      "additionalProperties": {
+        "anyOf": [
+          { "$ref": "#/$defs/jsCode" },
+          { "type": ["number", "boolean", "null"] }
+        ]
+      }
+    },
     "callLine": {
       "type": "object",
       "additionalProperties": false,
@@ -316,23 +397,50 @@
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
         "call": {
-          "description": "Name of the node to call, as a text. A value with ${...} is a template evaluated when the line is run; any other value, once its escapes are resolved, must name a node.",
+          "description": "Name of the node to call, as a text: of this file, or of an import (`shop.buy`). A value with ${...} is a template evaluated when the line is run; any other value, once its escapes are resolved, must name a node.",
           "$ref": "#/$defs/text",
           "anyOf": [
-            { "$ref": "#/$defs/nodeKey" },
+            { "$ref": "#/$defs/nodeRef" },
             { "pattern": "\\$\\{|[\\\\`]" }
           ]
         },
         "args": {
-          "description": "A value for each param of the called node, each evaluated as one JavaScript expression as `return` is. null gives undefined.",
-          "type": "object",
-          "propertyNames": { "$ref": "#/$defs/paramName" },
-          "additionalProperties": {
-            "anyOf": [
-              { "$ref": "#/$defs/jsCode" },
-              { "type": ["number", "boolean", "null"] }
-            ]
-          }
+          "description": "A value for each param of the called node.",
+          "$ref": "#/$defs/args"
+        }
+      }
+    },
+    "emitLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["emit"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "emit": {
+          "description": "Name of the event to send to the host, declared under `events`, here or in an import (`game.shake`). The dialogue goes on at once.",
+          "$ref": "#/$defs/eventRef"
+        },
+        "args": {
+          "description": "A value for each param of the event.",
+          "$ref": "#/$defs/args"
+        }
+      }
+    },
+    "awaitLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["await"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "await": {
+          "description": "Name of the event to send to the host, declared under `events`, here or in an import (`game.shake`). The dialogue waits until the host completes it.",
+          "$ref": "#/$defs/eventRef"
+        },
+        "args": {
+          "description": "A value for each param of the event.",
+          "$ref": "#/$defs/args"
         }
       }
     },
@@ -432,6 +540,58 @@
             "yes": { "$ref": "#/$defs/texts" },
             "no": { "$ref": "#/$defs/texts" }
           }
+        },
+        "message": { "$ref": "#/$defs/messageOptions" }
+      }
+    },
+    "inputOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initial": {
+          "description": "What the field starts with. It is not checked until it is submitted.",
+          "$ref": "#/$defs/texts"
+        },
+        "hint": {
+          "description": "What is expected, to show by the field.",
+          "$ref": "#/$defs/texts"
+        },
+        "suggestions": {
+          "description": "Answers the host may offer. Any other is taken too.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/texts" }
+        },
+        "keyboard": {
+          "description": "The on-screen keyboard to offer (default `text`), by the names of HTML's `inputmode`. It checks nothing: use `pattern` for that.",
+          "enum": ["text", "numeric", "decimal", "tel", "email", "url"]
+        },
+        "trim": {
+          "description": "Whether whitespace around the answer is removed (default `true`).",
+          "type": "boolean"
+        },
+        "normalize": {
+          "description": "The Unicode form the answer is brought into (default `nfc`). `nfkc` also makes full-width letters and digits half-width: use it for codes and numbers, not for names.",
+          "enum": ["nfc", "nfkc"]
+        },
+        "min_length": {
+          "description": "How many characters the answer must have (default 1). With 0, the question may be left unanswered.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_length": {
+          "description": "How many characters the answer may have. Must not be below `min_length`.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "description": "A JavaScript regular expression with the `v` flag, which the whole answer has to match. It must not hold a bidirectional control (U+202A to U+202E, U+2066 to U+2069) as written.",
+          "type": "string",
+          "pattern": "^[^\\u202A-\\u202E\\u2066-\\u2069]+$"
+        },
+        "valid": {
+          "description": "JavaScript expression evaluated when the player submits, with the answer as `self.value`: `false` refuses it, `true` takes it.",
+          "$ref": "#/$defs/jsCode"
         },
         "message": { "$ref": "#/$defs/messageOptions" }
       }

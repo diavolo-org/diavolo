@@ -10,7 +10,9 @@ use bevy::prelude::*;
 /// `bevy_gilrs`.
 ///
 /// Input that depends on the layout of the UI, such as clicking or hovering over a choice's items,
-/// is not handled: send [`Input::Select`] / [`Input::Hover`] from the UI.
+/// is not handled: send [`Input::Select`] / [`Input::Hover`] from the UI. Nor is text: while the
+/// dialogue asks for one ([`DialogueView::takes_text`]), the buttons are left to the UI's text field,
+/// and the UI sends [`Input::Submit`].
 #[derive(Debug, Clone, Default)]
 pub struct DiavoloInputPlugin {
     /// The initial bindings, inserted as the [`DialogueBindings`] resource.
@@ -211,17 +213,19 @@ fn read_input(
         gamepads: gamepads.iter().collect(),
     };
 
+    // The keys pressed are for the text field, but a fast-forward held from before still ends.
+    let takes_text = view.takes_text();
     match bindings.fast_forward_mode {
         FastForwardMode::Toggle => {
             held.0 = None;
-            if buttons.just_pressed(&bindings.fast_forward) {
+            if !takes_text && buttons.just_pressed(&bindings.fast_forward) {
                 commands.write(Input::ToggleFastForward.into());
             }
         }
         FastForwardMode::Hold => {
             let pressed = buttons.pressed(&bindings.fast_forward);
             match held.0 {
-                None if pressed => {
+                None if pressed && !takes_text => {
                     held.0 = Some(id);
                     commands.write(Input::ToggleFastForward.into());
                 }
@@ -234,6 +238,10 @@ fn read_input(
                 _ => {}
             }
         }
+    }
+
+    if takes_text {
+        return;
     }
 
     // In a selection, the buttons bound to increase and decrease (left and right by default) change

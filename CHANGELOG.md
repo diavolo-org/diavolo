@@ -6,6 +6,58 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
+### Added
+
+- `diavolo-dialogue`: `emit` and `await` lines, which send an event to the game and go on, or
+  wait until it is done and gives its result. The events are declared under the new top-level
+  key `events`. See
+  [Events](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#events).
+- `diavolo-dialogue`: `input` lines, which ask the player for a text and can limit it by
+  length, a regular expression and an expression. See
+  [`input`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#input).
+- `diavolo-dialogue`: `imports`, with which a dialogue calls the nodes of other files and uses
+  the events and types they declare, and declaration files (`.dialogue.d.yml`), which only
+  declare those for dialogues to share. `Dialogue::load` reads a dialogue with its files. See
+  [Imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports).
+- `diavolo-dialogue`: `Declarations`, a declaration file, `Dialogue::all_events`, the events of
+  a dialogue and of all it imports, and `DECLARATIONS_JSON_SCHEMA`.
+- `diavolo-player`: `RawDialogueData::path` and `RawDialogueData::imported_files`.
+- `bevy-diavolo`: the files a dialogue asset imports are loaded with it.
+- `diavolo-cli`: `diavolo play` reads the files a dialogue imports, and `diavolo schema
+  --declarations` prints the JSON Schema of declaration files.
+- `diavolo`: `View::Input` and `Action::Submit`, for these lines.
+- `diavolo-player`: `Input::Submit`.
+- `bevy-diavolo`: `DialogueView::takes_text`. The key bindings do nothing while it is `true`.
+- `diavolo-cli`: `diavolo play` takes the answers to `input` lines.
+- `diavolo`: `Output::Event`, `Action::Complete` and `View::Await`, for these events.
+- `diavolo-player`: `PlayerEvent::Event` and `Player::complete_event`.
+- `bevy-diavolo`: the `DialogueEvent` message and `DialogueCommand::CompleteEvent`.
+- `diavolo-cli`: `diavolo play` shows events in its log, and lets you complete the ones a
+  dialogue waits for. `Esc` quits, as `q` does.
+
+### Changed
+
+- `diavolo`: breaking: `Runner::take_outputs` replaces `Runner::take_arg_changes`. It returns
+  the changes to args as `Output::ArgsChanged`, in order with the events.
+- Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
+  `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
+  `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
+  `DialogueParts` has new fields, `events` and `imports`.
+- `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
+  name, which may be of an import, and so do errors about a called node or a record type.
+- `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a
+  `Qualified` name, and `RunError::NeverWaits` and `RunError::GotoTarget` a `file`.
+- `diavolo-player`: breaking: `Error::Parse` holds a `LoadDialogueError`, which names the file.
+- `RawDialogueData` of `diavolo-player` and `DialogueAsset` of `bevy-diavolo` have new fields,
+  which breaks code that lists them all.
+- `diavolo-player`: a dialogue that fails sends the changes to args made before the failing
+  line, before `Ended`.
+
+### Fixed
+
+- `diavolo-dialogue`: a line's `options` may be written before its `message` or `confirm` also
+  when they hold `kind`, which was an error.
+
 ## 0.0.1 - 2026-12-27
 
 The first release, for trying diavolo out. Any 0.0.x may break the Rust API and the dialogue

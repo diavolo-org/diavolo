@@ -1,8 +1,9 @@
 pub(crate) mod cursor;
 
 use crate::arg_value::ArgValue;
+use crate::files::NodeId;
 use cursor::{Cursor, LinePosition};
-use dialogue::{NodeKey, ParamName};
+use dialogue::ParamName;
 
 /// Which call of a node a [`Frame`] is. Each call gets a larger id than every call before it,
 /// so a frame's nested calls have larger ids than it, and calls made before it smaller ones.
@@ -64,10 +65,10 @@ pub(crate) struct CallStack {
 impl CallStack {
     pub(crate) const MAX_DEPTH: usize = 1024;
 
-    /// Starts `node_key` in a new frame, before its first line, with its params' values.
+    /// Starts `node` in a new frame, before its first line, with its params' values.
     pub(crate) fn call(
         &mut self,
-        node_key: NodeKey,
+        node: NodeId,
         call_site: Option<CallSite>,
         params: CallParams,
     ) -> Result<(), CallStackOverflow> {
@@ -78,7 +79,7 @@ impl CallStack {
         self.next_id += 1;
         self.frames.push(Frame {
             id,
-            cursor: Cursor::start(node_key),
+            cursor: Cursor::start(node),
             call_site,
             params,
         });
@@ -124,8 +125,8 @@ impl CallStack {
         self.frames.last().map_or(&[], |frame| &frame.params)
     }
 
-    pub(crate) fn current_node_key(&self) -> &NodeKey {
-        &self.cursor().node_key
+    pub(crate) fn current_node(&self) -> &NodeId {
+        &self.cursor().node
     }
 
     pub(crate) fn current_line_position(&self) -> LinePosition {
@@ -150,12 +151,12 @@ mod tests {
     #[test]
     fn each_call_gets_a_larger_id() {
         let mut stack = CallStack::default();
-        stack.call(NodeKey::main(), None, Vec::new()).unwrap();
+        stack.call(NodeId::main(), None, Vec::new()).unwrap();
         let main = stack.current_frame_id();
-        stack.call(NodeKey::main(), None, Vec::new()).unwrap();
+        stack.call(NodeId::main(), None, Vec::new()).unwrap();
         let nested = stack.current_frame_id();
         stack.pop();
-        stack.call(NodeKey::main(), None, Vec::new()).unwrap();
+        stack.call(NodeId::main(), None, Vec::new()).unwrap();
         let next = stack.current_frame_id();
 
         assert!(main < nested);
@@ -166,10 +167,10 @@ mod tests {
     fn calls_past_max_depth_fail() {
         let mut stack = CallStack::default();
         for _ in 0..CallStack::MAX_DEPTH {
-            stack.call(NodeKey::main(), None, Vec::new()).unwrap();
+            stack.call(NodeId::main(), None, Vec::new()).unwrap();
         }
         assert_eq!(
-            stack.call(NodeKey::main(), None, Vec::new()),
+            stack.call(NodeId::main(), None, Vec::new()),
             Err(CallStackOverflow)
         );
     }

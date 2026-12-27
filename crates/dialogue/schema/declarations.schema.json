@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/declarations.schema.json",
+  "title": "diavolo declarations",
+  "description": "A diavolo declaration file (`.dialogue.d.yml`): events and types for dialogue files to import, and nothing to play. Checks for structure only, as the schema of dialogue files.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "URL or path of the JSON Schema this file follows. Editor hint only; ignored by the parser.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Format version the file is written in, MAJOR.MINOR as a quoted string ('0.0', not 0.0). A parser reads every MINOR of its MAJOR up to its own: declare the version whose features the file uses, so that an older parser reports it is too old. 0.0 is a draft, which may change without a new number. Optional.",
+      "type": "string",
+      "enum": ["0.0"]
+    },
+    "name": {
+      "description": "Free-form name of the file. Must not be empty, and must not start or end with whitespace.",
+      "type": "string",
+      "pattern": "^[^\\s\\u0085](?:[\\s\\S]*[^\\s\\u0085])?$"
+    },
+    "imports": {
+      "description": "Other declaration files whose types this file uses, as `<import>.<name>`: not dialogue files. Files must not import each other in a cycle. Both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/importName" },
+      "additionalProperties": { "$ref": "#/$defs/importPath" }
+    },
+    "types": {
+      "description": "Record types the events, and the files that import this one, use by name (`quest: Quest`, `quests: list<Quest>`). A type must not contain itself, through its fields or theirs; every type a param, a field or an event's result names must be declared here, or in an import whose name it starts with (`game.Quest`). Both are checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/typeName" },
+      "additionalProperties": { "$ref": "#/$defs/recordType" }
+    },
+    "events": {
+      "description": "Events the dialogue files that import this one send to the host, by `emit` and `await` lines (`game.shake`). That every type named is declared is checked by the parser.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/eventName" },
+      "additionalProperties": { "$ref": "#/$defs/event" }
+    }
+  },
+  "$defs": {
+    "paramType": {
+      "description": "A type: string, integer, number, boolean, map<T>, list<T> or a type declared under `types`, here or in an import (`game.Quest`). That `<` and `>` pair up is checked by the parser.",
+      "type": "string",
+      "pattern": "^((map|list)<)*(string|integer|number|boolean|([A-Za-z_][A-Za-z0-9_]*\\.)?[A-Z][A-Za-z0-9_]*)>*$"
+    },
+    "typeName": {
+      "description": "Name of a record type. Starts with an uppercase ASCII letter, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9_]*$"
+    },
+    "recordType": {
+      "description": "Fields of a record type and their types. A field written with `?` after its name (`due?`) may be left out of a value.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\??$"
+      },
+      "additionalProperties": { "$ref": "#/$defs/paramType" }
+    },
+    "eventName": {
+      "description": "Name of an event.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "importName": {
+      "description": "Name of an import, written before what its file declares (`shop.buy`).",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "importPath": {
+      "description": "Path of the file, extension included, relative to this file and with `/` on every system: `./common/shop.dialogue.yml`.",
+      "type": "string",
+      "pattern": "^(?!.*(^|/)\\.\\.?$)[^/\\\\]+(/[^/\\\\]+)*$"
+    },
+    "event": {
+      "description": "What an event takes and gives back. `{}` for an event with neither.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "params": {
+          "description": "Params a line that sends the event gives values for (its `args`). Never `mut`.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/paramName" },
+          "additionalProperties": { "$ref": "#/$defs/paramType" }
+        },
+        "result": {
+          "description": "Type of the result the host gives when it completes the event, read as `lines.<id>.result`. Leave it out for an event without one.",
+          "$ref": "#/$defs/paramType"
+        }
+      }
+    },
+    "paramName": {
+      "description": "Name of a param. A dialogue's param is a global variable in expressions; a node's is read as `params.<name>`. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (as for line ids); not a reserved word, a global defined by the runner (lines, self, prev, next, actors, params, realtime) or a built-in global (Date, Math, undefined, ...).",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+      "not": {
+        "enum": [
+          "lines", "self", "prev", "next", "actors", "params", "realtime",
+          "await", "break", "case", "catch", "class", "const", "continue", "debugger",
+          "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally",
+          "for", "function", "if", "implements", "import", "in", "instanceof", "interface",
+          "let", "new", "null", "package", "private", "protected", "public", "return",
+          "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void",
+          "while", "with", "yield",
+          "AggregateError", "Array", "ArrayBuffer", "Atomics", "BigInt", "BigInt64Array",
+          "BigUint64Array", "Boolean", "DataView", "Date", "Error", "EvalError",
+          "FinalizationRegistry", "Float16Array", "Float32Array", "Float64Array", "Function",
+          "Infinity", "Int16Array", "Int32Array", "Int8Array", "Intl", "Iterator", "JSON",
+          "Map", "Math", "NaN", "Number", "Object", "Promise", "Proxy", "RangeError",
+          "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer", "String",
+          "Symbol", "SyntaxError", "Temporal", "TypeError", "TypedArray", "URIError",
+          "Uint16Array", "Uint32Array", "Uint8Array", "Uint8ClampedArray", "WeakMap",
+          "WeakRef", "WeakSet", "decodeURI", "decodeURIComponent", "encodeURI",
+          "encodeURIComponent", "escape", "eval", "globalThis", "isFinite", "isNaN",
+          "parseFloat", "parseInt", "undefined", "unescape"
+        ]
+      }
+    }
+  }
+}

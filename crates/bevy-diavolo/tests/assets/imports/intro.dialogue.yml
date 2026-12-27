@@ -1,0 +1,10 @@
+imports:
+  game: ../game.dialogue.d.yml
+  shop: ./common/shop.dialogue.yml
+nodes:
+  main:
+  - emit: game.shake
+  - call: shop.buy
+    args:
+      price: '7'
+  - exit: prev.returned

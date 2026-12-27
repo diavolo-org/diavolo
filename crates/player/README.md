@@ -67,8 +67,24 @@ nodes:
 | `MoveCursor(direction)`, `Hover(index)` | Move the cursor of the list. |
 | `Confirm`, `Select(index)` | Pick the item at the cursor, or at an index. In a selection, they select or unselect it. |
 | `Increase`, `Decrease`, `Commit` | In a selection, change the quantity of the item at the cursor, and commit. |
+| `Submit(text)` | Answers an `input` line with the whole text. See [below](#text-answers). |
 
 An input that does not apply now does nothing.
+
+## Dialogues of several files
+
+A dialogue that [imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports) others is played with their content. The player reads no files itself:
+
+```rust
+use diavolo_player::RawDialogueData;
+
+let data = RawDialogueData::new("imports: { shop: ./common/shop.dialogue.yml }\nnodes: { main: [{ call: shop.main }] }")
+    .path("dialogues/intro.dialogue.yml")
+    .imported_file("dialogues/common/shop.dialogue.yml", "nodes: { main: [{ message: Hello }] }");
+assert!(data.load().is_ok());
+```
+
+`imported_paths` gives the paths of the files a file imports. The imported files can import others, so go on with each until there is no new one. If you do not trust the dialogue, check the paths before you read them: they can lead out of its directory (`../`).
 
 ## Events
 
@@ -79,8 +95,26 @@ An input that does not apply now does nothing.
 | `Started` | A dialogue started: the first event of each. |
 | `ViewChanged` | There is something to redraw. |
 | `ArgsChanged` | The dialogue changed values of the host's (its `mut` params). |
+| `Event` | The dialogue sent an event, for the host to do something. See [below](#events-of-the-dialogue). |
 | `ChoiceTimedOut` | A choice's time ran out. The player waits for `Advance` before it goes on. |
 | `Ended` | The dialogue ended, and why: the last event of each, sent exactly once. |
+
+### Text answers
+
+While `View::Input` is available (`View::has_available_input`), show a text field: `InputView` has its first text, its hint and the keyboard to offer. The host keeps the text while it is typed, may check it with `InputView::check`, and sends the whole with `Input::Submit`. An answer that is refused leaves the question open, and `InputView::refusal` says why.
+
+### Events of the dialogue
+
+An `emit` or an `await` line of a dialogue sends an event, such as `start_battle`, which comes as `PlayerEvent::Event` with its name and args. Once the host has done what it asks, it calls `Player::complete_event` with the event's `id`, and with its result if it declares one:
+
+```rust,ignore
+PlayerEvent::Event(event) if event.name == "start_battle" => {
+    let result = fight(event.arg("enemy"));
+    player.complete_event(event.id, Some(result.into()))?;
+}
+```
+
+After an `await`, the dialogue goes on only then (`View::Await` is the view until it does). Complete the events of `emit` lines too: a dialogue may look at whether they are. An event of a dialogue that has ended since, or that its line has sent again, is not one to complete any more: `complete_event` then returns `false`, and nothing changes.
 
 ## Notes
 

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
 use std::str::FromStr;
 
+use crate::dialogue::qualified::Qualified;
 use crate::dialogue::types::TypeName;
 
 /// The declaration of a param in a dialogue file, such as `integer`, `mut integer` or
@@ -45,7 +46,7 @@ impl ParamVar {
 
 /// The type of a param, or of a field or an element of one. Written in a dialogue file as
 /// `string`, `integer`, `number`, `boolean`, `map<T>`, `list<T>` or the name of a record type
-/// declared under `types`, and read and written that way by serde too.
+/// declared under `types`, in the file itself or in one it imports (`game.Quest`), and read and written that way by serde too.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ParamType {
     String,
@@ -57,8 +58,10 @@ pub enum ParamType {
     Map(Box<ParamType>),
     /// An array of values of the type.
     List(Box<ParamType>),
-    /// A record type declared under `types`, by name. Validation checks that it is declared.
-    Record(TypeName),
+    /// A record type, by the name it has in the file it is written in, whose
+    /// [`TypeScope`](crate::TypeScope) tells what it refers to. Validation checks that it is
+    /// declared.
+    Record(Qualified<TypeName>),
 }
 
 impl ParamType {
@@ -88,7 +91,7 @@ impl ParamType {
     }
 
     /// The record type it names, directly or as the type of a map's or a list's values.
-    pub fn record_name(&self) -> Option<&TypeName> {
+    pub fn record_name(&self) -> Option<&Qualified<TypeName>> {
         match self {
             ParamType::Map(inner) | ParamType::List(inner) => inner.record_name(),
             ParamType::Record(name) => Some(name),
@@ -109,7 +112,7 @@ impl Display for ParamType {
         match self {
             ParamType::Map(inner) => write!(f, "map<{inner}>"),
             ParamType::List(inner) => write!(f, "list<{inner}>"),
-            ParamType::Record(name) => f.write_str(name.as_str()),
+            ParamType::Record(name) => name.fmt(f),
             scalar => f.write_str(scalar.scalar_keyword().expect("a scalar type")),
         }
     }
@@ -142,7 +145,7 @@ impl FromStr for ParamType {
         if let Some(inner) = inner("list<") {
             return Ok(ParamType::List(Box::new(inner.parse()?)));
         }
-        s.parse::<TypeName>()
+        s.parse::<Qualified<TypeName>>()
             .map(ParamType::Record)
             .map_err(|_| ParseParamTypeError(s.to_owned()))
     }

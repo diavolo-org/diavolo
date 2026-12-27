@@ -2976,6 +2976,7 @@ version = "0.0.1"
 dependencies = [
  "boa_engine",
  "diavolo-dialogue",
+ "icu_normalizer",
  "indexmap",
  "language-tags",
  "serde",
@@ -2984,6 +2985,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
  "web-time",
 ]
 
@@ -3010,6 +3012,7 @@ dependencies = [
  "indexmap",
  "jsonschema",
  "language-tags",
+ "regress",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -3971,6 +3974,7 @@ dependencies = [
  "icu_provider",
  "smallvec",
  "utf16_iter",
+ "utf8_iter",
  "write16",
  "zerovec",
 ]

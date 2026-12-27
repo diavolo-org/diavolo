@@ -1,33 +1,64 @@
-//! Keeps `schema/dialogue.schema.json` in step with the parser (`Dialogue::from_str`).
+//! Keeps `schema/dialogue.schema.json` in step with the parser (`Dialogue::from_str`), and
+//! `schema/declarations.schema.json` with that of declaration files.
 //!
 //! Every case is checked against both. When the format changes, a case here fails until
 //! the schema is updated too.
 
-use diavolo_dialogue::{Dialogue, LineKind, ParamType};
+use diavolo_dialogue::{Declarations, Dialogue, LineKind, ParamType};
 use jsonschema::Validator;
 use serde_json::Value;
 use std::sync::LazyLock;
 
 const SCHEMA: &str = include_str!("../schema/dialogue.schema.json");
+const DECLARATIONS_SCHEMA: &str = include_str!("../schema/declarations.schema.json");
 const README: &str = include_str!("../README.md");
 const TESTER_EXAMPLE: &str = include_str!("../../tester/examples/dialogues/example.dialogue.yml");
 
-static VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
-    let schema: Value = serde_json::from_str(SCHEMA).expect("schema is valid JSON");
+static VALIDATOR: LazyLock<Validator> = LazyLock::new(|| compile(SCHEMA));
+static DECLARATIONS_VALIDATOR: LazyLock<Validator> = LazyLock::new(|| compile(DECLARATIONS_SCHEMA));
+
+fn compile(schema: &str) -> Validator {
+    let schema: Value = serde_json::from_str(schema).expect("schema is valid JSON");
     jsonschema::draft202012::meta::validate(&schema).expect("schema is a valid 2020-12 schema");
     jsonschema::draft202012::new(&schema).expect("schema compiles")
-});
+}
 
 fn schema_errors(yaml: &str) -> Vec<String> {
+    errors_of(&VALIDATOR, yaml)
+}
+
+fn errors_of(validator: &Validator, yaml: &str) -> Vec<String> {
     let instance: Value = serde_yaml::from_str(yaml).expect("case is valid YAML");
-    VALIDATOR
+    validator
         .iter_errors(&instance)
         .map(|e| format!("{} at {}", e, e.instance_path()))
         .collect()
 }
 
-fn parse(yaml: &str) -> Result<Dialogue, String> {
-    yaml.parse::<Dialogue>().map_err(|e| e.to_string())
+/// The declaration file the `imports` of the README and of the cases name.
+const GAME: &str = "
+types:
+  Quest: { id: string, title: string }
+events:
+  shake_screen: { params: { strength: number } }
+  start_quest: { params: { quest: Quest } }
+";
+const SHOP: &str = "
+nodes:
+  main: []
+  buy: { params: { gold: integer }, lines: [] }
+";
+
+/// Loads a dialogue that may import `GAME`, as any `.d.yml`, and `SHOP`, as any other file.
+fn load(yaml: &str) -> Result<Dialogue, String> {
+    Dialogue::load("case.yml", |path| {
+        Ok::<_, String>(match path {
+            "case.yml" => yaml.to_owned(),
+            path if path.ends_with(".d.yml") => GAME.to_owned(),
+            _ => SHOP.to_owned(),
+        })
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Wraps lines (YAML list items without indentation) into `nodes.main`.
@@ -42,7 +73,7 @@ fn in_main_2actors(lines: &str) -> String {
 }
 
 fn assert_both_accept(name: &str, yaml: &str) {
-    if let Err(e) = parse(yaml) {
+    if let Err(e) = load(yaml) {
         panic!("[{name}] parser rejected: {e}\n---\n{yaml}");
     }
     let errors = schema_errors(yaml);
@@ -54,10 +85,7 @@ fn assert_both_accept(name: &str, yaml: &str) {
 }
 
 fn assert_both_reject(name: &str, yaml: &str) {
-    assert!(
-        parse(yaml).is_err(),
-        "[{name}] parser accepted\n---\n{yaml}"
-    );
+    assert!(load(yaml).is_err(), "[{name}] parser accepted\n---\n{yaml}");
     assert!(
         !schema_errors(yaml).is_empty(),
         "[{name}] schema accepted\n---\n{yaml}"
@@ -111,6 +139,11 @@ fn valid_cases_are_accepted() {
             "$schema: https://example.com/dialogue.schema.json\nnodes:\n  main: []\n".into(),
         ),
         ("version", "version: '0.0'\nnodes:\n  main: []\n".into()),
+        (
+            "events, emitted and awaited",
+            "types:\n  Quest:\n    id: string\nevents:\n  start_battle:\n    params:\n      enemy: string\n    result: string\n  give:\n    params: { quest: Quest }\n    result: list<Quest>\n  fade_out: {}\n  empty: { params: {} }\nnodes:\n  main:\n  - emit: fade_out\n  - emit: empty\n    args: {}\n  - id: battle\n    if: a\n    await: start_battle\n    args:\n      enemy: '\"slime\"'\n  - args:\n      quest: q\n    await: give\n".into(),
+        ),
+        ("no events", "events: {}\nnodes:\n  main: []\n".into()),
         (
             "node with params, called with args",
             "nodes:\n  main:\n  - call: greet\n    args:\n      name: player\n      times: 2\n      loud: null\n  greet:\n    params:\n      name: string\n      times: integer\n      loud: boolean\n    lines:\n    - message: hi\n".into(),
@@ -169,6 +202,11 @@ fn valid_cases_are_accepted() {
         (
             "confirm options",
             in_main_2actors("- confirm: OK?\n  owner: 0\n  options:\n    response:\n      yes: Y\n      no:\n        en: N\n    message:\n      speed: 0.5"),
+        ),
+        ("input", in_main("- input: Name?")),
+        (
+            "input options",
+            in_main_2actors("- id: code\n  input: {en: Code?}\n  owner: 1\n  options:\n    initial: '${1}'\n    hint: {en: Digits}\n    suggestions: ['0000', {en: a}]\n    keyboard: numeric\n    trim: false\n    normalize: nfkc\n    min_length: 0\n    max_length: 4\n    pattern: '[0-9]{4}|a'\n    valid: self.value !== '1234'\n    message:\n      speed: 0.5"),
         ),
         ("choice list", in_main("- choice: [a, b]")),
         ("choice map", in_main("- choice:\n    foo: Foo\n    bar:\n      en: Bar")),
@@ -264,6 +302,21 @@ fn valid_cases_are_accepted() {
         ("call", "nodes:\n  main:\n  - call: other\n  other: []\n".into()),
         ("call template", in_main("- call: '${x}'")),
         (
+            "imports",
+            format!(
+                "imports:\n  game: ./game.dialogue.d.yml\n  shop: ../a/shop.yml\n  other: other.json\n\
+                 types:\n  Log: {{ quests: list<game.Quest> }}\n\
+                 params:\n  quest: mut game.Quest\n{}",
+                in_main(
+                    "- emit: game.shake_screen\n  args: { strength: 1 }\n\
+                     - await: game.start_quest\n  args: { quest: quest }\n\
+                     - call: shop.buy\n  args: { gold: 1 }\n\
+                     - call: shop.main"
+                )
+            ),
+        ),
+        ("no imports", format!("imports: {{}}\n{}", in_main("- message: a"))),
+        (
             "call escaped node name",
             "nodes:\n  main:\n  - call: 'a\\x62'\n  ab: []\n".into(),
         ),
@@ -338,6 +391,47 @@ fn invalid_cases_are_rejected() {
             "nodes:\n  main: []\n  foo:\n    params:\n      params: integer\n    lines: []\n"
                 .into(),
         ),
+        (
+            "event without a value",
+            "events:\n  a:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event name with hyphen",
+            "events:\n  a-b: {}\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event params without a value",
+            "events:\n  a:\n    params:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event result without a value",
+            "events:\n  a:\n    result:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut event param",
+            "events:\n  a:\n    params: { n: mut integer }\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut event result",
+            "events:\n  a:\n    result: mut integer\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event param named params",
+            "events:\n  a:\n    params: { params: integer }\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "unknown event key",
+            "events:\n  a:\n    returns: integer\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "events without a value",
+            "events:\nnodes:\n  main: []\n".into(),
+        ),
+        ("emit empty string", in_main("- emit: ''")),
+        ("await a template", in_main("- await: '${x}'")),
+        ("emit a number", in_main("- emit: 1")),
+        ("emit and await", in_main("- emit: a\n  await: a")),
+        ("options on await", in_main("- await: a\n  options: {}")),
         ("args on eval", in_main("- eval: x\n  args:\n    a: 1")),
         ("args as a list", in_main("- call: main\n  args: [1]")),
         ("empty arg", in_main("- call: main\n  args:\n    a: ''")),
@@ -579,6 +673,58 @@ fn invalid_cases_are_rejected() {
             "confirm response not map",
             in_main("- confirm: OK?\n  options:\n    response: Y"),
         ),
+        (
+            "input empty suggestions",
+            in_main("- input: a\n  options:\n    suggestions: []"),
+        ),
+        (
+            "input suggestion not text",
+            in_main("- input: a\n  options:\n    suggestions: [1]"),
+        ),
+        (
+            "input unknown keyboard",
+            in_main("- input: a\n  options:\n    keyboard: phone"),
+        ),
+        (
+            "input unknown form",
+            in_main("- input: a\n  options:\n    normalize: NFC"),
+        ),
+        (
+            "input trim not boolean",
+            in_main("- input: a\n  options:\n    trim: 1"),
+        ),
+        (
+            "input max_length 0",
+            in_main("- input: a\n  options:\n    max_length: 0"),
+        ),
+        (
+            "input min_length negative",
+            in_main("- input: a\n  options:\n    min_length: -1"),
+        ),
+        (
+            "input empty pattern",
+            in_main("- input: a\n  options:\n    pattern: ''"),
+        ),
+        (
+            "input pattern not string",
+            in_main("- input: a\n  options:\n    pattern: 1"),
+        ),
+        (
+            "input pattern bidi control",
+            in_main("- input: a\n  options:\n    pattern: \"y\\u202D\""),
+        ),
+        (
+            "input blank valid",
+            in_main("- input: a\n  options:\n    valid: ' '"),
+        ),
+        (
+            "input unknown option",
+            in_main("- input: a\n  options:\n    maxlength: 1"),
+        ),
+        (
+            "input hint null",
+            in_main("- input: a\n  options:\n    hint: null"),
+        ),
         ("choice empty list", in_main("- choice: []")),
         ("selection empty list", in_main("- selection: []")),
         (
@@ -709,6 +855,44 @@ fn invalid_cases_are_rejected() {
         ("goto leading zero unquoted", in_main("- goto: 007")),
         ("call number", in_main("- call: 1")),
         ("call empty string", in_main("- call: ''")),
+        ("call in an import of an import", in_main("- call: a.b.c")),
+        ("call in an import with no name", in_main("- call: .buy")),
+        ("emit in an import with no name", in_main("- emit: .a")),
+        (
+            "imports null",
+            format!("imports:\n{}", in_main("- message: a")),
+        ),
+        (
+            "import name with hyphen",
+            format!("imports: {{ a-b: ./a.yml }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "import path not a string",
+            format!("imports: {{ a: 1 }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "import path empty",
+            format!("imports: {{ a: '' }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "import path absolute",
+            format!("imports: {{ a: /a.yml }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "import path with backslash",
+            format!("imports: {{ a: 'a\\b.yml' }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "import path URL",
+            format!(
+                "imports: {{ a: 'https://example.com/a.yml' }}\n{}",
+                in_main("- message: a")
+            ),
+        ),
+        (
+            "import path to a directory",
+            format!("imports: {{ a: a/.. }}\n{}", in_main("- message: a")),
+        ),
         ("return list", in_main("- return: [1]")),
         ("return empty string", in_main("- return: ''")),
         ("eval empty string", in_main("- eval: ''")),
@@ -956,7 +1140,7 @@ fn param_types_match_the_parser() {
         .map(|t| t.scalar_keyword().unwrap())
         .collect();
     let param_type = format!(
-        "((map|list)<)*({}|[A-Z][A-Za-z0-9_]*)>*",
+        r"((map|list)<)*({}|([A-Za-z_][A-Za-z0-9_]*\.)?[A-Z][A-Za-z0-9_]*)>*",
         keywords.join("|")
     );
     let defs = &schema["$defs"];
@@ -976,7 +1160,7 @@ fn param_types_match_the_parser() {
 }
 
 /// The schema has one definition per line kind, and each allows the keys the parser allows
-/// beside the kind's own: `id` and `if` always, `owner` and `options` where the kind takes them.
+/// beside the kind's own: `id` and `if` always, `owner`, `args` and `options` where the kind takes them.
 #[test]
 fn line_kinds_match_the_parser() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
@@ -1018,7 +1202,7 @@ fn line_kinds_match_the_parser() {
         if kind.allows_options() {
             expected.push("options");
         }
-        if kind == LineKind::Call {
+        if kind.allows_args() {
             expected.push("args");
         }
         keys.sort_unstable();
@@ -1030,16 +1214,72 @@ fn line_kinds_match_the_parser() {
 /// Every definition is used, so none is left behind when the format changes.
 #[test]
 fn every_definition_is_used() {
-    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    for name in schema["$defs"]
-        .as_object()
-        .expect("schema has $defs")
-        .keys()
-    {
-        assert!(
-            SCHEMA.contains(&format!("\"#/$defs/{name}\"")),
-            "$defs/{name} is not used"
-        );
+    for text in [SCHEMA, DECLARATIONS_SCHEMA] {
+        let schema: Value = serde_json::from_str(text).unwrap();
+        for name in schema["$defs"]
+            .as_object()
+            .expect("schema has $defs")
+            .keys()
+        {
+            assert!(
+                text.contains(&format!("\"#/$defs/{name}\"")),
+                "$defs/{name} is not used"
+            );
+        }
+    }
+}
+
+/// What both kinds of file have is written the same: each schema stands alone, as an editor
+/// may have only one of them.
+#[test]
+fn definitions_of_both_schemas_are_the_same() {
+    let dialogue: Value = serde_json::from_str(SCHEMA).unwrap();
+    let declarations: Value = serde_json::from_str(DECLARATIONS_SCHEMA).unwrap();
+    for (name, definition) in declarations["$defs"].as_object().unwrap() {
+        assert_eq!(definition, &dialogue["$defs"][name], "$defs/{name}");
+    }
+    for (name, property) in declarations["properties"].as_object().unwrap() {
+        let mut property = property.clone();
+        let mut other = dialogue["properties"][name].clone();
+        for value in [&mut property, &mut other] {
+            value.as_object_mut().unwrap().remove("description");
+        }
+        assert_eq!(property, other, "{name}");
+    }
+}
+
+#[test]
+fn declaration_files_are_accepted_and_rejected_alike() {
+    let imports = "imports: { game: ./game.dialogue.d.yml }\n";
+    let parse = |yaml: &str| {
+        Declarations::load("case.d.yml", |path| {
+            Ok::<_, String>(if path == "case.d.yml" { yaml } else { GAME }.to_owned())
+        })
+    };
+    for yaml in [
+        "{}".to_owned(),
+        GAME.to_owned(),
+        format!(
+            "$schema: a\nversion: '0.0'\nname: a\n{imports}events: {{ a: {{ result: map<game.Quest> }} }}"
+        ),
+    ] {
+        parse(&yaml).unwrap_or_else(|e| panic!("parser rejected: {e}\n{yaml}"));
+        let errors = errors_of(&DECLARATIONS_VALIDATOR, &yaml);
+        assert!(errors.is_empty(), "schema rejected: {errors:?}\n{yaml}");
+    }
+    for yaml in [
+        "nodes: { main: [] }",
+        "params: { a: string }",
+        "actor: { count: 1 }",
+        "events:",
+        "imports:",
+        "imports: { a: /b.d.yml }",
+        "types: { quest: {} }",
+        "version: '99.0'",
+    ] {
+        assert!(parse(yaml).is_err(), "parser accepted\n{yaml}");
+        let errors = errors_of(&DECLARATIONS_VALIDATOR, yaml);
+        assert!(!errors.is_empty(), "schema accepted\n{yaml}");
     }
 }
 
@@ -1066,6 +1306,15 @@ fn semantic_rules_are_parser_only() {
         (
             "choice default not a key",
             in_main("- choice: [a, b]\n  options:\n    default: c"),
+        ),
+        (
+            "input min_length above max_length",
+            in_main("- input: a\n  options:\n    min_length: 2\n    max_length: 1"),
+        ),
+        ("input pattern syntax", in_main("- input: a\n  options:\n    pattern: (a")),
+        (
+            "input owner out of range",
+            in_main("- input: a\n  owner: 1"),
         ),
         (
             "selection initial not a key",
@@ -1104,6 +1353,20 @@ fn semantic_rules_are_parser_only() {
         ("goto index out of range", in_main("- goto: 1")),
         ("goto quoted index out of range", in_main("- goto: '1'")),
         ("goto unknown id", in_main("- goto: nowhere")),
+        ("emit undeclared event", in_main("- emit: nowhere")),
+        ("emit of an undeclared import", in_main("- emit: nowhere.a")),
+        (
+            "call of a node not in the import",
+            format!("imports: {{ shop: ./shop.yml }}\n{}", in_main("- call: shop.sell")),
+        ),
+        (
+            "imports itself",
+            format!("imports: {{ a: ./case.yml }}\n{}", in_main("- message: a")),
+        ),
+        ("await with an unknown arg", "events:\n  a: {}\nnodes:\n  main:\n  - await: a\n    args: { n: 1 }\n".into()),
+        ("emit missing an arg", "events:\n  a:\n    params: { n: integer }\nnodes:\n  main:\n  - emit: a\n".into()),
+        ("event param of an undeclared type", "events:\n  a:\n    params: { q: Quest }\nnodes:\n  main: []\n".into()),
+        ("event result of an undeclared type", "events:\n  a:\n    result: list<Quest>\nnodes:\n  main: []\n".into()),
         ("call unknown node", in_main("- call: nowhere")),
         (
             "call with an unknown arg",
@@ -1236,10 +1499,7 @@ fn semantic_rules_are_parser_only() {
         ("exit not one expression", in_main("- exit: '1); (2'")),
     ];
     for (name, yaml) in cases {
-        assert!(
-            parse(yaml).is_err(),
-            "[{name}] parser accepted\n---\n{yaml}"
-        );
+        assert!(load(yaml).is_err(), "[{name}] parser accepted\n---\n{yaml}");
         let errors = schema_errors(yaml);
         assert!(
             errors.is_empty(),

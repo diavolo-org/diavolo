@@ -12,8 +12,9 @@ use super::MAX_LINES_WITHOUT_WAITING;
 use crate::arg_value::PathError;
 use crate::args_state::ArgsError;
 use crate::call_stack::CallStackOverflow;
+use crate::events::EventResultError;
 use crate::visit::selection::SelectionError;
-use dialogue::{ActorCount, GotoTarget, ItemKey, NodeKey, NodesError};
+use dialogue::{ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError, Qualified};
 
 /// Why [`Runner::new`](super::Runner::new) could not start a dialogue.
 #[derive(Debug, thiserror::Error)]
@@ -52,25 +53,52 @@ pub enum RunError {
     /// Too many lines ran without one waiting for the player: the dialogue may loop forever.
     #[error(
         "{MAX_LINES_WITHOUT_WAITING} lines ran without waiting for the player \
-         (the last at {node}[{index}]): the dialogue may loop forever"
+         (the last at {node}[{index}]{}): the dialogue may loop forever",
+        in_file(file)
     )]
-    NeverWaits { node: NodeKey, index: usize },
+    NeverWaits {
+        node: NodeKey,
+        index: usize,
+        /// The path of the imported file the node is in, `None` for the dialogue's own.
+        file: Option<String>,
+    },
     /// A `goto` target is not a line of the node it is in.
-    #[error("goto target '{target}' is not a line of node '{node}'")]
-    GotoTarget { target: GotoTarget, node: NodeKey },
-    /// A `call` target is not a node.
+    #[error(
+        "goto target '{target}' is not a line of node '{node}'{}",
+        in_file(file)
+    )]
+    GotoTarget {
+        target: GotoTarget,
+        node: NodeKey,
+        /// The path of the imported file the node is in, `None` for the dialogue's own.
+        file: Option<String>,
+    },
+    /// A `call` target is not a node, of the file it is in or of one that file imports.
     #[error("call target '{0}' is not a node")]
-    CallTarget(NodeKey),
+    CallTarget(Qualified<NodeKey>),
     /// A `call` gives an arg that the called node has no param for.
     #[error("call of '{node}' gives arg '{arg}', which is not one of its params")]
-    UnknownCallArg { node: NodeKey, arg: String },
+    UnknownCallArg {
+        node: Qualified<NodeKey>,
+        arg: String,
+    },
     /// A `call` gives no arg for a param of the called node.
     #[error("call of '{node}' gives no arg for its param '{param}'")]
-    MissingCallArg { node: NodeKey, param: String },
+    MissingCallArg {
+        node: Qualified<NodeKey>,
+        param: String,
+    },
     /// An arg of a `call` is not of its param's type.
     #[error("arg '{arg}' of the call of '{node}' {error}")]
     CallArgType {
-        node: NodeKey,
+        node: Qualified<NodeKey>,
+        arg: String,
+        error: Box<PathError>,
+    },
+    /// An arg of an `emit` or an `await` is not of its param's type.
+    #[error("arg '{arg}' of event '{event}' {error}")]
+    EventArgType {
+        event: Qualified<EventName>,
         arg: String,
         error: Box<PathError>,
     },
@@ -86,6 +114,12 @@ pub enum RunError {
     /// array, or a template that names no line or node.
     #[error("{0}")]
     InvalidValue(String),
+}
+
+/// ` in <path>`, for an error in an imported file.
+fn in_file(file: &Option<String>) -> String {
+    file.as_ref()
+        .map_or_else(String::new, |path| format!(" in {path}"))
 }
 
 impl From<boa_engine::JsError> for RunError {
@@ -143,6 +177,9 @@ pub enum Rejection {
     /// The action needs a selection, but another line is shown.
     #[error("no selection is shown")]
     NoSelection,
+    /// The action needs an input, but another line is shown.
+    #[error("no input is shown")]
+    NoInput,
     /// The line's message is still typing.
     #[error("the message is still typing")]
     Typing,
@@ -170,9 +207,22 @@ pub enum Rejection {
     /// The selection has not been committed, so the dialogue cannot advance.
     #[error("the selection is not committed yet")]
     NotCommitted,
+    /// The input has not been answered, so the dialogue cannot advance.
+    #[error("the input is not answered yet")]
+    NotSubmitted,
     /// The selection refused the change or the commit.
     #[error(transparent)]
     Selection(#[from] SelectionError),
+    /// The dialogue waits for the host to complete an event (an `await` line), not for the
+    /// player.
+    #[error("the dialogue is waiting for an event to be completed")]
+    Awaiting,
+    /// The event has already been completed, or its line has sent another one since.
+    #[error("the event is not one to complete any more")]
+    UnknownEvent,
+    /// The result an event is completed with is not the one it declares.
+    #[error(transparent)]
+    EventResult(#[from] EventResultError),
 }
 
 /// How an action handler ends without being carried out.
@@ -190,6 +240,12 @@ impl From<Rejection> for ActionError {
 
 impl From<SelectionError> for ActionError {
     fn from(error: SelectionError) -> Self {
+        Self::Rejected(error.into())
+    }
+}
+
+impl From<EventResultError> for ActionError {
+    fn from(error: EventResultError) -> Self {
         Self::Rejected(error.into())
     }
 }

@@ -4,19 +4,24 @@ mod eval_items;
 mod eval_selection;
 mod evaluated_line;
 
-use super::arg_value::ArgValue;
-use super::args_state::{ArgChange, ArgsError};
+use super::arg_value::{ArgValue, PathError};
+use super::args_state::ArgsError;
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::call_stack::CallParams;
 use super::clock::{Clock, Timestamp};
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
+use super::events::{EvaluatedEvent, EventId, Output};
+use super::files::{FileId, Files};
 use super::store::Store;
 use super::view::View;
-use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
+use super::visit::{
+    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
+};
 use dialogue::{
-    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey,
+    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey, Qualified,
+    TypeScope,
 };
 use error::ActionError;
 pub use error::{Dispatched, Rejection, RunError, StartError};
@@ -29,7 +34,7 @@ use std::ops::ControlFlow;
 
 pub struct Runner {
     store: Store,
-    dialogue: Dialogue,
+    files: Files,
     boa_ctx: BoaCtx,
     view: View,
     /// The error the dialogue failed with while handling an action, if it has.
@@ -40,7 +45,7 @@ impl Runner {
     /// Starts `dialogue` with the actors and args of `ctx`, on the settings of `engine`.
     ///
     /// Checks `ctx` against the dialogue (actor count, args), then runs from the start of
-    /// `main` until the first line that waits for the player.
+    /// `main` until the first line that waits for the player or the host.
     pub fn new(engine: Engine, dialogue: Dialogue, ctx: DialogueCtx) -> Result<Runner, StartError> {
         // The real time is read once: the dialogue's time runs from it as the host advances it.
         let clock = Clock::new(engine.wall_clock().now());
@@ -55,7 +60,7 @@ impl Runner {
         // made from valid code.
         Self {
             store,
-            dialogue,
+            files: Files::new(dialogue),
             boa_ctx,
             view: View::default(),
             failure: None,
@@ -99,25 +104,29 @@ impl Runner {
         self.store.data.borrow().args.to_json().to_string()
     }
 
-    /// Returns the changes made to `mut` args by the dialogue since the last call.
+    /// Returns what the dialogue has told the host since the last call, in the order it
+    /// happened: the events it sent, and the changes it made to `mut` args.
     ///
-    /// Args are only mutated while JS runs inside `new`, `dispatch` and
-    /// `update_view`, so calling this after each of those is enough to see every change.
-    pub fn take_arg_changes(&mut self) -> Vec<ArgChange> {
-        self.store.data.borrow_mut().args.take_changes()
+    /// Lines only run inside `new` and `dispatch`, so calling this after each of those is
+    /// enough to see everything.
+    pub fn take_outputs(&mut self) -> Vec<Output> {
+        self.store.data.borrow_mut().take_outputs()
     }
 
     /// Sets args to values changed outside the dialogue, given as a JSON object string of some
     /// of the args (such as `{"gold": 70}`).
     ///
     /// Any arg can be set, `mut` or not. The values are type-checked, and either all of them
-    /// or none is set. They are not reported by [`Runner::take_arg_changes`].
+    /// or none is set. They are not reported by [`Runner::take_outputs`].
     ///
     /// Lines are evaluated when they are visited, so the current line (e.g. a message
     /// interpolating an arg) keeps its text; the new values apply from the next evaluation.
     pub fn set_args(&mut self, values: &str) -> Result<(), ArgsError> {
         let values: serde_json::Value = serde_json::from_str(values)?;
-        self.store.data.borrow_mut().args.set_from_host(&values)
+        let mut data = self.store.data.borrow_mut();
+        data.args.set_from_host(&values)?;
+        data.events.forget_changes(&values);
+        Ok(())
     }
 
     /// Advances the dialogue's time by `delta`, e.g. the time since the last frame.
@@ -144,9 +153,7 @@ impl Runner {
         }
         let mut data = self.store.data.borrow_mut();
 
-        let updated = self
-            .view
-            .update(&self.store.engine, &mut data, self.dialogue.nodes());
+        let updated = self.view.update(&self.store.engine, &mut data, &self.files);
 
         updated.then_some(&self.view)
     }
@@ -157,7 +164,7 @@ impl Runner {
         self.failure.as_ref()
     }
 
-    /// Carries out `action` of the player.
+    /// Carries out `action` of the player, or of the host ([`Action::Complete`]).
     ///
     /// Returns whether it was carried out, or why it does not apply now: a rejection is part
     /// of normal play, and changes nothing. Fails if the dialogue failed to run on from it
@@ -171,7 +178,7 @@ impl Runner {
         Self::settle_message(
             &self.store.engine,
             &mut self.store.data.borrow_mut(),
-            self.dialogue.nodes(),
+            &self.files,
         );
         let result = match action {
             Action::Advance => self.handle_advance(),
@@ -182,6 +189,8 @@ impl Runner {
             Action::SetSelected(ref key, selected) => self.handle_set_selected(key, selected),
             Action::SetQuantity(ref key, quantity) => self.handle_set_quantity(key, quantity),
             Action::Commit => self.handle_commit(),
+            Action::Submit(ref text) => self.handle_submit(text),
+            Action::Complete { id, ref result } => self.handle_complete(id, result.as_ref()),
         };
 
         match result {
@@ -204,39 +213,37 @@ impl Runner {
         let mut data = self.store.data.borrow_mut();
 
         let actor_count = data.dialogue_ctx.actors().count();
-        if self.dialogue.actor_count() != actor_count {
+        let dialogue = self.files.main();
+        if dialogue.actor_count() != actor_count {
             return Err(StartError::ActorCount {
-                expected: self.dialogue.actor_count(),
+                expected: dialogue.actor_count(),
                 given: actor_count,
             });
         }
 
-        if !data.dialogue_ctx.allows_system_messages() && self.dialogue.has_system_messages() {
+        if !data.dialogue_ctx.allows_system_messages() && dialogue.has_system_messages() {
             return Err(StartError::SystemMessagesRefused);
         }
 
-        let language = self.store.engine.config().language().clone();
         self.boa_ctx
-            .define_properties(self.store.data.clone(), language, self.store.engine.clone())
+            .define_properties(&self.store.data, &self.store.engine)
             .map_err(RunError::from)?;
 
-        let types = std::rc::Rc::new(self.dialogue.types().clone());
-        let args = data
-            .dialogue_ctx
-            .args_state(self.dialogue.params(), types)?;
+        let types = self.files.file(FileId::MAIN).types().clone();
+        let args = data.dialogue_ctx.args_state(dialogue.params(), types)?;
         // Only defines properties; no JS is evaluated while `data` is locked here.
         args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)
             .map_err(RunError::from)?;
         data.args = args;
 
-        data.start_main(self.dialogue.nodes())?;
+        data.start_main(&self.files)?;
         drop(data);
         self.advance()?;
 
         Ok(self)
     }
 
-    /// Runs lines until one waits for the player or the dialogue ends.
+    /// Runs lines until one waits for the player or the host, or the dialogue ends.
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
@@ -252,22 +259,20 @@ impl Runner {
             }
 
             if !std::mem::take(&mut skipped) {
-                Self::commit_fast_forward(
-                    &self.store.engine,
-                    &mut data,
-                    self.dialogue.nodes(),
-                    true,
-                );
+                Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
             }
 
-            if data.has_no_next_line(self.dialogue.nodes()) {
+            if data.has_no_next_line(&self.files) {
                 tracing::debug!("Cannot advance further, returning to caller");
                 // Ending without a `return` line run in this call returns `undefined`.
                 data.ret(JsValue::undefined());
                 continue;
             }
             data.call_stack.advance();
+            let file = data.call_stack.current_node().file;
             drop(data);
+            self.boa_ctx
+                .enter_file(file, &self.store.data, &self.store.engine)?;
 
             match self.evaluate(&mut lines_run)? {
                 ControlFlow::Continue(ContinueReason::Skip) => skipped = true,
@@ -288,8 +293,9 @@ impl Runner {
                 let data = self.store.data.borrow();
                 let cursor = data.call_stack.cursor();
                 return Err(RunError::NeverWaits {
-                    node: cursor.node_key.clone(),
+                    node: cursor.node.key.clone(),
                     index: cursor.line_position.index().unwrap_or_default(),
+                    file: self.path_of(cursor.node.file),
                 });
             }
 
@@ -302,10 +308,10 @@ impl Runner {
                 .store
                 .data
                 .borrow()
-                .current_line_type(self.dialogue.nodes())
+                .current_line_type(&self.files)
                 .expect("Current line type should exist");
             let evaluated_line =
-                match Self::eval_line(&mut self.boa_ctx, &self.store, &self.dialogue, line_type)? {
+                match Self::eval_line(&mut self.boa_ctx, &self.store, &self.files, line_type)? {
                     LineOutcome::Visit(evaluated_line) => evaluated_line,
                     LineOutcome::Exit(code) => {
                         self.store.data.borrow_mut().exit(code);
@@ -327,7 +333,15 @@ impl Runner {
                 }
                 Next::Call(target, params) => {
                     let visit_index = visit_index.expect("A call line keeps its visits");
-                    data.call(target, params, visit_index, self.dialogue.nodes())?;
+                    data.call(target, params, visit_index, &self.files)?;
+                }
+                Next::Send(event) => {
+                    let visit_index = visit_index.expect("An emit or await line keeps its visits");
+                    let awaited = event.awaited;
+                    data.send_event(event, visit_index);
+                    if awaited {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
                 Next::Return(value) => data.ret(value),
             }
@@ -335,13 +349,14 @@ impl Runner {
         }
     }
 
+    /// The path of `file`, `None` for the dialogue's own.
+    fn path_of(&self, file: FileId) -> Option<String> {
+        self.files.file(file).path().map(str::to_owned)
+    }
+
     /// Evaluates the current line's `if`: `true` if it has none.
     fn eval_current_if(&mut self) -> Result<bool, RunError> {
-        let line_if = self
-            .store
-            .data
-            .borrow()
-            .current_line_if(self.dialogue.nodes());
+        let line_if = self.store.data.borrow().current_line_if(&self.files);
         let Some(line_if) = line_if else {
             return Ok(true);
         };
@@ -355,9 +370,10 @@ impl Runner {
     fn eval_line(
         ctx: &mut BoaCtx,
         store: &Store,
-        dialogue: &Dialogue,
+        files: &Files,
         line_type: &LineType,
     ) -> Result<LineOutcome, RunError> {
+        let file = store.data.borrow().call_stack.current_node().file;
         let evaluated_line = match line_type {
             LineType::Message(message) => EvaluatedLine::Message(ctx.eval_texts(&message.texts)?),
             LineType::Confirm(confirm) => {
@@ -394,6 +410,23 @@ impl Runner {
                 let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
                 EvaluatedLine::Selection(items, texts, bounds)
             }
+            LineType::Input(input) => {
+                let message = ctx.eval_texts(&input.message.texts)?;
+                let options = input.options.as_ref();
+                let mut eval = |texts: Option<&dialogue::Texts>| {
+                    texts.map(|texts| ctx.eval_texts(texts)).transpose()
+                };
+                EvaluatedLine::Input(Box::new(EvaluatedInput {
+                    message,
+                    initial: eval(options.and_then(|o| o.initial.as_ref()))?,
+                    hint: eval(options.and_then(|o| o.hint.as_ref()))?,
+                    suggestions: options
+                        .into_iter()
+                        .flat_map(|o| &o.suggestions)
+                        .map(|texts| ctx.eval_texts(texts))
+                        .collect::<Result<_, _>>()?,
+                }))
+            }
             LineType::Eval(eval) => {
                 tracing::debug!("Evaluating Eval line: {}", eval.script);
                 EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
@@ -407,32 +440,54 @@ impl Runner {
                         .map_err(|e| RunError::InvalidValue(format!("{e}")))?,
                 };
                 let data = store.data.borrow();
-                let node_key = data.call_stack.current_node_key();
-                let node = dialogue
-                    .nodes()
-                    .get(node_key)
-                    .expect("Current node should exist");
+                let node_id = data.call_stack.current_node();
+                let node = files.node(node_id).expect("Current node should exist");
                 let line_index = target.resolve(node).ok_or_else(|| RunError::GotoTarget {
                     target: target.clone(),
-                    node: node_key.clone(),
+                    node: node_id.key.clone(),
+                    file: files.file(file).path().map(str::to_owned),
                 })?;
                 EvaluatedLine::Goto(target, line_index)
             }
             LineType::Call(call) => {
-                let node_key: NodeKey = match &call.target {
-                    CallTarget::Node(node_key) => node_key.clone(),
+                let target: Qualified<NodeKey> = match &call.target {
+                    CallTarget::Node(target) => target.clone(),
                     CallTarget::Template(template) => {
-                        NodeKey::try_from(ctx.eval_template(template)?).map_err(|e| {
+                        ctx.eval_template(template)?.parse().map_err(|e| {
                             RunError::InvalidValue(format!("call target '{template}': {e}"))
                         })?
                     }
                 };
-                let Some(called) = dialogue.nodes().get(&node_key) else {
-                    return Err(RunError::CallTarget(node_key));
+                let Some(node_id) = files.find_node(&target, file) else {
+                    return Err(RunError::CallTarget(target));
                 };
-                let params =
-                    Self::eval_call_args(ctx, dialogue.types(), &node_key, called, &call.args)?;
-                EvaluatedLine::Call(node_key, params)
+                let called = files.node(&node_id).expect("the node was found");
+                // The types of the params are written in the file of the called node.
+                let types = files.file(node_id.file).types();
+                let params = Self::eval_call_args(ctx, types, &target, called, &call.args)?;
+                EvaluatedLine::Call(target, node_id, params)
+            }
+            LineType::Emit(call) | LineType::Await(call) => {
+                let (event, types) = files
+                    .file(file)
+                    .event(&call.event)
+                    .expect("a dialogue declares the events it sends");
+                let args =
+                    Self::eval_args(ctx, types, event.params(), &call.args, |arg, error| {
+                        RunError::EventArgType {
+                            event: call.event.clone(),
+                            arg,
+                            error,
+                        }
+                    })?;
+                EvaluatedLine::Event(EvaluatedEvent {
+                    // The host does not see what the import is called in this file.
+                    name: call.event.name.clone(),
+                    args,
+                    awaited: matches!(line_type, LineType::Await(_)),
+                    result: event.result().cloned(),
+                    types: types.clone(),
+                })
             }
             LineType::Return(r#return) => {
                 EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
@@ -455,42 +510,55 @@ impl Runner {
         Ok(LineOutcome::Visit(evaluated_line))
     }
 
-    /// Evaluates the `args` of a call of `called` (named `node_key`), in the order written, and
-    /// gives each param its value, in the order the node declares them. A call to a fixed node
-    /// was checked when the dialogue was parsed; one to a template is checked here, once its
-    /// target is known.
+    /// Evaluates the `args` of a call of `called` (named `target`), and gives each param its
+    /// value. A call to a fixed node was checked when the dialogue was parsed; one to a template
+    /// is checked here, once its target is known.
     fn eval_call_args(
         ctx: &mut BoaCtx,
-        types: &dialogue::Types,
-        node_key: &NodeKey,
+        types: &TypeScope,
+        target: &Qualified<NodeKey>,
         called: &Node,
         args: &CallArgs,
     ) -> Result<CallParams, RunError> {
         let params = called.params();
         if let Some(arg) = args.keys().find(|arg| !params.contains_key(arg)) {
             return Err(RunError::UnknownCallArg {
-                node: node_key.clone(),
+                node: target.clone(),
                 arg: arg.to_string(),
             });
         }
         if let Some(param) = params.keys().find(|param| args.get(param).is_none()) {
             return Err(RunError::MissingCallArg {
-                node: node_key.clone(),
+                node: target.clone(),
                 param: param.to_string(),
             });
         }
 
+        Self::eval_args(ctx, types, params, args, |arg, error| {
+            RunError::CallArgType {
+                node: target.clone(),
+                arg,
+                error,
+            }
+        })
+    }
+
+    /// Evaluates `args`, in the order written, and gives each of `params` its value, in the
+    /// order they are declared. There is an arg for each param and no other. `type_error` makes
+    /// the error for a value that is not of its param's type.
+    fn eval_args(
+        ctx: &mut BoaCtx,
+        types: &TypeScope,
+        params: &dialogue::Params,
+        args: &CallArgs,
+        type_error: impl Fn(String, Box<PathError>) -> RunError,
+    ) -> Result<CallParams, RunError> {
         let mut values = Vec::with_capacity(args.len());
         for (name, expression) in args {
             let value = ctx.eval_expression(expression)?;
             let param_type = params.get(name).expect("every arg is a param").param_type();
-            let value = ArgValue::from_js(&value, param_type, types, ctx)?.map_err(|error| {
-                RunError::CallArgType {
-                    node: node_key.clone(),
-                    arg: name.to_string(),
-                    error: Box::new(error),
-                }
-            })?;
+            let value = ArgValue::from_js(&value, param_type, types, ctx)?
+                .map_err(|error| type_error(name.to_string(), Box::new(error)))?;
             values.push((name, value));
         }
         Ok(params
@@ -510,16 +578,16 @@ impl Runner {
     /// The view works out when a message typed out from its fast forward so far, so this has
     /// to be done before fast forward is committed to it: the time committed after it typed
     /// out would otherwise move that time.
-    fn settle_message(engine: &Engine, data: &mut super::data::Data, nodes: &dialogue::Nodes) {
+    fn settle_message(engine: &Engine, data: &mut super::data::Data, files: &Files) {
         // No line has been visited yet (or none is left), so no message is shown.
-        if data.current_message_mut(nodes).is_none() {
+        if data.current_message_mut(files).is_none() {
             return;
         }
-        let completed_at = View::new(engine, data, nodes)
+        let completed_at = View::new(engine, data, files)
             .as_message()
             .and_then(|message| message.completed_at());
         if let Some(completed_at) = completed_at
-            && let Some(message) = data.current_message_mut(nodes)
+            && let Some(message) = data.current_message_mut(files)
             && !message.is_completed()
         {
             message.complete(completed_at);
@@ -532,10 +600,10 @@ impl Runner {
     fn commit_fast_forward(
         engine: &Engine,
         data: &mut super::data::Data,
-        nodes: &dialogue::Nodes,
+        files: &Files,
         re_enter: bool,
     ) {
-        Self::settle_message(engine, data, nodes);
+        Self::settle_message(engine, data, files);
         let now = data.clock.now();
         let start = if re_enter {
             data.playback.restart_fast_forward(now)
@@ -549,12 +617,15 @@ impl Runner {
 
         // A line without a message (or none yet, before the first line) has nothing to add
         // the time to.
-        let committed = match data.current_line_type(nodes) {
+        let committed = match data.current_line_type(files) {
             Some(LineType::Message(_)) => data
                 .latest_visit_mut::<MessageVisit>()
                 .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
             Some(LineType::Confirm(_)) => data
                 .latest_visit_mut::<ConfirmVisit>()
+                .map(|visit| visit.message.commit_fast_forward(elapsed)),
+            Some(LineType::Input(_)) => data
+                .latest_visit_mut::<InputVisit>()
                 .map(|visit| visit.message.commit_fast_forward(elapsed)),
             Some(LineType::Choice(_)) => data
                 .latest_visit_mut::<ChoiceVisit>()
@@ -610,14 +681,29 @@ pub enum Action {
     SetQuantity(ItemKey, i64),
     /// Commits a selection's selected items, and advances.
     Commit,
+    /// Submits the whole text the player answers an input with, and advances if it is taken.
+    ///
+    /// An answer that is refused is not a rejected action: the question stays open, and
+    /// [`InputView::refusal`](crate::InputView::refusal) says why.
+    Submit(String),
+    /// The host has done what the event `id` asked. The dialogue goes on if it waits for the
+    /// event (an `await` line).
+    ///
+    /// `result` is the event's, of the type it declares, and `None` for an event that declares
+    /// none. The action is rejected, and the event stays to be completed, if it does not fit.
+    Complete {
+        id: EventId,
+        result: Option<serde_json::Value>,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::NodeId;
     use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
-    use crate::{ArgError, Dialogue, DialogueCtx, Engine};
+    use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
     use dialogue::MessageKind;
 
@@ -625,6 +711,15 @@ mod tests {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
         Runner::new(Engine::default(), dialogue, ctx)
+    }
+
+    /// The arg changes of a dialogue that sent no event since the last call.
+    fn take_arg_changes(runner: &mut Runner) -> Vec<ArgChange> {
+        match runner.take_outputs().as_slice() {
+            [] => Vec::new(),
+            [Output::ArgsChanged(changes)] => changes.clone(),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -650,19 +745,19 @@ nodes:
         // Instantiating runs up to the confirm. The two assignments are combined into one change,
         // and the assignment to the immutable `name` (in sloppy mode) is ignored.
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "count".into(),
                 old: ArgValue::from(1),
                 new: ArgValue::from(3),
             }]
         );
-        assert!(runner.take_arg_changes().is_empty());
+        assert!(take_arg_changes(&mut runner).is_empty());
 
         runner.dispatch(Action::Skip).unwrap();
         runner.dispatch(Action::Confirm(true)).unwrap();
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "count".into(),
                 old: ArgValue::from(3),
@@ -760,7 +855,7 @@ nodes:
             ArgValue::from_json(&value, &"Player".parse().unwrap(), &types).unwrap()
         };
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "player".into(),
                 old: player(
@@ -795,12 +890,12 @@ nodes:
     }
 
     /// The types of [`test_mut_maps_and_records_are_written_into`].
-    fn runner_types() -> dialogue::Types {
+    fn runner_types() -> TypeScope {
         let dialogue: Dialogue =
             "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: integer\n  Player:\n    name: string\n    bag: map<integer>\n    quests: list<Quest>\nnodes:\n  main: []\n"
                 .parse()
                 .unwrap();
-        dialogue.types().clone()
+        dialogue.type_scope()
     }
 
     #[test]
@@ -2430,23 +2525,27 @@ nodes:
         assert!(matches!(runner.view(), View::Message(_)));
 
         let data = runner.store.data.borrow();
-        let returned = |node_key: &NodeKey, line: usize| -> Vec<Option<JsValue>> {
-            let visits = data.visit_log.node_visits(node_key).unwrap();
+        let returned = |node: NodeId, line: usize| -> Vec<Option<JsValue>> {
+            let visits = data.visit_log.node_visits(&node).unwrap();
             let LineVisits::Call(states) = &visits[line].1 else {
-                panic!("line {line} of {node_key} should be a call");
+                panic!("line {line} of {node} should be a call");
             };
             states
                 .iter()
                 .map(|s| s.returned().map(|r| r.value.clone()))
                 .collect()
         };
+        let foo = NodeId {
+            file: FileId::MAIN,
+            key: "foo".parse().unwrap(),
+        };
         // foo runs at depths 1 to 3 and returns depth * 10. The first `call: foo` visit (at
         // depth 1) called depth 2, and the second (at depth 2) called depth 3.
         assert_eq!(
-            returned(&"foo".parse().unwrap(), 1),
+            returned(foo, 1),
             vec![Some(JsValue::from(20)), Some(JsValue::from(30))]
         );
-        assert_eq!(returned(&NodeKey::main(), 1), vec![Some(JsValue::from(10))]);
+        assert_eq!(returned(NodeId::main(), 1), vec![Some(JsValue::from(10))]);
     }
 
     #[test]
@@ -2987,7 +3086,7 @@ nodes:
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
 
         let data = runner.store.data.borrow();
-        let visits = data.visit_log.node_visits(&NodeKey::main()).unwrap();
+        let visits = data.visit_log.node_visits(&NodeId::main()).unwrap();
         let LineVisits::Choice(visits) = &visits[0].1 else {
             panic!("line 0 should be a choice");
         };
@@ -3129,6 +3228,135 @@ nodes:
             realtime.now = () => 0;
             assert_eq(typeof realtime.now(), "object", "realtime is frozen");
             "#,
+        );
+    }
+
+    /// Submits `text` to the input shown, which must refuse it, and returns why.
+    #[track_caller]
+    fn refused(runner: &mut Runner, text: &str) -> crate::InputRefusal {
+        let dispatched = runner.dispatch(Action::Submit(text.into())).unwrap();
+        assert!(dispatched.is_accepted(), "{dispatched:?}");
+        runner.update_view();
+        let input = runner.view().as_input().expect("the question stays open");
+        input.refusal().expect("the answer is refused")
+    }
+
+    #[test]
+    fn an_input_takes_an_answer_that_fits() {
+        use crate::InputRefusal;
+        let mut runner = runner_with_args(
+            r#"
+params:
+  last: string
+nodes:
+  main:
+  - id: code
+    input: The code?
+    options:
+      initial: ${last}
+      hint: { en: Four digits, de: Vier Ziffern }
+      suggestions: ["0000", "${last}"]
+      keyboard: numeric
+      normalize: nfkc
+      max_length: 5
+      pattern: '[0-9]{4}'
+      valid: self.value !== last
+  - message: '${prev.value} ${typeof prev.value}'
+"#,
+            r#"{"last": "1111"}"#,
+        )
+        .unwrap();
+
+        // The field comes once the question has been shown in full.
+        let submit =
+            |runner: &mut Runner, text: &str| runner.dispatch(Action::Submit(text.into())).unwrap();
+        assert_eq!(
+            submit(&mut runner, "1234").rejection(),
+            Some(&Rejection::Typing)
+        );
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        assert!(runner.view().has_available_input());
+        assert!(runner.view().selectable().is_none());
+        assert_eq!(
+            runner.dispatch(Action::Advance).unwrap().rejection(),
+            Some(&Rejection::NotSubmitted)
+        );
+        let view = runner.view().as_input().unwrap().clone();
+        assert_eq!(view.message_view().text(), "The code?");
+        assert_eq!(view.initial(), "1111");
+        assert_eq!(view.hint(), Some("Four digits"));
+        assert_eq!(view.suggestions(), ["0000", "1111"]);
+        assert_eq!(view.keyboard(), dialogue::Keyboard::Numeric);
+        assert_eq!((view.min_length(), view.max_length()), (1, Some(5)));
+        assert_eq!(view.refusal(), None);
+
+        // `check` gives what submitting does, but for `valid`.
+        assert_eq!(view.check("12"), Err(InputRefusal::Pattern));
+        assert_eq!(view.check(" 1111 ").as_deref(), Ok("1111"));
+        for (text, refusal) in [
+            ("12\n34", InputRefusal::Characters),
+            (" ", InputRefusal::TooShort),
+            ("123456", InputRefusal::TooLong),
+            ("12", InputRefusal::Pattern),
+            ("1111", InputRefusal::Valid),
+        ] {
+            assert_eq!(refused(&mut runner, text), refusal, "{text:?}");
+        }
+
+        // Full-width digits, as an input method may give them.
+        let text = " \u{FF11}\u{FF12}\u{FF13}\u{FF14}";
+        assert!(submit(&mut runner, text).is_accepted());
+        runner.update_view();
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(message.text(), "1234 string");
+        assert_eq!(
+            submit(&mut runner, "1234").rejection(),
+            Some(&Rejection::NoInput)
+        );
+    }
+
+    #[test]
+    fn an_input_left_unanswered_gives_an_empty_value() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      min_length: 0\n      pattern: a+\n  - exit: 'prev.value === \"\" ? 0 : 1'\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Submit("  ".into())).unwrap();
+        assert_eq!(runner.exit_code(), Some(0));
+    }
+
+    /// Asked again, the question is new: neither the answer nor the refusal is left.
+    #[test]
+    fn an_input_asked_again_starts_anew() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      initial: '${self.value}'\n      max_length: 9\n  - goto: 0\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        refused(&mut runner, "0123456789");
+        runner.dispatch(Action::Submit("Ann".into())).unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        let view = runner.view().as_input().unwrap();
+        assert_eq!((view.initial(), view.refusal()), ("Ann", None));
+    }
+
+    #[test]
+    fn an_input_whose_valid_gives_no_boolean_fails() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      valid: self.value\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        let error = runner.dispatch(Action::Submit("Ann".into())).unwrap_err();
+        assert!(
+            (error.to_string()).contains("input valid must evaluate to a boolean"),
+            "{error}"
         );
     }
 }

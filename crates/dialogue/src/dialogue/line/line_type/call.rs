@@ -2,6 +2,7 @@ use super::Return;
 use crate::dialogue::line::JsExpression;
 use crate::dialogue::node_key::NodeKey;
 use crate::dialogue::params::ParamName;
+use crate::dialogue::qualified::Qualified;
 use crate::dialogue::texts::{TemplateText, Text};
 
 use indexmap::IndexMap;
@@ -20,14 +21,15 @@ pub struct Call {
 }
 
 /// The `args` of a `call` line: for each param of the called node, the expression whose value
-/// it gets, in the order written. Each name is given once.
+/// it gets, in the order written. Those of an `emit` or an `await` line are for the params of
+/// the event it sends. Each name is given once.
 ///
 /// An expression is written as the value of `return` is: a string to evaluate, or a number, a
 /// boolean or `null` (`undefined`).
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct CallArgs(IndexMap<ParamName, JsExpression>);
 
-/// Two values for the same param in one `call`.
+/// Two values for the same param in one line's `args`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("arg '{0}' is given twice")]
 pub struct DuplicateCallArgError(pub ParamName);
@@ -136,9 +138,9 @@ impl<'de> Deserialize<'de> for CallArgs {
 /// The node a `call` line calls, as written in the dialogue file.
 #[derive(Debug, PartialEq, Clone)]
 pub enum CallTarget {
-    /// A node name, given by a text with no `${...}` and checked at parse time against the
-    /// rule for node names. The text's escapes are resolved first: `a\x62` names `ab`.
-    Node(NodeKey),
+    /// A node name, of the file itself or of an import (`shop.buy`), given by a text with no
+    /// `${...}` and checked at parse time against the rule for names. The text's escapes are resolved first: `a\x62` names `ab`.
+    Node(Qualified<NodeKey>),
     /// A template, evaluated when the line is run; the result is the node name.
     Template(TemplateText),
 }
@@ -174,8 +176,8 @@ impl<'de> Deserialize<'de> for CallTarget {
                 Err(D::Error::custom("call target must not be empty"))
             }
             Text::Literal(literal) => literal
-                .into_value()
-                .try_into()
+                .value()
+                .parse()
                 .map(CallTarget::Node)
                 .map_err(D::Error::custom),
         }

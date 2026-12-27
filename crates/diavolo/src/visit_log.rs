@@ -1,29 +1,30 @@
 use super::call_stack::cursor::Cursor;
 use super::call_stack::{CallParams, FrameId};
 use super::clock::Timestamp;
+use super::files::NodeId;
 use super::runner::EvaluatedLine;
 use super::visit::call::Returned;
 use super::visit::choice::Selected;
 use super::visit::selection::Committed;
 use super::visit::*;
 use boa_engine::JsValue;
-use dialogue::{GotoTarget, LineId, LineType, NodeKey};
+use dialogue::{GotoTarget, LineId, LineType, NodeKey, Qualified};
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 #[derive(Debug, Default)]
-pub(crate) struct VisitLog(HashMap<NodeKey, NodeVisits>);
+pub(crate) struct VisitLog(HashMap<NodeId, NodeVisits>);
 
 impl VisitLog {
-    pub(crate) fn ensure_node(&mut self, node_key: NodeKey, node: &dialogue::Node) {
-        if self.contains_key(&node_key) {
-            tracing::debug!("Node already initialized for node_key: {}", node_key);
+    pub(crate) fn ensure_node(&mut self, node_id: NodeId, node: &dialogue::Node) {
+        if self.contains_key(&node_id) {
+            tracing::debug!("Node already initialized for node_id: {}", node_id);
             return;
         }
 
-        tracing::debug!("Initializing node for node_key: {}", node_key);
-        let node_visits = self.entry(node_key).or_default();
+        tracing::debug!("Initializing node for node_id: {}", node_id);
+        let node_visits = self.entry(node_id).or_default();
 
         for line in node.iter() {
             node_visits.push((line.id.clone(), LineVisits::from(&line.r#type)));
@@ -41,7 +42,7 @@ impl VisitLog {
         now: Timestamp,
     ) -> Option<usize> {
         let line_visits = self
-            .get_mut(&cursor.node_key)
+            .get_mut(&cursor.node)
             .expect("Node must be initialized before visiting lines")
             .get_mut(
                 cursor
@@ -82,6 +83,14 @@ impl VisitLog {
                     SelectionVisit::new(initial_fast_forward, item_texts, texts, bounds, now),
                 )
             }
+            LineVisits::Input(visits) => visits.push(
+                frame,
+                InputVisit::new(
+                    initial_fast_forward,
+                    evaluated_line.into_input_or_panic(),
+                    now,
+                ),
+            ),
             LineVisits::Eval(visits) => visits.push(
                 frame,
                 EvalVisit::new(evaluated_line.into_eval_or_panic(), now),
@@ -93,6 +102,10 @@ impl VisitLog {
             LineVisits::Call(visits) => {
                 let (target, args) = evaluated_line.into_call_or_panic();
                 visits.push(frame, CallVisit::new(target, args, now))
+            }
+            LineVisits::Event(visits) => {
+                let event = evaluated_line.into_event_or_panic();
+                visits.push(frame, EventVisit::new(event.name, event.args, now))
             }
             LineVisits::Return(visits) => {
                 // The value goes to the caller's `CallVisit`; this only checks the line type.
@@ -107,8 +120,8 @@ impl VisitLog {
         Some(index)
     }
 
-    pub(crate) fn node_visits(&self, node_key: &NodeKey) -> Option<&NodeVisits> {
-        self.get(node_key)
+    pub(crate) fn node_visits(&self, node_id: &NodeId) -> Option<&NodeVisits> {
+        self.get(node_id)
     }
 
     /// The latest visit to the line at `cursor` that `frame` can see (see
@@ -135,19 +148,19 @@ impl VisitLog {
 
     fn line_visits(&self, cursor: &Cursor) -> Option<&LineVisits> {
         let index = cursor.line_position.index()?;
-        self.get(&cursor.node_key)
+        self.get(&cursor.node)
             .and_then(|node| node.get(index).map(|(_, line_visits)| line_visits))
     }
 
     fn line_visits_mut(&mut self, cursor: &Cursor) -> Option<&mut LineVisits> {
         let index = cursor.line_position.index()?;
-        self.get_mut(&cursor.node_key)
+        self.get_mut(&cursor.node)
             .and_then(|node| node.get_mut(index).map(|(_, line_visits)| line_visits))
     }
 }
 
 impl Deref for VisitLog {
-    type Target = HashMap<NodeKey, NodeVisits>;
+    type Target = HashMap<NodeId, NodeVisits>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -185,10 +198,13 @@ pub(crate) enum LineVisits {
     Message(VisitsOf<MessageVisit>),
     Choice(VisitsOf<ChoiceVisit>),
     Selection(VisitsOf<SelectionVisit>),
+    Input(VisitsOf<InputVisit>),
     Confirm(VisitsOf<ConfirmVisit>),
     Eval(VisitsOf<EvalVisit>),
     Goto(VisitsOf<GotoVisit>),
     Call(VisitsOf<CallVisit>),
+    /// Of an `emit` or an `await` line.
+    Event(VisitsOf<EventVisit>),
     Return(VisitsOf<ReturnVisit>),
     Exit,
 }
@@ -200,6 +216,7 @@ pub(crate) enum ShownVisit<'a> {
     Confirm(&'a ConfirmVisit),
     Choice(&'a ChoiceVisit),
     Selection(&'a SelectionVisit),
+    Input(&'a InputVisit),
 }
 
 impl LineVisits {
@@ -210,9 +227,11 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.latest(frame).map(ShownVisit::Confirm),
             LineVisits::Choice(s) => s.latest(frame).map(ShownVisit::Choice),
             LineVisits::Selection(s) => s.latest(frame).map(ShownVisit::Selection),
+            LineVisits::Input(s) => s.latest(frame).map(ShownVisit::Input),
             LineVisits::Eval(_)
             | LineVisits::Goto(_)
             | LineVisits::Call(_)
+            | LineVisits::Event(_)
             | LineVisits::Return(_)
             | LineVisits::Exit => None,
         }
@@ -224,9 +243,11 @@ impl LineVisits {
             LineVisits::Confirm(s) => !s.is_empty(),
             LineVisits::Choice(s) => !s.is_empty(),
             LineVisits::Selection(s) => !s.is_empty(),
+            LineVisits::Input(s) => !s.is_empty(),
             LineVisits::Eval(s) => !s.is_empty(),
             LineVisits::Goto(s) => !s.is_empty(),
             LineVisits::Call(s) => !s.is_empty(),
+            LineVisits::Event(s) => !s.is_empty(),
             LineVisits::Return(s) => !s.is_empty(),
             LineVisits::Exit => false,
         }
@@ -238,9 +259,11 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.len(),
             LineVisits::Choice(s) => s.len(),
             LineVisits::Selection(s) => s.len(),
+            LineVisits::Input(s) => s.len(),
             LineVisits::Eval(s) => s.len(),
             LineVisits::Goto(s) => s.len(),
             LineVisits::Call(s) => s.len(),
+            LineVisits::Event(s) => s.len(),
             LineVisits::Return(s) => s.len(),
             LineVisits::Exit => 0,
         }
@@ -254,9 +277,11 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.count_in(frame),
             LineVisits::Choice(s) => s.count_in(frame),
             LineVisits::Selection(s) => s.count_in(frame),
+            LineVisits::Input(s) => s.count_in(frame),
             LineVisits::Eval(s) => s.count_in(frame),
             LineVisits::Goto(s) => s.count_in(frame),
             LineVisits::Call(s) => s.count_in(frame),
+            LineVisits::Event(s) => s.count_in(frame),
             LineVisits::Return(s) => s.count_in(frame),
             LineVisits::Exit => 0,
         }
@@ -270,9 +295,11 @@ impl From<&LineType> for LineVisits {
             LineType::Confirm(_) => LineVisits::Confirm(ConfirmVisits::default()),
             LineType::Choice(_) => LineVisits::Choice(ChoiceVisits::default()),
             LineType::Selection(_) => LineVisits::Selection(SelectionVisits::default()),
+            LineType::Input(_) => LineVisits::Input(InputVisits::default()),
             LineType::Eval(_) => LineVisits::Eval(EvalVisits::default()),
             LineType::Goto(_) => LineVisits::Goto(GotoVisits::default()),
             LineType::Call(_) => LineVisits::Call(CallVisits::default()),
+            LineType::Emit(_) | LineType::Await(_) => LineVisits::Event(EventVisits::default()),
             LineType::Return(_) => LineVisits::Return(ReturnVisits::default()),
             LineType::Exit(_) => LineVisits::Exit,
         }
@@ -350,9 +377,11 @@ type MessageVisits = VisitsOf<MessageVisit>;
 type ConfirmVisits = VisitsOf<ConfirmVisit>;
 type ChoiceVisits = VisitsOf<ChoiceVisit>;
 type SelectionVisits = VisitsOf<SelectionVisit>;
+type InputVisits = VisitsOf<InputVisit>;
 type EvalVisits = VisitsOf<EvalVisit>;
 type GotoVisits = VisitsOf<GotoVisit>;
 type CallVisits = VisitsOf<CallVisit>;
+type EventVisits = VisitsOf<EventVisit>;
 type ReturnVisits = VisitsOf<ReturnVisit>;
 
 // These read the latest visit that `frame` can see; see `VisitsOf::latest`.
@@ -375,6 +404,12 @@ impl SelectionVisits {
     }
 }
 
+impl InputVisits {
+    pub(crate) fn answer(&self, frame: FrameId) -> Option<&str> {
+        self.latest(frame).and_then(|s| s.answer())
+    }
+}
+
 impl EvalVisits {
     /// The value of the script on the visit.
     pub(crate) fn value(&self, frame: FrameId) -> Option<&JsValue> {
@@ -391,7 +426,7 @@ impl GotoVisits {
 
 impl CallVisits {
     /// The node the visit called.
-    pub(crate) fn target(&self, frame: FrameId) -> Option<&NodeKey> {
+    pub(crate) fn target(&self, frame: FrameId) -> Option<&Qualified<NodeKey>> {
         self.latest(frame).map(|s| s.target())
     }
 

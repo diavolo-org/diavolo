@@ -1,3 +1,5 @@
+use super::events::EventName;
+use super::imports::ImportName;
 use super::node_key::NodeKey;
 use super::types::TypeName;
 
@@ -37,10 +39,11 @@ impl Display for LineLocation {
     }
 }
 
-/// Where a validation error was found: at a line, or in the declarations of params or types.
+/// Where a validation error was found: at a line, or in the declarations of params, types,
+/// events or imports.
 ///
 /// Displayed as the line (`main[2]`) or as the path of the declaration in the file (`params`,
-/// `nodes.shop.params`, `types.Quest`).
+/// `nodes.shop.params`, `types.Quest`, `events.start_battle`, `imports.shop`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DialogueLocation {
     /// A line.
@@ -51,6 +54,10 @@ pub enum DialogueLocation {
     NodeParams(NodeKey),
     /// A record type under `types`, which is always declared.
     Type(TypeName),
+    /// An event under `events`, which is always declared.
+    Event(EventName),
+    /// An import under `imports`, which is always declared.
+    Import(ImportName),
 }
 
 impl DialogueLocation {
@@ -82,6 +89,8 @@ impl Display for DialogueLocation {
             DialogueLocation::Params => f.write_str("params"),
             DialogueLocation::NodeParams(node) => write!(f, "nodes.{node}.params"),
             DialogueLocation::Type(name) => write!(f, "types.{name}"),
+            DialogueLocation::Event(name) => write!(f, "events.{name}"),
+            DialogueLocation::Import(name) => write!(f, "imports.{name}"),
         }
     }
 }
@@ -109,6 +118,10 @@ mod tests {
         assert_eq!(
             DialogueLocation::Type("Quest".parse().unwrap()).to_string(),
             "types.Quest"
+        );
+        assert_eq!(
+            DialogueLocation::Event("start_battle".parse().unwrap()).to_string(),
+            "events.start_battle"
         );
     }
 

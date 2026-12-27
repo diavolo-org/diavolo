@@ -1,11 +1,14 @@
-//! The player's actions: each checks that it applies to what is shown now, rejecting it with
-//! nothing changed if not, then changes the current line's visit and runs on if it moves on.
+//! The player's actions, and the host's completions of events: each checks that it applies to
+//! what is shown now, rejecting it with nothing changed if not, then changes the current line's
+//! visit and runs on if it moves on.
 
 use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
 use crate::data::Data;
+use crate::events::EventId;
+use crate::input_rules::InputRefusal;
 use crate::view::View;
-use crate::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit};
+use crate::visit::{ChoiceVisit, ConfirmVisit, EventVisit, InputVisit, SelectionVisit};
 
 use dialogue::{ItemKey, JsExpression, LineType};
 use std::cell::RefMut;
@@ -17,7 +20,7 @@ impl Runner {
     pub(super) fn handle_advance(&mut self) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+            match View::new(&self.store.engine, &data, &self.files) {
                 View::None => return Err(Rejection::NothingShown.into()),
                 View::Terminated(code) => return Err(Rejection::Terminated(code).into()),
                 View::Message(message) => {
@@ -50,6 +53,8 @@ impl Runner {
                         return Err(Rejection::NotCommitted.into());
                     }
                 }
+                View::Input(_) => return Err(Rejection::NotSubmitted.into()),
+                View::Await { .. } => return Err(Rejection::Awaiting.into()),
             }
         }
 
@@ -58,13 +63,12 @@ impl Runner {
 
     pub(super) fn handle_toggle_fast_forward(&mut self) -> Handled {
         let mut data = self.store.data.borrow_mut();
-        if let View::Terminated(code) = View::new(&self.store.engine, &data, self.dialogue.nodes())
-        {
+        if let View::Terminated(code) = View::new(&self.store.engine, &data, &self.files) {
             return Err(Rejection::Terminated(code).into());
         }
         if data.playback.is_fast_forward() {
             tracing::debug!("Release fast forward");
-            Self::commit_fast_forward(&self.store.engine, &mut data, self.dialogue.nodes(), false);
+            Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, false);
         } else {
             tracing::debug!("Enter fast forward");
             let now = data.clock.now();
@@ -78,7 +82,7 @@ impl Runner {
         let mut data = self.store.data.borrow_mut();
         let now = data.clock.now();
         let message = data
-            .current_message_mut(self.dialogue.nodes())
+            .current_message_mut(&self.files)
             .ok_or(Rejection::NoMessage)?;
         if !message.skip(now) {
             return Err(Rejection::AlreadyCompleted.into());
@@ -89,9 +93,7 @@ impl Runner {
     pub(super) fn handle_confirm(&mut self, approved: bool) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            let View::Confirm(confirm) =
-                View::new(&self.store.engine, &data, self.dialogue.nodes())
-            else {
+            let View::Confirm(confirm) = View::new(&self.store.engine, &data, &self.files) else {
                 return Err(Rejection::NoConfirm.into());
             };
             if confirm.is_answered() {
@@ -112,8 +114,7 @@ impl Runner {
     pub(super) fn handle_select(&mut self, choice_key: &ItemKey) -> Handled {
         {
             let mut data = self.store.data.borrow_mut();
-            let View::Choice(choice) = View::new(&self.store.engine, &data, self.dialogue.nodes())
-            else {
+            let View::Choice(choice) = View::new(&self.store.engine, &data, &self.files) else {
                 return Err(Rejection::NoChoice.into());
             };
             if !choice.is_available() {
@@ -163,14 +164,14 @@ impl Runner {
             let now = data.clock.now();
             data.latest_visit_mut_or_panic::<SelectionVisit>()
                 .commit(now)?;
-            match data.current_line_type(self.dialogue.nodes()) {
+            match data.current_line_type(&self.files) {
                 Some(LineType::Selection(selection)) => selection.valid().cloned(),
                 _ => None,
             }
         };
 
         if let Some(valid) = valid {
-            let verdict = self.eval_valid(&valid);
+            let verdict = self.eval_valid(&valid, "selection");
             if !matches!(verdict, Ok(true)) {
                 let refused = verdict.is_ok();
                 self.store
@@ -195,11 +196,99 @@ impl Runner {
         Ok(self.advance()?)
     }
 
-    /// Evaluates a selection's `valid`, which must give a boolean.
-    fn eval_valid(&mut self, valid: &JsExpression) -> Result<bool, RunError> {
+    /// Takes `text` as the answer, and moves on, unless the line's options refuse it.
+    ///
+    /// As a selection is committed, the answer is recorded before `valid` runs, for it to read
+    /// as `self.value`, and undone if it does not accept.
+    pub(super) fn handle_submit(&mut self, text: &str) -> Handled {
+        let valid = {
+            let mut data = self.store.data.borrow_mut();
+            let View::Input(input) = View::new(&self.store.engine, &data, &self.files) else {
+                return Err(Rejection::NoInput.into());
+            };
+            if !input.is_available() {
+                return Err(Rejection::Typing.into());
+            }
+            let checked = input.check(text);
+            let visit = data.latest_visit_mut_or_panic::<InputVisit>();
+            match checked {
+                Ok(answer) => visit.take(answer),
+                Err(refusal) => {
+                    tracing::debug!("Answer refused: {refusal}");
+                    visit.refuse(Some(refusal));
+                    return Ok(());
+                }
+            }
+            match data.current_line_type(&self.files) {
+                Some(LineType::Input(input)) => {
+                    input.options.as_ref().and_then(|o| o.valid.clone())
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(valid) = valid {
+            let verdict = self.eval_valid(&valid, "input");
+            if !matches!(verdict, Ok(true)) {
+                let refusal = verdict.is_ok().then_some(InputRefusal::Valid);
+                self.store
+                    .data
+                    .borrow_mut()
+                    .latest_visit_mut_or_panic::<InputVisit>()
+                    .refuse(refusal);
+            }
+            match verdict {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::debug!("Answer refused by valid: {valid}");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        // Answered, so the line moves on.
+        Ok(self.advance()?)
+    }
+
+    /// Records that the host has completed the event `id`, and moves on if it was awaited.
+    pub(super) fn handle_complete(
+        &mut self,
+        id: EventId,
+        result: Option<&serde_json::Value>,
+    ) -> Handled {
+        let awaited = {
+            let mut data = self.store.data.borrow_mut();
+            if data.call_stack.is_empty() {
+                return Err(Rejection::Terminated(data.exit_code.unwrap_or_default()).into());
+            }
+            let event = data.events.pending(id).ok_or(Rejection::UnknownEvent)?;
+            let result = event.check_result(result)?;
+            let (cursor, visit_index) = (event.cursor.clone(), event.visit_index);
+            let awaited = event.awaited;
+
+            data.events.remove(id);
+            let now = data.clock.now();
+            data.visit_log
+                .visits_mut::<EventVisit>(&cursor)
+                .and_then(|visits| visits.get_mut(visit_index))
+                .expect("a pending event was sent by a visit of an emit or an await line")
+                .complete(result, now);
+            awaited
+        };
+
+        if awaited {
+            // The dialogue has waited at the line that sent it, so it moves on from there.
+            self.advance()?;
+        }
+        Ok(())
+    }
+
+    /// Evaluates the `valid` of `line`, a selection or an input, which must give a boolean.
+    fn eval_valid(&mut self, valid: &JsExpression, line: &str) -> Result<bool, RunError> {
         self.boa_ctx.eval_boolean(valid)?.map_err(|value| {
             RunError::InvalidValue(format!(
-                "selection valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
+                "{line} valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
                 value.display(),
                 value.type_of()
             ))
@@ -209,7 +298,7 @@ impl Runner {
     /// The data, borrowed, while a selection is shown whose message has been shown in full.
     fn available_selection(&self) -> Result<RefMut<'_, Data>, Rejection> {
         let data = self.store.data.borrow_mut();
-        match View::new(&self.store.engine, &data, self.dialogue.nodes()) {
+        match View::new(&self.store.engine, &data, &self.files) {
             View::Selection(selection) if selection.is_available() => Ok(data),
             View::Selection(_) => Err(Rejection::Typing),
             _ => Err(Rejection::NoSelection),

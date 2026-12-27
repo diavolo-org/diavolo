@@ -2,8 +2,10 @@ mod call;
 mod choice;
 mod confirm;
 mod eval;
+mod event_call;
 mod exit;
 mod goto;
+mod input;
 mod item_key;
 mod items;
 mod message;
@@ -15,8 +17,13 @@ pub use choice::{Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, Time
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
 pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
 pub use eval::Eval;
+pub use event_call::EventCall;
 pub use exit::{Exit, ExitValue};
 pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
+pub(in crate::dialogue::line) use input::InputLineOptions;
+pub use input::{
+    Input, InputOptions, InputOptionsError, Keyboard, Normalization, ParsePatternError, Pattern,
+};
 pub use item_key::{ItemKey, ParseItemKeyError};
 pub use items::Items;
 pub use message::{
@@ -40,11 +47,15 @@ pub enum LineType {
     Choice(Choice),
     /// Boxed, as a selection's options are much larger than any other line's.
     Selection(Box<Selection>),
-    // TODO: Add an `Input` line type (not yet designed).
+    /// Boxed, as a selection is.
+    Input(Box<Input>),
     Eval(Eval),
-    // TODO: Add `Event` and `Use` line types (not yet designed).
     Goto(Goto),
     Call(Call),
+    /// Sends an event to the host and goes on.
+    Emit(EventCall),
+    /// Sends an event to the host and waits until it completes it.
+    Await(EventCall),
     Return(Return),
     Exit(Exit),
 }
@@ -56,15 +67,18 @@ impl LineType {
             LineType::Confirm(_) => LineKind::Confirm,
             LineType::Choice(_) => LineKind::Choice,
             LineType::Selection(_) => LineKind::Selection,
+            LineType::Input(_) => LineKind::Input,
             LineType::Eval(_) => LineKind::Eval,
             LineType::Goto(_) => LineKind::Goto,
             LineType::Call(_) => LineKind::Call,
+            LineType::Emit(_) => LineKind::Emit,
+            LineType::Await(_) => LineKind::Await,
             LineType::Return(_) => LineKind::Return,
             LineType::Exit(_) => LineKind::Exit,
         }
     }
 
-    /// The message the line shows: a `message`'s, a `confirm`'s, or a `choice`'s or a
+    /// The message the line shows: a `message`'s, a `confirm`'s, an `input`'s, or a `choice`'s or a
     /// `selection`'s `options.message`. `None` for a choice or a selection without one and for
     /// the other kinds.
     pub fn message(&self) -> Option<&Message> {
@@ -73,6 +87,7 @@ impl LineType {
             LineType::Confirm(confirm) => Some(&confirm.message),
             LineType::Choice(choice) => choice.message(),
             LineType::Selection(selection) => selection.message(),
+            LineType::Input(input) => Some(&input.message),
             _ => None,
         }
     }
@@ -88,23 +103,29 @@ pub enum LineKind {
     Confirm,
     Choice,
     Selection,
+    Input,
     Eval,
     Goto,
     Call,
+    Emit,
+    Await,
     Return,
     Exit,
 }
 
 impl LineKind {
     /// Every kind, in the order error messages list them.
-    pub const ALL: [LineKind; 9] = [
+    pub const ALL: [LineKind; 12] = [
         LineKind::Message,
         LineKind::Confirm,
         LineKind::Choice,
         LineKind::Selection,
+        LineKind::Input,
         LineKind::Eval,
         LineKind::Goto,
         LineKind::Call,
+        LineKind::Emit,
+        LineKind::Await,
         LineKind::Return,
         LineKind::Exit,
     ];
@@ -116,9 +137,12 @@ impl LineKind {
             LineKind::Confirm => "confirm",
             LineKind::Choice => "choice",
             LineKind::Selection => "selection",
+            LineKind::Input => "input",
             LineKind::Eval => "eval",
             LineKind::Goto => "goto",
             LineKind::Call => "call",
+            LineKind::Emit => "emit",
+            LineKind::Await => "await",
             LineKind::Return => "return",
             LineKind::Exit => "exit",
         }
@@ -131,14 +155,26 @@ impl LineKind {
 
     /// Whether a line of this kind may have an `owner` key.
     pub const fn allows_owner(self) -> bool {
-        matches!(self, LineKind::Message | LineKind::Confirm)
+        matches!(
+            self,
+            LineKind::Message | LineKind::Confirm | LineKind::Input
+        )
+    }
+
+    /// Whether a line of this kind may have an `args` key.
+    pub const fn allows_args(self) -> bool {
+        matches!(self, LineKind::Call | LineKind::Emit | LineKind::Await)
     }
 
     /// Whether a line of this kind may have an `options` key.
     pub const fn allows_options(self) -> bool {
         matches!(
             self,
-            LineKind::Message | LineKind::Confirm | LineKind::Choice | LineKind::Selection
+            LineKind::Message
+                | LineKind::Confirm
+                | LineKind::Choice
+                | LineKind::Selection
+                | LineKind::Input
         )
     }
 }
