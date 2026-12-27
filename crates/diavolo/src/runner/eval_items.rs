@@ -1,10 +1,10 @@
 //! Reading the items a JavaScript expression gives a choice or a selection, and a choice's.
 
 use super::RunError;
-use crate::boa_ctx::{BoaCtx, EvaluatedChoiceTexts, EvaluatedTexts};
+use crate::boa_ctx::{BoaCtx, EvaluatedChoiceItem as Item, EvaluatedTexts};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{JsObject, JsString, JsValue};
-use dialogue::{Choice, ItemKey, JsExpression, LangMap};
+use dialogue::{Choice, ChoiceTexts, ItemKey, Items, JsExpression, LangMap};
 use language_tags::LanguageTag;
 use std::collections::HashMap;
 
@@ -123,7 +123,9 @@ fn read_item(
 /// An item's text: a string, or an object of language tag to string.
 fn read_text(ctx: &mut BoaCtx, value: &JsValue) -> Result<EvaluatedTexts, String> {
     if let Some(text) = value.as_string() {
-        return Ok(EvaluatedTexts::Universal(text.to_std_string_escaped()));
+        return Ok(EvaluatedTexts::Universal(
+            text.to_std_string_escaped().into(),
+        ));
     }
     let wrong = || {
         format!(
@@ -148,7 +150,7 @@ fn read_text(ctx: &mut BoaCtx, value: &JsValue) -> Result<EvaluatedTexts, String
                 text.display()
             )
         })?;
-        texts.push((language, text.to_std_string_escaped()));
+        texts.push((language, text.to_std_string_escaped().into()));
     }
     LangMap::new(texts)
         .map(EvaluatedTexts::Multilingual)
@@ -163,14 +165,74 @@ fn own_keys(ctx: &mut BoaCtx, object: &JsObject) -> Result<Vec<String>, String> 
     Ok(keys.iter().map(ToString::to_string).collect())
 }
 
-/// The items `source` gives `choice`: at least one, and its `options.default` among them.
-pub(super) fn eval_choice_items(
+/// The items of `choice` that are shown, every expression evaluated now: at least one that can be
+/// selected.
+pub(super) fn eval_choice_items(ctx: &mut BoaCtx, choice: &Choice) -> Result<Vec<Item>, RunError> {
+    let items = match &choice.items {
+        Items::Fixed(texts) => eval_fixed_choice_items(ctx, choice, texts)?,
+        Items::Expression(source) => eval_given_choice_items(ctx, choice, source)?,
+    };
+    if !items.iter().any(|item| item.enabled) {
+        return Err(RunError::InvalidValue(format!(
+            "choice has no item that can be selected: {} shown, none enabled",
+            items.len()
+        )));
+    }
+    Ok(items)
+}
+
+/// The items written in the file that their conditions in `options.items` show. An item that is
+/// not shown has nothing else evaluated, so that its `if` can guard its text.
+fn eval_fixed_choice_items(
+    ctx: &mut BoaCtx,
+    choice: &Choice,
+    texts: &ChoiceTexts,
+) -> Result<Vec<Item>, RunError> {
+    let mut items = Vec::with_capacity(texts.len());
+    for (key, texts) in texts.iter() {
+        let conditions = choice.conditions(key);
+        let mut eval = |condition: Option<&JsExpression>, name: &str| match condition {
+            Some(condition) => eval_condition(ctx, condition, key, name),
+            None => Ok(true),
+        };
+        if !eval(conditions.and_then(|c| c.r#if.as_ref()), "if")? {
+            continue;
+        }
+        let enabled = eval(conditions.and_then(|c| c.enabled.as_ref()), "enabled")?;
+        items.push(Item {
+            key: key.clone(),
+            texts: ctx.eval_markups(texts)?,
+            enabled,
+        });
+    }
+    Ok(items)
+}
+
+/// The value of the condition `name` of the item `key`, which must be a boolean.
+fn eval_condition(
+    ctx: &mut BoaCtx,
+    condition: &JsExpression,
+    key: &ItemKey,
+    name: &str,
+) -> Result<bool, RunError> {
+    ctx.eval_boolean(condition)?.map_err(|value| {
+        RunError::InvalidValue(format!(
+            "choice items.{key}.{name} must evaluate to a boolean, but '{condition}' evaluated to {} ({})",
+            value.display(),
+            value.type_of()
+        ))
+    })
+}
+
+/// The items `source` gives `choice`: at least one, and its `options.default` among them, as one
+/// that can be selected.
+fn eval_given_choice_items(
     ctx: &mut BoaCtx,
     choice: &Choice,
     source: &JsExpression,
-) -> Result<EvaluatedChoiceTexts, RunError> {
+) -> Result<Vec<Item>, RunError> {
     let value = ctx.eval_expression(source)?;
-    let items = read_items(ctx, &value, &[]).map_err(|error| {
+    let items = read_choice_items(ctx, &value).map_err(|error| {
         RunError::InvalidValue(format!("choice items from '{source}': {error}"))
     })?;
     if items.is_empty() {
@@ -179,16 +241,46 @@ pub(super) fn eval_choice_items(
         )));
     }
     let default = choice.options.as_ref().and_then(|o| o.default.as_ref());
-    if let Some(default) = default
-        && !items.iter().any(|item| item.key == *default)
-    {
-        return Err(RunError::InvalidValue(format!(
-            "choice items from '{source}' have no '{default}', which options.default names"
-        )));
+    if let Some(default) = default {
+        match items.iter().find(|item| item.key == *default) {
+            None => {
+                return Err(RunError::InvalidValue(format!(
+                    "choice items from '{source}' have no '{default}', which options.default names"
+                )));
+            }
+            Some(item) if !item.enabled => {
+                return Err(RunError::InvalidValue(format!(
+                    "choice items from '{source}' have '{default}' not enabled, which options.default names"
+                )));
+            }
+            Some(_) => {}
+        }
     }
-    let texts = items
+    Ok(items)
+}
+
+/// Reads `value` as an array of a choice's items, each of which may have `enabled`.
+fn read_choice_items(ctx: &mut BoaCtx, value: &JsValue) -> Result<Vec<Item>, String> {
+    read_items(ctx, value, &["enabled"])?
         .into_iter()
-        .map(|item| (item.key, item.text))
-        .collect();
-    Ok(EvaluatedChoiceTexts::new(texts))
+        .map(|item| {
+            let enabled = item.get(ctx, "enabled")?;
+            let enabled = match enabled.as_boolean() {
+                Some(enabled) => enabled,
+                None if enabled.is_undefined() => true,
+                None => {
+                    return Err(format!(
+                        "{} enabled must be a boolean, but it is {}",
+                        item.place(),
+                        enabled.display()
+                    ));
+                }
+            };
+            Ok(Item {
+                key: item.key,
+                texts: item.text,
+                enabled,
+            })
+        })
+        .collect()
 }

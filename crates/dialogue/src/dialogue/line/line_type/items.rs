@@ -10,7 +10,7 @@ use std::fmt;
 #[serde(untagged)]
 pub enum Items {
     /// Written in the file, as a list or a map: never empty, in the order they are shown.
-    /// Options that name items (a choice's `default`, a selection's `initial` and
+    /// Options that name items (a choice's `default` and `items`, a selection's `initial` and
     /// `quantity.items`) are checked against them when the dialogue is read.
     Fixed(ChoiceTexts),
     /// A string: a JavaScript expression, evaluated each time the line is reached, that gives
@@ -19,15 +19,19 @@ pub enum Items {
     /// - `key`: a string, a valid [`ItemKey`](super::ItemKey), unique in the array.
     /// - `text`: a string, or an object of language tag to string.
     ///
+    /// for a choice only:
+    ///
+    /// - `enabled` (optional): whether it can be selected, a boolean.
+    ///
     /// and, for a selection only:
     ///
     /// - `min`, `max` (optional, with `options.quantity` only): the item's range, in place of
     ///   `options.quantity.min` and `max`.
     /// - `initial` (optional): the quantity it starts with, or `true` for 1.
     ///
-    /// The items are checked then. A choice needs at least one, and its `default` must be one
-    /// of them; a selection's `initial` and `quantity.items` cannot be written, as each item
-    /// gives its own.
+    /// The items are checked then. A choice needs at least one that can be selected, and its
+    /// `default` must be such a one. A choice's `items` and a selection's `initial` and
+    /// `quantity.items` cannot be written, as each item gives its own.
     Expression(JsExpression),
 }
 

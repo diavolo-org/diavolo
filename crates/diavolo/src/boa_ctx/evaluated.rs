@@ -8,22 +8,35 @@
 //! [`BoaCtx`]: super::BoaCtx
 //! [`Texts`]: dialogue::Texts
 
+use crate::marked_text::MarkedText;
 use dialogue::{ItemKey, LangMap};
 use language_tags::LanguageTag;
 
-/// [`Texts`](dialogue::Texts) once evaluated. Made by
-/// [`BoaCtx::eval_texts`](super::BoaCtx::eval_texts).
+/// An item of a choice once evaluated, one that is shown.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum EvaluatedTexts {
-    Universal(String),
-    /// The languages of the [`LangTexts`](dialogue::LangTexts) evaluated.
-    Multilingual(LangMap<String>),
+pub(crate) struct EvaluatedChoiceItem {
+    pub key: ItemKey,
+    pub texts: EvaluatedTexts,
+    /// Whether it can be selected.
+    pub enabled: bool,
 }
 
-impl EvaluatedTexts {
+/// [`Texts`](dialogue::Texts) once evaluated: with tags ([`BoaCtx::eval_markups`]), or without
+/// ([`BoaCtx::eval_texts`]), as `EvaluatedTexts<String>`.
+///
+/// [`BoaCtx::eval_markups`]: super::BoaCtx::eval_markups
+/// [`BoaCtx::eval_texts`]: super::BoaCtx::eval_texts
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum EvaluatedTexts<T = MarkedText> {
+    Universal(T),
+    /// The languages of the [`LangTexts`](dialogue::LangTexts) evaluated.
+    Multilingual(LangMap<T>),
+}
+
+impl<T> EvaluatedTexts<T> {
     /// The text to show for `lang`, found as [`Texts::get`](dialogue::Texts::get) finds it:
     /// by lookup, falling back to English and then to the first language by tag.
-    pub(crate) fn get(&self, lang: &LanguageTag) -> &str {
+    pub(crate) fn get(&self, lang: &LanguageTag) -> &T {
         match self {
             EvaluatedTexts::Universal(text) => text,
             EvaluatedTexts::Multilingual(texts) => texts.get_or_fallback(lang),

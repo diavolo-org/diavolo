@@ -21,6 +21,11 @@ nodes:
       message:
         owner: 1
         texts: You have ${gold} gold. What would you like?
+      # What the player cannot afford is shown, but cannot be picked.
+      items:
+        potion: { enabled: gold >= 30 }
+        sword: { enabled: gold >= 80 }
+        bulk: { enabled: gold >= 30 }
       default: leave
       timeout: 15.0
   - if: lines.shop.selected === "leave"
@@ -44,7 +49,7 @@ nodes:
           yes: Buy
           no: No thanks
     - if: lines.ask.approved
-      call: '${gold >= 30 ? "buy_potion" : "too_poor"}'
+      call: buy_potion
   sword:
     mutates: [gold]
     lines:
@@ -56,7 +61,7 @@ nodes:
           yes: Buy
           no: No thanks
     - if: lines.ask.approved
-      call: '${gold >= 80 ? "buy_sword" : "too_poor"}'
+      call: buy_sword
   bulk:
     mutates: [gold]
     lines:
@@ -90,6 +95,3 @@ nodes:
     - set: { gold: gold - 80 }
     - owner: 1
       message: A fine blade! You have ${gold} gold left.
-  too_poor:
-  - owner: 1
-    message: Sorry, you can't afford that.

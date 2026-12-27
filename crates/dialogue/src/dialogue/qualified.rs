@@ -8,8 +8,9 @@ use std::str::FromStr;
 /// after the name of an import and a `.`, of something that file declares (`shop.buy`).
 ///
 /// It names a node ([`NodeKey`](crate::NodeKey)) in a `call`, an event
-/// ([`EventName`](crate::EventName)) in an `emit` or an `await`, and a record type
-/// ([`TypeName`](crate::TypeName)) wherever a type is written.
+/// ([`EventName`](crate::EventName)) in an `emit` or an `await`, a record type
+/// ([`TypeName`](crate::TypeName)) wherever a type is written, and a kind of emphasis
+/// ([`EmphasisName`](crate::EmphasisName)) in an `<em>` tag.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Qualified<N> {
     /// The import the name is declared in, `None` for the file itself.

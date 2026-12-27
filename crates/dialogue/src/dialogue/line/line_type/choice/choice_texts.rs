@@ -1,5 +1,5 @@
 use super::super::ItemKey;
-use crate::dialogue::texts::Texts;
+use crate::dialogue::texts::{Markup, Texts};
 
 use indexmap::IndexMap;
 use indexmap::map::{Iter, Keys, Values};
@@ -17,7 +17,7 @@ use std::fmt;
 /// written back as a sequence, so a map written as `{"0": .., "1": ..}` is
 /// normalized to the sequence form. Both forms mean the same thing.
 #[derive(Debug, PartialEq, Clone)]
-pub struct ChoiceTexts(IndexMap<ItemKey, Texts>);
+pub struct ChoiceTexts(IndexMap<ItemKey, Texts<Markup>>);
 
 /// Returned when trying to build a [`ChoiceTexts`] with no choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl ChoiceTexts {
     /// Builds choice texts from `(key, texts)` pairs. Fails if there are none.
     /// If a key appears more than once, the later texts replace the earlier ones.
     pub fn new(
-        iter: impl IntoIterator<Item = (ItemKey, Texts)>,
+        iter: impl IntoIterator<Item = (ItemKey, Texts<Markup>)>,
     ) -> Result<Self, EmptyChoiceTextsError> {
         Self::try_from(iter.into_iter().collect::<IndexMap<_, _>>())
     }
@@ -43,7 +43,7 @@ impl ChoiceTexts {
     /// Maps every texts entry, keeping keys and order (and therefore non-emptiness).
     pub fn try_map_texts<E>(
         &self,
-        mut f: impl FnMut(&ItemKey, &Texts) -> Result<Texts, E>,
+        mut f: impl FnMut(&ItemKey, &Texts<Markup>) -> Result<Texts<Markup>, E>,
     ) -> Result<Self, E> {
         self.0
             .iter()
@@ -61,7 +61,7 @@ impl ChoiceTexts {
         self.0.is_empty()
     }
 
-    pub fn get<Q>(&self, key: &Q) -> Option<&Texts>
+    pub fn get<Q>(&self, key: &Q) -> Option<&Texts<Markup>>
     where
         Q: ?Sized + std::hash::Hash + indexmap::Equivalent<ItemKey>,
     {
@@ -75,15 +75,15 @@ impl ChoiceTexts {
         self.0.contains_key(key)
     }
 
-    pub fn keys(&self) -> Keys<'_, ItemKey, Texts> {
+    pub fn keys(&self) -> Keys<'_, ItemKey, Texts<Markup>> {
         self.0.keys()
     }
 
-    pub fn values(&self) -> Values<'_, ItemKey, Texts> {
+    pub fn values(&self) -> Values<'_, ItemKey, Texts<Markup>> {
         self.0.values()
     }
 
-    pub fn iter(&self) -> Iter<'_, ItemKey, Texts> {
+    pub fn iter(&self) -> Iter<'_, ItemKey, Texts<Markup>> {
         self.0.iter()
     }
 
@@ -101,10 +101,10 @@ fn is_canonical_index(s: &str, i: usize) -> bool {
     canonical && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<usize>() == Ok(i)
 }
 
-impl TryFrom<IndexMap<ItemKey, Texts>> for ChoiceTexts {
+impl TryFrom<IndexMap<ItemKey, Texts<Markup>>> for ChoiceTexts {
     type Error = EmptyChoiceTextsError;
 
-    fn try_from(inner: IndexMap<ItemKey, Texts>) -> Result<Self, Self::Error> {
+    fn try_from(inner: IndexMap<ItemKey, Texts<Markup>>) -> Result<Self, Self::Error> {
         if inner.is_empty() {
             Err(EmptyChoiceTextsError)
         } else {
@@ -114,8 +114,8 @@ impl TryFrom<IndexMap<ItemKey, Texts>> for ChoiceTexts {
 }
 
 impl<'a> IntoIterator for &'a ChoiceTexts {
-    type Item = (&'a ItemKey, &'a Texts);
-    type IntoIter = Iter<'a, ItemKey, Texts>;
+    type Item = (&'a ItemKey, &'a Texts<Markup>);
+    type IntoIter = Iter<'a, ItemKey, Texts<Markup>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
@@ -160,7 +160,7 @@ impl<'de> Deserialize<'de> for ChoiceTexts {
             where
                 A: de::SeqAccess<'de>,
             {
-                let inner = Vec::<Texts>::deserialize(SeqAccessDeserializer::new(seq))?
+                let inner = Vec::<Texts<Markup>>::deserialize(SeqAccessDeserializer::new(seq))?
                     .into_iter()
                     .enumerate()
                     .map(|(i, texts)| (ItemKey::from_index(i), texts))
@@ -180,7 +180,7 @@ impl<'de> Deserialize<'de> for ChoiceTexts {
                     if inner.contains_key(&key) {
                         return Err(de::Error::custom(format!("duplicate item key: {key}")));
                     }
-                    let texts = map.next_value::<Texts>()?;
+                    let texts = map.next_value::<Texts<Markup>>()?;
                     inner.insert(key, texts);
                 }
                 ChoiceTexts::try_from(inner).map_err(de::Error::custom)

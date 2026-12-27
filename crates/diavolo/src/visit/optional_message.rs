@@ -51,7 +51,7 @@ mod tests {
     }
 
     fn some_message() -> OptionalMessage {
-        let texts = EvaluatedTexts::Universal(String::new());
+        let texts = EvaluatedTexts::Universal(String::new().into());
         OptionalMessage::new(false, Some(texts), timestamp_at(1))
     }
 

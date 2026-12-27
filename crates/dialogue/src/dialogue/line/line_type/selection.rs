@@ -294,17 +294,11 @@ fn some_item_quantities<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let items: IndexMap<ItemKey, Option<ItemQuantity>> = strict::not_null(deserializer)?;
-    items
-        .into_iter()
-        .map(|(key, quantity)| match quantity {
-            Some(quantity) => Ok((key, quantity)),
-            None => Err(de::Error::custom(format!(
-                "'quantity.items.{key}' must have a value: write `{{}}` to keep the line's range"
-            ))),
-        })
-        .collect::<Result<_, _>>()
-        .map(Some)
+    strict::some_map(
+        deserializer,
+        "quantity.items",
+        "write `{}` to keep the line's range",
+    )
 }
 
 /// `options.quantity.total` of a selection: the range of the sum of the quantities. Unlike an

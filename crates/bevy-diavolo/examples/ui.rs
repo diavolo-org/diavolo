@@ -32,6 +32,7 @@ const CHOICE_COLOR: Color = Color::srgb(0.15, 0.15, 0.22);
 const SELECTED_COLOR: Color = Color::srgb(0.3, 0.3, 0.5);
 const SPEAKER_COLOR: Color = Color::srgb(1.0, 0.8, 0.4);
 const DIM_COLOR: Color = Color::srgb(0.6, 0.6, 0.7);
+const DISABLED_COLOR: Color = Color::srgb(0.4, 0.4, 0.45);
 const TIME_UP_COLOR: Color = Color::srgb(1.0, 0.45, 0.4);
 /// How many seconds "Time's up!" stays on screen.
 const TIME_UP_SECONDS: f32 = 2.0;
@@ -269,7 +270,7 @@ fn draw_choices(
     view: Res<DialogueView>,
     list: Single<Entity, With<ChoiceList>>,
     mut items: Query<(&ChoiceItem, &mut BackgroundColor)>,
-    mut shown: Local<Vec<String>>,
+    mut shown: Local<Vec<(String, bool)>>,
 ) {
     if !view.is_changed() {
         return;
@@ -287,12 +288,16 @@ fn draw_choices(
             .map(|list| list.texts().into_iter().map(str::to_owned).collect())
             .unwrap_or_default(),
     };
+    // An item of a choice may be shown but not enabled: gray it out.
+    let texts: Vec<(String, bool)> = (texts.into_iter().enumerate())
+        .map(|(index, text)| (text, selectable.is_some_and(|list| list.is_enabled(index))))
+        .collect();
     let selected = selectable.and_then(SelectableList::selected);
 
     if *shown != texts {
         commands.entity(*list).despawn_related::<Children>();
         commands.entity(*list).with_children(|parent| {
-            for (index, label) in texts.iter().enumerate() {
+            for (index, (label, enabled)) in texts.iter().enumerate() {
                 let color = if Some(index) == selected { SELECTED_COLOR } else { CHOICE_COLOR };
                 parent
                     .spawn((
@@ -303,7 +308,11 @@ fn draw_choices(
                             ..default()
                         },
                         BackgroundColor(color),
-                        children![text(label.clone(), 22.0, Color::WHITE)],
+                        children![text(
+                            label.clone(),
+                            22.0,
+                            if *enabled { Color::WHITE } else { DISABLED_COLOR }
+                        )],
                     ))
                     .observe(move |_: On<PointerOver>, mut commands: MessageWriter<DialogueCommand>| {
                         commands.write(Input::Hover(index).into());

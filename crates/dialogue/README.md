@@ -38,7 +38,7 @@ nodes:
 
 ### Feature tour
 
-A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, and `goto`, `call`, `return` and `exit` with templates and expressions.
+A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, a wait, and `goto`, `call`, `return` and `exit` with templates and expressions.
 
 <!-- allow-non-english: shows multilingual texts -->
 ```yaml
@@ -96,6 +96,9 @@ nodes:
         texts:
           en: What can I do for you?
           ja: 何にする？
+      items:
+        buy: { enabled: gold >= 10 }
+        quest: { if: quests.length > 0 }
       default: leave
       timeout: 30
   - call: '${lines.menu.selected === "leave" ? "farewell" : lines.menu.selected}'
@@ -218,6 +221,7 @@ nodes:
   - owner: 1
     message: '${lines.words.selected === "1" ? "See you tomorrow!" : "Take care."}'
   - await: fade_out
+  - wait: 0.5
 ```
 
 ## Top-level keys
@@ -228,10 +232,11 @@ nodes:
 | `version` | no | Format version the file is written in, `MAJOR.MINOR` as a quoted string: `version: '0.0'`. See [Format version](#format-version). |
 | `name` | no | Free-form name of the dialogue. Must not be empty, and must not start or end with whitespace. |
 | `actor.count` | no | Number of actors (`0`–`255`). Defaults to `0`: a dialogue whose messages have no `owner` needs no `actor` section. `actor` itself must not be empty (`actor: {}`); leave it out instead. Actor IDs are `0` … `count - 1`. |
-| `imports` | no | Other files whose nodes, events and types this one uses: a map of names to paths. See [Imports](#imports). |
+| `imports` | no | Other files whose nodes, events, types and kinds of emphasis this one uses: a map of names to paths. See [Imports](#imports). |
 | `types` | no | Record types the params and events use by name, in declaration order. See [Compound types](#compound-types). |
 | `params` | no | Params the host gives values for (its args), in declaration order. See [Params](#params). |
 | `events` | no | Events the lines send to the host, in declaration order. See [Events](#events). |
+| `emphases` | no | Kinds of emphasis the texts use by name: a list of names. See [Kinds of emphasis](#kinds-of-emphasis). |
 | `nodes` | yes | Map of node name to the node: a list of lines, or a map of `params`, `mutates` and `lines` (see [Node params](#node-params) and [What a node changes](#what-a-node-changes)). A node with no lines is written `[]`, not left empty (`main:`). A node named `main` is required; execution starts there, and it takes no params and no `mutates`. See [Names](#names). |
 
 ## Format version
@@ -246,7 +251,7 @@ Quote it: YAML reads `0.0` as the number 0, and `1.10` as `1.1`.
 
 ## Names
 
-Node names, line ids, item keys, param names, event names and import names all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
+Node names, line ids, item keys, param names, event names, import names and the names of kinds of emphasis all follow one rule: it starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_` (`^[A-Za-z_][A-Za-z0-9_]*$`). So `buy_potion` and `step2` are names, but `buy-potion`, `buy potion`, `2nd`, `$x` and `café` are not. Item keys may also be an index such as `"0"` or `"12"` (see [`choice`](#choice)), and param names have further limits (see [Params](#params)). What an [import](#imports) declares is named after it and a `.`: `shop.buy`.
 
 Unknown top-level keys are rejected.
 
@@ -382,7 +387,7 @@ An event is for what happens once, or has a result. To share state with the game
 
 ## Imports
 
-A dialogue can call the nodes of other files, and use the events and the types they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), and a record type wherever a type is written:
+A dialogue can call the nodes of other files, and use the events, the types and the kinds of emphasis they declare. `imports` gives each file a name, and `<import>.<name>` is a node in [`call`](#call), an event in [`emit` and `await`](#emit-and-await), a record type wherever a type is written, and a kind of emphasis in an [`<em>`](#kinds-of-emphasis):
 
 ```yaml
 # intro.dialogue.yml
@@ -436,9 +441,10 @@ events:
   start_quest:
     params:
       quest: Quest
+emphases: [danger, item]
 ```
 
-- It has `imports`, `types` and `events`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
+- It has `imports`, `types`, `events` and `emphases`, each optional, besides `$schema`, `version` and `name`. Any other key is an error.
 - It imports only other declaration files.
 - It cannot be played.
 
@@ -461,6 +467,7 @@ Every line has exactly one of these keys, which decides its type:
 | `call` | Calls another node. | `args` |
 | `emit` | Sends an event to the game, and goes on. | `args` |
 | `await` | Sends an event to the game, and waits until it is done. | `args` |
+| `wait` | Goes on by itself after some time. | |
 | `return` | Returns from the current node with a value. | |
 | `exit` | Ends the whole dialogue with an exit code. | |
 
@@ -503,6 +510,46 @@ A text with no `${...}` runs no JavaScript: its escapes are resolved when it is 
 
 An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in YAML, e.g. `'${ok ? "yes" : "no"}'`.
 
+#### Tags
+
+Tags say what a part of a text is. How to show it is up to the game.
+
+<!-- allow-non-english: shows the readings of Japanese words -->
+```yaml
+- message: それは……<pause seconds=0.8><ruby reading=まおう>魔王</ruby>だ。<em>絶対に</em>近づくな。
+```
+
+| Tag | Meaning |
+|---|---|
+| `<em>...</em>` | The words are emphasized. `kind=...`, which may be left out, says as what: see [Kinds of emphasis](#kinds-of-emphasis). |
+| `<ruby reading=...>...</ruby>` | The words are read as `reading` says. |
+| `<pause seconds=...>` | The speaker pauses for so many seconds, at least `0.001`. It holds nothing, and is not closed. |
+
+- **Where**: `em` and `ruby` in a message (of any line that has one), the items of a `choice` or a `selection` written in the file, and the responses of a `confirm`; `pause` in a message only, as nothing else is typed. Anywhere else, such as in an input's `hint` or a `goto`, `<` is a character like any other.
+- **Attributes** are written `name=value`. Quote a value with a space, a quote, `=`, `<` or `>` in it, as in `reading="New York"` or `reading='New York'`. A value is taken as written: it can have no `${...}` and no escapes.
+- **`<` as a character**: only a `<` or `</` before an ASCII letter begins a tag, so `<3` and `a < b` are written as they are. Write `\<em>` to show `<em>` (`"\\<em>"` in double quotes of YAML).
+- **Expressions**: what a `${...}` gives is shown as it is, whatever it holds, so a player's name never becomes a tag. Put the tags around it: `<em>${item}</em>`. So too with items that come from an expression.
+- **Nesting**: tags can be in one another, but not in one of the same name.
+- **A pause** stops the typing, whatever the `speed`. Fast-forward shortens it, and a skip passes it. At the end of a message, the message is not shown in full until it is over. For a pause between two messages, use [`wait`](#wait).
+
+There are no tags for looks, such as a color or a size: say what the words are, and let the game decide.
+
+##### Kinds of emphasis
+
+To tell some emphasized words from others, such as dangers from the names of items, declare the kinds under `emphases` and name one with `kind`:
+
+```yaml
+emphases: [danger, item]
+nodes:
+  main:
+  - message: <em kind=danger>Never</em> go near it. Take the <em kind=item>silver key</em>.
+```
+
+- The game decides once how to show each kind, such as `danger` in red. A new look needs no change in the dialogues.
+- A kind that is not declared is an error, so a misspelled one is found when the file is read.
+- One declared in an [import](#imports) is named after it: `<em kind=game.danger>`. The host gets the name it is declared with, `danger`, so the same name in two files is the same kind.
+- Name what the words are (`danger`), not how they look (`red`).
+
 ### `message`
 
 ```yaml
@@ -516,6 +563,8 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
       color: "#ff0000"
       size: 32
     listeners: [1]
+    data:
+      voice: intro_01
 ```
 
 | Key | Description |
@@ -528,8 +577,27 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
 | `options.font.color` | String. |
 | `options.font.size` | Number. |
 | `options.listeners` | List of actor IDs. |
+| `options.data` | The host's own data; see [Data for the host](#data-for-the-host). |
 
 All `options` keys are optional.
+
+#### Data for the host
+
+`options.data` is a map of whatever the game needs to know about the message and this format has no key for, such as the voice to play, a portrait or a camera angle:
+
+```yaml
+- message: Who goes there?
+  owner: 1
+  options:
+    data:
+      voice: guard_012
+      camera: { target: guard, zoom: 1.5 }
+```
+
+- The dialogue does not read it, and the host gets it as written: any JSON values, under keys of the game's choosing, which need not follow the rule for [names](#names). So a misspelled key is no error here.
+- Nothing in it is evaluated: `${gold}` is these seven characters. For what depends on the state of the game, send an [event](#emit-and-await).
+- It is the same in every language. For a voice per language, let the game pick the file by `voice` and its own language.
+- Data about an actor, whatever they say, is better given with the actor (`actors[1].data`).
 
 #### Speakers
 
@@ -584,10 +652,38 @@ An item key is always a string, also in expressions. For a list choice, compare 
 | Key | Description |
 |---|---|
 | `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
-| `options.default` | Item key selected when the timeout expires. Must be one of the item keys. |
+| `options.items` | When some items are shown and can be selected. See [Conditions of items](#conditions-of-items). |
+| `options.default` | Item key selected when the timeout expires. Must be one of the item keys, without a condition in `options.items`. Without it, the first item that can be selected is. |
 | `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. |
 
 The selected key is available as `lines.<id>.selected`.
+
+#### Conditions of items
+
+`options.items` gives some of the items conditions, by key:
+
+```yaml
+- choice:
+    potion: Potion (30G)
+    secret: Say the password
+    leave: Leave
+  options:
+    items:
+      potion: { enabled: gold >= 30 }
+      secret: { if: knows_password }
+```
+
+| Key | Description |
+|---|---|
+| `if` | Whether the item is shown. `false` leaves it out. |
+| `enabled` | Whether an item that is shown can be selected. `false` leaves it to be seen, e.g. grayed out, but not picked: so the player learns that it exists. |
+
+- Both are JavaScript expressions, evaluated each time the line is reached, and must give `true` or `false` as a line's `if` must. They do not change while the choice is shown.
+- They are independent of each other, and each is optional. An item not listed is always shown and can always be selected.
+- For an item that `if` leaves out, `enabled` and the text are not evaluated.
+- The keys of a list choice stay the same whatever is left out: they are the indexes in the list as written.
+- At least one item must be left that can be selected, or the dialogue stops with an error. An item with no condition, such as `leave`, makes sure of it.
+- The item of `options.default` must have no condition, as it has to be there to be picked.
 
 #### Choices from an expression
 
@@ -601,7 +697,9 @@ When the choices are not known until the line is reached, such as the quests ope
     timeout: 10.0
 ```
 
-Each choice is an object with a `key` and a `text`, and no other property, as a [selection's items from an expression](#items-from-an-expression) are. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item, and `options.default`, if written, must be one of the keys given.
+Each choice is an object with a `key` and a `text`, as a [selection's items from an expression](#items-from-an-expression) are, and optionally `enabled`: a boolean, `false` for one that is shown but cannot be selected. It has no other property. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item that can be selected, and `options.default`, if written, must be the key of such a one.
+
+`options.items` cannot be written with it: leave out the items not to show, and give the others `enabled`.
 
 ### `selection`
 
@@ -703,7 +801,7 @@ When the items are not known until the line is reached, such as the player's own
     valid: ...
 ```
 
-Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has only `key` and `text`):
+Each item is an object with these properties, and no others (a [choice's](#choices-from-an-expression) has `key`, `text` and `enabled`):
 
 <!-- allow-non-english: shows a multilingual text -->
 | Property | Required | Value |
@@ -734,7 +832,7 @@ Without `options.max`, every item given may be selected.
 |---|---|
 | `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
 | `options.response.yes` / `no` | Texts of the two answers. Both are required when `response` is given. |
-| `options.message` | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`). |
+| `options.message` | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`, `data`). |
 
 The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
 
@@ -775,7 +873,7 @@ Asks the player for a text.
 | `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
 | `pattern` | none | A regular expression the whole answer has to match. |
 | `valid` | none | A JavaScript expression, as a [selection's](#selection). |
-| `message` | none | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`). |
+| `message` | none | The same options as a [`message`](#message) line (`kind`, `face_tag`, `speed`, `font`, `listeners`, `data`). |
 
 `initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`, evaluated when the line is reached.
 
@@ -953,10 +1051,27 @@ Later lines can look at the event a line sent last. `lines.<id>.completed` says 
 
 - Once the event is completed, its result is `lines.<id>.result`. Reading it before is an error, rather than an `undefined` that goes unnoticed: use `await`, or look at `completed` first. It can only happen after an `emit`, as an `await` is completed before the next line runs.
 - `completed` is read when a line runs, as everything else is: a message being shown does not change when the event is completed.
-- `completed` is no way to wait. The game cannot complete the event while lines run, so a `goto` that loops until it is `true` would never end, and is stopped as any loop without a line that waits. Use `await`.
+- `completed` is no way to wait on its own. The game cannot complete the event while lines run, so a `goto` that loops until it is `true` would never end, and is stopped as any loop without a line that waits. Use `await`.
 - `completed` stays `false` when the game never completes the event.
 
 An `await` is needed where a later line depends on what the game did: lines that do not wait run at once, so after an `emit` an `if` about the battle would be evaluated before the battle starts.
+
+### `wait`
+
+Waits for some seconds, then goes on by itself: for a pause between two messages, or after an effect.
+
+```yaml
+- emit: play_sound
+  args:
+    sound: '"thunder"'
+- wait: 0.8
+- message: What was that?
+```
+
+- The value is a number of seconds, at least `0.001`.
+- It is the dialogue's time, as a choice's `timeout` is: it stops while the game is paused.
+- No message is shown meanwhile, and what the player does has no effect, but for fast-forward, which shortens the wait as it does typing.
+- To wait until the game has done something, however long that takes, use [`await`](#emit-and-await).
 
 ### `return`
 
@@ -986,7 +1101,7 @@ JavaScript is evaluated in these places:
 | Where | How |
 |---|---|
 | Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
+| `if` (of a line, or of a choice's item), `enabled`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
 
 An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
 
@@ -1054,7 +1169,7 @@ Parsing fails when:
 
 - `version` is not a quoted `MAJOR.MINOR`, or is a version the parser does not read. This is reported before anything else in the file.
 - `nodes.main` is missing or takes params, or a node name is written twice.
-- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`): leave an optional key out, and write an empty map or list as `{}` or `[]`.
+- A key is written with no value (`params:`, `main:`, `args:`, `speed: null`), except within a message's `data`: leave an optional key out, and write an empty map or list as `{}` or `[]`.
 - A node name, line id, item key, param name, event name or import name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params`, `mutates` and `lines`, or a `mut` param.
 - `mutates` is written on `main`, names a param twice, or names one that is not declared or not `mut`.
@@ -1077,18 +1192,21 @@ Parsing fails when:
 - An `emit` or an `await` names an event not declared under `events`, gives an arg that is not a param of the event, or gives no arg for one of them.
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its item keys.
+- A choice's `options.default` is not one of its item keys, or has a condition in `options.items`.
+- A choice's `options.items` names a key that is not an item, or is written though the items come from an expression.
 - Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
-- `options.timeout` is negative or too large.
+- `options.timeout` is negative or too large, or `wait` is less than `0.001` or too large.
 - A `goto` value is neither an index, a line id nor a template.
 - A `goto` with a fixed index or id names no line of its node.
 - A `call` value that is not a template names no node, or is empty.
 - A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
+- A [tag](#tags) is unknown, is not closed or not in order, is in one of the same name, lacks an attribute, has one it does not know or a wrong value, or is a `pause` outside a message.
+- An `<em>` has a `kind` not declared under `emphases`, or `emphases` declares one twice.
 - A `set` sets nothing, sets the same thing twice or both a value and something in it (`player` and `player.name`), or sets a param that is not declared or not `mut`, a field its type does not declare, or something in a list or in a value that is no map or record.
 - A `compute` has no `id`.
 - `Math.random` or `realtime` is used in a line other than `compute`.
-- JavaScript code (`if`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
+- JavaScript code (`if`, `enabled`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
 
@@ -1115,7 +1233,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 
 - An `owner` is `actor.count` or greater.
 - A system message (`options.kind: system`) has an `owner`.
-- A choice's `options.default` is not one of its item keys.
+- A choice's `options.default` is not one of its item keys, or has a condition in `options.items`, or `options.items` names a key that is not an item.
 - A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
 - An input's `options.min_length` is above its `options.max_length`, or its `options.pattern` is not a valid regular expression.
 - Two lines in the same node have the same `id`.
@@ -1123,11 +1241,11 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
-- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
+- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`), or has a wrong [tag](#tags) or an undeclared kind of emphasis.
 - A `set` sets the same thing twice or both a value and something in it, or something that its param's type does not have or that is not `mut`.
 - JavaScript code has a syntax error, is not one expression, or holds an assignment, a `delete`, a function with a body of statements or a class.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
-- An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
+- An `options.timeout` or a `wait` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
 - Anything about the imported files: that they exist and can be imported, that a name after an import (`shop.buy`) is declared there, and that events of the same name are the same.
 - A param, a field or an event's `result` names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 

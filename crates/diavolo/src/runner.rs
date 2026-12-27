@@ -18,10 +18,10 @@ use super::snapshot::snapshot;
 use super::store::Store;
 use super::view::View;
 use super::visit::{
-    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
+    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit, WaitVisit,
 };
 use dialogue::{
-    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey, ParamName,
+    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, ParamName,
     Qualified, TypeScope,
 };
 use error::ActionError;
@@ -118,8 +118,8 @@ impl Runner {
     /// Returns what the dialogue has told the host since the last call, in the order it
     /// happened: the events it sent, and the changes it made to `mut` args.
     ///
-    /// Lines only run inside `new` and `dispatch`, so calling this after each of those is
-    /// enough to see everything.
+    /// Lines only run inside `new`, `dispatch` and `advance_time`, so calling this after each
+    /// of those is enough to see everything.
     pub fn take_outputs(&mut self) -> Vec<Output> {
         self.store.data.borrow_mut().take_outputs()
     }
@@ -146,8 +146,47 @@ impl Runner {
     /// only progress by this, and so does the time its JavaScript reads (`Date.now()`,
     /// `new Date()`, `Temporal.Now`). Call [`Runner::update_view`] afterwards to see the
     /// effect.
-    pub fn advance_time(&mut self, delta: std::time::Duration) {
-        self.store.data.borrow_mut().clock.advance(delta);
+    ///
+    /// A `wait` line that ends within `delta` runs the lines after it, at the time it ended, so
+    /// what happens does not depend on how the time is split up. Fails if the dialogue failed
+    /// to run on from it, as [`Runner::dispatch`] does; the time stops there.
+    pub fn advance_time(&mut self, delta: std::time::Duration) -> Result<(), RunError> {
+        let until = self.now().after(delta);
+        while let Some(ends_at) = self.wait_ends_at().filter(|ends_at| *ends_at <= until) {
+            self.advance_clock_to(ends_at);
+            if let Err(error) = self.advance() {
+                tracing::warn!("The dialogue failed after a wait: {error}");
+                self.failure = Some(error.clone());
+                return Err(error);
+            }
+        }
+        self.advance_clock_to(until);
+        Ok(())
+    }
+
+    /// Moves the clock on to `time`, unless it is there already.
+    fn advance_clock_to(&self, time: Timestamp) {
+        let clock = &mut self.store.data.borrow_mut().clock;
+        clock.advance(time.since(clock.now()));
+    }
+
+    /// When the `wait` line the dialogue is at ends. `None` if it is at another line, has ended
+    /// or has failed.
+    fn wait_ends_at(&self) -> Option<Timestamp> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let mut data = self.store.data.borrow_mut();
+        let Some(LineType::Wait(_)) = data.current_line_type(&self.files) else {
+            return None;
+        };
+        let data = &mut *data;
+        let factor = self.store.engine.config().typing().fast_forward_factor();
+        let frame = data.call_stack.current_frame_id();
+        let visit = (data.visit_log)
+            .latest_visit_mut::<WaitVisit>(data.call_stack.cursor(), frame)
+            .expect("the dialogue is at a wait line, so it has visited it");
+        Some(visit.ends_at(&data.playback, factor))
     }
 
     /// The dialogue's current time: the sum of every [`Runner::advance_time`].
@@ -169,8 +208,9 @@ impl Runner {
         updated.then_some(&self.view)
     }
 
-    /// The error the dialogue failed with, if [`Runner::dispatch`] returned one. The dialogue
-    /// cannot go on: every later action is rejected with [`Rejection::Failed`].
+    /// The error the dialogue failed with, if [`Runner::dispatch`] or [`Runner::advance_time`]
+    /// returned one. The dialogue cannot go on: every later action is rejected with
+    /// [`Rejection::Failed`].
     pub fn failure(&self) -> Option<&RunError> {
         self.failure.as_ref()
     }
@@ -256,7 +296,8 @@ impl Runner {
         Ok(self)
     }
 
-    /// Runs lines until one waits for the player or the host, or the dialogue ends.
+    /// Runs lines until one waits for the player, the host or time to pass, or the dialogue
+    /// ends.
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `set` and `goto: 0`) would otherwise never give control back.
@@ -325,7 +366,7 @@ impl Runner {
                 .expect("Current line type should exist");
             let evaluated_line =
                 match Self::eval_line(&mut self.boa_ctx, &self.store, &self.files, line_type)? {
-                    LineOutcome::Visit(evaluated_line) => evaluated_line,
+                    LineOutcome::Visit(evaluated_line) => *evaluated_line,
                     LineOutcome::Exit(code) => {
                         self.store.data.borrow_mut().exit(code);
                         return Ok(ControlFlow::Continue(ContinueReason::ControlLine));
@@ -388,43 +429,38 @@ impl Runner {
     ) -> Result<LineOutcome, RunError> {
         let file = store.data.borrow().call_stack.current_node().file;
         let evaluated_line = match line_type {
-            LineType::Message(message) => EvaluatedLine::Message(ctx.eval_texts(&message.texts)?),
+            LineType::Message(message) => EvaluatedLine::Message(ctx.eval_markups(&message.texts)?),
             LineType::Confirm(confirm) => {
-                let texts = ctx.eval_texts(&confirm.message.texts)?;
+                let texts = ctx.eval_markups(&confirm.message.texts)?;
                 let response_texts = confirm
                     .response()
                     .map(|response_texts| {
                         Ok::<_, boa_engine::JsError>(EvaluatedResponse {
-                            yes: ctx.eval_texts(&response_texts.yes)?,
-                            no: ctx.eval_texts(&response_texts.no)?,
+                            yes: ctx.eval_markups(&response_texts.yes)?,
+                            no: ctx.eval_markups(&response_texts.no)?,
                         })
                     })
                     .transpose()?;
                 EvaluatedLine::Confirm(texts, response_texts)
             }
             LineType::Choice(choice) => {
-                let choice_texts = match &choice.items {
-                    Items::Fixed(texts) => ctx.eval_choice_texts(texts)?,
-                    Items::Expression(source) => {
-                        eval_items::eval_choice_items(ctx, choice, source)?
-                    }
-                };
+                let items = eval_items::eval_choice_items(ctx, choice)?;
                 let texts = choice
                     .message()
-                    .map(|message| ctx.eval_texts(&message.texts))
+                    .map(|message| ctx.eval_markups(&message.texts))
                     .transpose()?;
-                EvaluatedLine::Choice(choice_texts, texts)
+                EvaluatedLine::Choice(items, texts)
             }
             LineType::Selection(selection) => {
                 let texts = selection
                     .message()
-                    .map(|message| ctx.eval_texts(&message.texts))
+                    .map(|message| ctx.eval_markups(&message.texts))
                     .transpose()?;
                 let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
                 EvaluatedLine::Selection(items, texts, bounds)
             }
             LineType::Input(input) => {
-                let message = ctx.eval_texts(&input.message.texts)?;
+                let message = ctx.eval_markups(&input.message.texts)?;
                 let options = input.options.as_ref();
                 let mut eval = |texts: Option<&dialogue::Texts>| {
                     texts.map(|texts| ctx.eval_texts(texts)).transpose()
@@ -546,6 +582,7 @@ impl Runner {
                     types: types.clone(),
                 })
             }
+            LineType::Wait(wait) => EvaluatedLine::Wait(*wait),
             LineType::Return(r#return) => {
                 let value = ctx.eval_expression(&r#return.expression)?;
                 let value = snapshot(&value, ctx)?.map_err(|error| {
@@ -571,7 +608,7 @@ impl Runner {
                 return Ok(LineOutcome::Exit(code));
             }
         };
-        Ok(LineOutcome::Visit(evaluated_line))
+        Ok(LineOutcome::Visit(Box::new(evaluated_line)))
     }
 
     /// Checks that `caller` may change every param that `called` may. The error is one it may
@@ -710,6 +747,9 @@ impl Runner {
             Some(LineType::Selection(_)) => data
                 .latest_visit_mut::<SelectionVisit>()
                 .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
+            Some(LineType::Wait(_)) => data
+                .latest_visit_mut::<WaitVisit>()
+                .map(|visit| visit.commit_fast_forward(elapsed)),
             _ => return,
         };
         if committed.is_none() {
@@ -723,7 +763,7 @@ const MAX_LINES_WITHOUT_WAITING: usize = 10_000;
 
 /// What evaluating a line gives: a visit to record, or the end of the dialogue.
 enum LineOutcome {
-    Visit(EvaluatedLine),
+    Visit(Box<EvaluatedLine>),
     /// An `exit` line ends the dialogue with this code; it is not recorded as a visit.
     Exit(u8),
 }
@@ -781,6 +821,7 @@ mod tests {
     use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
+    use crate::{MarkedText, SpanKind};
     use boa_engine::JsValue;
     use dialogue::{FaceTag, MessageKind};
 
@@ -1068,7 +1109,9 @@ nodes:
                 .unwrap()
                 .is_accepted()
         );
-        runner.advance_time(std::time::Duration::from_secs(60));
+        runner
+            .advance_time(std::time::Duration::from_secs(60))
+            .unwrap();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
 
@@ -1521,7 +1564,9 @@ nodes:
             ]
         );
         // The default is picked when the time is up.
-        runner.advance_time(std::time::Duration::from_secs(3));
+        runner
+            .advance_time(std::time::Duration::from_secs(3))
+            .unwrap();
         runner.update_view();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
@@ -1544,12 +1589,27 @@ nodes:
             (
                 "'[{ key: \"a\", text: \"A\", max: 1 }]'",
                 "",
-                "item [0] has 'max', which is not one of key, text",
+                "item [0] has 'max', which is not one of key, text, enabled",
             ),
             (
                 "'[{ key: \"a\", text: \"A\" }]'",
                 "      default: b",
                 "have no 'b', which options.default names",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\", enabled: 1 }]'",
+                "",
+                "item [0] 'a' enabled must be a boolean, but it is 1",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\", enabled: false }]'",
+                "",
+                "choice has no item that can be selected",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\" }, { key: \"b\", text: \"B\", enabled: false }]'",
+                "      default: b",
+                "have 'b' not enabled, which options.default names",
             ),
         ] {
             let options = if options.is_empty() {
@@ -2078,7 +2138,7 @@ nodes:
             .unwrap();
         let engine = Engine::new(config);
         let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(elapsed);
+        runner.advance_time(elapsed).unwrap();
         runner.update_view();
         match runner.view() {
             View::Message(message) => message.visible_chars(),
@@ -3197,7 +3257,7 @@ nodes:
     fn tick(runner: &mut Runner, total: std::time::Duration, step: std::time::Duration) {
         let mut elapsed = std::time::Duration::ZERO;
         while elapsed < total {
-            runner.advance_time(step);
+            runner.advance_time(step).unwrap();
             runner.update_view();
             elapsed += step;
         }
@@ -3216,7 +3276,9 @@ nodes:
             DialogueCtx::default(),
         )
         .unwrap();
-        runner.advance_time(std::time::Duration::from_secs(60));
+        runner
+            .advance_time(std::time::Duration::from_secs(60))
+            .unwrap();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
         assert_eq!(runner.view().message(), Some(""));
@@ -3225,7 +3287,7 @@ nodes:
     #[test]
     fn a_message_completes_when_it_typed_out_however_often_the_view_is_updated() {
         use std::time::Duration;
-        let at_once = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        let at_once = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)).unwrap());
         let by_frame =
             typed_out_at(|runner| tick(runner, Duration::from_secs(60), Duration::from_millis(1)));
         assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
@@ -3257,7 +3319,7 @@ nodes:
         let at_once = typed_out_at(fast_forward(Duration::from_secs(60)));
         let by_frame = typed_out_at(fast_forward(Duration::from_millis(1)));
         assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
-        let without = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        let without = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)).unwrap());
         assert!(
             at_once < without,
             "fast forward did not speed the typing up"
@@ -3270,7 +3332,9 @@ nodes:
             .parse()
             .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(std::time::Duration::from_secs(10));
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
         runner.update_view();
         let choice = runner.view().as_choice().expect("a choice is shown");
         assert!(choice.is_expired());
@@ -3285,7 +3349,9 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(std::time::Duration::from_secs(2));
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
         runner.update_view();
         let choice = runner.view().as_choice().expect("a choice is shown");
         assert!(!choice.is_available(), "the message should still be typing");
@@ -3307,7 +3373,9 @@ nodes:
         assert!(runner.view().has_available_selectable());
         assert_eq!(runner.view().choices().map(<[_]>::len), Some(2));
 
-        runner.advance_time(std::time::Duration::from_secs(2));
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
         runner.update_view();
         let view = runner.view();
         assert_eq!(
@@ -3355,6 +3423,439 @@ nodes:
         assert_eq!(
             runner.dispatch(Action::Advance),
             Ok(Dispatched::Rejected(Rejection::Terminated(0)))
+        );
+    }
+
+    /// The items of the choice shown: each key, and whether it is enabled.
+    fn shown_items(runner: &Runner) -> Vec<(&str, bool)> {
+        let choice = runner.view().as_choice().expect("a choice is shown");
+        (choice.items().iter())
+            .map(|item| (item.key().as_str(), item.is_enabled()))
+            .collect()
+    }
+
+    #[test]
+    fn choice_items_are_shown_and_enabled_by_their_conditions_each_visit() {
+        let dialogue: Dialogue = r#"
+params:
+  gold: mut integer
+nodes:
+  main:
+  - id: menu
+    choice:
+      secret: ${nowhere}
+      buy: Buy
+      work: Work
+    options:
+      items:
+        secret: { if: gold > 100, enabled: nowhere }
+        buy: { enabled: gold >= 30 }
+        work: {}
+      timeout: 1.0
+  - set: { gold: gold + 30 }
+  - goto: menu
+"#
+        .parse()
+        .unwrap();
+        let ctx = DialogueCtx::builder()
+            .args(Some(r#"{"gold": 0}"#))
+            .unwrap()
+            .build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        // Neither the text nor `enabled` of the item that is not shown is evaluated.
+        assert_eq!(shown_items(&runner), [("buy", false), ("work", true)]);
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
+        for (item, rejection) in [
+            ("buy", Rejection::DisabledChoice(key("buy"))),
+            ("secret", Rejection::UnknownChoice(key("secret"))),
+        ] {
+            assert_eq!(
+                runner.dispatch(Action::Select(key(item))),
+                Ok(Dispatched::Rejected(rejection))
+            );
+        }
+
+        // Without a default, the timeout picks the first item that can be selected.
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
+        runner.update_view();
+        let choice = runner.view().as_choice().unwrap();
+        assert_eq!(choice.selected(), Some(&key("work")));
+
+        assert_eq!(runner.dispatch(Action::Advance), Ok(Dispatched::Accepted));
+        runner.update_view();
+        assert_eq!(shown_items(&runner), [("buy", true), ("work", true)]);
+        assert_eq!(
+            runner.dispatch(Action::Select(key("buy"))),
+            Ok(Dispatched::Accepted)
+        );
+    }
+
+    #[test]
+    fn a_list_choice_keeps_its_keys_when_an_item_is_not_shown() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - choice: [a, b, c]\n    options:\n      items:\n        '0': { if: 'false' }\n  - exit: Number(prev.selected)\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert_eq!(shown_items(&runner), [("1", true), ("2", true)]);
+        runner
+            .dispatch(Action::Select("1".parse().unwrap()))
+            .unwrap();
+        assert_eq!(runner.exit_code(), Some(1));
+    }
+
+    #[test]
+    fn choice_item_conditions_are_checked() {
+        for (conditions, expected) in [
+            (
+                "a: { if: '1' }",
+                "choice items.a.if must evaluate to a boolean, but '1' evaluated to 1 (number)",
+            ),
+            (
+                "a: { enabled: undefined }",
+                "choice items.a.enabled must evaluate to a boolean",
+            ),
+            (
+                "a: { if: 'false' }, b: { enabled: 'false' }",
+                "choice has no item that can be selected",
+            ),
+            (
+                "a: { if: 'false' }, b: { if: 'false' }",
+                "choice has no item that can be selected",
+            ),
+        ] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - choice: {{ a: A, b: B }}\n    options:\n      items: {{ {conditions} }}\n"
+            )
+            .parse()
+            .unwrap_or_else(|error| panic!("{conditions}: {error}"));
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .unwrap_or_else(|| panic!("{conditions} should fail"))
+                .to_string();
+            assert!(error.contains(expected), "{conditions}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_view_has_the_data_of_whichever_message_is_shown() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - message: Hi
+    options: { data: { voice: "${message}" } }
+  - confirm: Hi
+    options: { message: { data: { voice: confirm } } }
+  - choice: [a]
+    options: { message: { texts: Hi, options: { data: { voice: choice } } } }
+  - message: Hi
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut voice_then = |action| {
+            runner.dispatch(Action::Skip).unwrap();
+            runner.update_view();
+            let message = runner.view().as_message().unwrap();
+            let voice = message
+                .data()
+                .map(|data| data.get("voice").unwrap().clone());
+            assert!(runner.dispatch(action).unwrap().is_accepted());
+            voice
+        };
+        assert_eq!(voice_then(Action::Advance), Some("${message}".into()));
+        assert_eq!(voice_then(Action::Confirm(true)), Some("confirm".into()));
+        let select = Action::Select("0".parse().unwrap());
+        assert_eq!(voice_then(select), Some("choice".into()));
+        assert_eq!(voice_then(Action::Advance), None);
+    }
+
+    /// The parts of `marked` that tags are about, each with its kind of emphasis or its reading.
+    fn parts(marked: &MarkedText) -> Vec<(&str, Option<&str>)> {
+        (marked.spans().iter())
+            .map(|span| {
+                let detail = match &span.kind {
+                    SpanKind::Emphasis { kind } => kind.as_deref(),
+                    SpanKind::Ruby { reading } => Some(reading.as_str()),
+                };
+                (&marked.text()[span.range.clone()], detail)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_imported_kind_of_emphasis_has_the_name_it_is_declared_with() {
+        let dialogue = Dialogue::load("main.dialogue.yml", |path| {
+            Ok::<_, String>(
+                match path {
+                    "main.dialogue.yml" => {
+                        "imports: { game: ./game.dialogue.d.yml }
+nodes: { main: [{ message: <em kind=game.danger>Never</em> go }] }"
+                    }
+                    _ => "emphases: [danger]",
+                }
+                .to_owned(),
+            )
+        })
+        .unwrap();
+        let ctx = DialogueCtx::builder().build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(parts(message.marked_text()), [("Never", Some("danger"))]);
+    }
+
+    #[test]
+    fn tags_mark_parts_of_the_text() {
+        let dialogue: Dialogue = r#"
+params:
+  name: string
+emphases: [strong]
+nodes:
+  main:
+  - message: A <em>${name} <ruby reading=C>c</ruby></em><em>${''}</em>.
+  - choice:
+      a: <ruby reading=X>x</ruby>
+      b: "${'<em>y</em>'}"
+  - choice: "[{key: 'c', text: '<em>z</em>'}]"
+  - confirm: OK?
+    options:
+      response: { yes: <em kind=strong>Yes</em>, no: No }
+"#
+        .parse()
+        .unwrap();
+        let ctx = DialogueCtx::builder()
+            .args(Some(r#"{"name": "<em>B</em>"}"#))
+            .unwrap()
+            .build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        // What an expression gives has no tags, only characters.
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(message.text(), "A <em>B</em> c.");
+        assert_eq!(
+            parts(message.marked_text()),
+            [("<em>B</em> c", None), ("c", Some("C"))]
+        );
+        assert_eq!(message.visible_str(), "");
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Advance).unwrap();
+
+        runner.update_view();
+        let items = runner.view().as_choice().unwrap().items();
+        assert_eq!(items[0].text(), "x");
+        assert_eq!(parts(items[0].marked_text()), [("x", Some("X"))]);
+        assert_eq!(items[1].text(), "<em>y</em>");
+        assert_eq!(parts(items[1].marked_text()), []);
+        runner
+            .dispatch(Action::Select("a".parse().unwrap()))
+            .unwrap();
+
+        runner.update_view();
+        let items = runner.view().as_choice().unwrap().items();
+        assert_eq!(items[0].text(), "<em>z</em>");
+        runner
+            .dispatch(Action::Select("c".parse().unwrap()))
+            .unwrap();
+
+        runner.update_view();
+        let responses = runner.view().as_confirm().unwrap().responses().unwrap();
+        assert_eq!(responses.yes(), "Yes");
+        assert_eq!(
+            parts(responses.yes_marked_text()),
+            [("Yes", Some("strong"))]
+        );
+        assert_eq!(parts(responses.no_marked_text()), []);
+    }
+
+    /// A message of `text`, typed at 10 characters a second with no delay.
+    fn typing_runner(text: &str) -> Runner {
+        let mut config = crate::Config::default();
+        let typing = config.typing_mut();
+        typing.set_start_delay(std::time::Duration::ZERO);
+        typing.set_auto_adjust(false);
+        let speed = crate::CharsPerSecond::new(10.0).unwrap();
+        typing.set_language_speed("en".parse().unwrap(), speed);
+        let dialogue: Dialogue = format!("nodes:\n  main:\n  - message: {text}\n")
+            .parse()
+            .unwrap();
+        Runner::new(Engine::new(config), dialogue, DialogueCtx::default()).unwrap()
+    }
+
+    #[test]
+    fn a_pause_stops_the_typing() {
+        let mut runner = typing_runner("ab<pause seconds=1>cd<pause seconds=0.5>");
+        let mut at = 0;
+        for (millis, visible) in [(250, "ab"), (1150, "ab"), (1350, "abc"), (1850, "abcd")] {
+            let step = std::time::Duration::from_millis(millis - at);
+            runner.advance_time(step).unwrap();
+            at = millis;
+            runner.update_view();
+            let message = runner.view().as_message().unwrap();
+            assert_eq!(message.visible_str(), visible, "{millis}");
+            // The pause at the end is one of the typing too.
+            assert!(!message.is_completed(), "{millis}");
+        }
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
+        runner.update_view();
+        let completed_at = runner.view().as_message().unwrap().completed_at().unwrap();
+        // 4 characters in 0.4 seconds, and the pauses.
+        assert_eq!(completed_at.since_start().as_millis(), 1900);
+    }
+
+    #[test]
+    fn a_pause_is_skipped_and_shortened_by_fast_forward() {
+        let mut runner = typing_runner("ab<pause seconds=60>");
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        assert!(runner.view().as_message().unwrap().is_completed());
+
+        let mut runner = typing_runner("ab<pause seconds=1>");
+        runner.dispatch(Action::ToggleFastForward).unwrap();
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
+        runner.update_view();
+        let completed_at = runner.view().as_message().unwrap().completed_at().unwrap();
+        assert_eq!(completed_at.since_start().as_millis(), 600);
+    }
+
+    #[test]
+    fn a_message_of_a_pause_alone_takes_its_time() {
+        let mut runner = typing_runner("<pause seconds=1>");
+        runner
+            .advance_time(std::time::Duration::from_millis(999))
+            .unwrap();
+        runner.update_view();
+        assert!(!runner.view().as_message().unwrap().is_completed());
+        runner
+            .advance_time(std::time::Duration::from_millis(1))
+            .unwrap();
+        runner.update_view();
+        assert!(runner.view().as_message().unwrap().is_completed());
+    }
+
+    /// Runs `lines` of `main` (each starting with `  - `), and gives what `${...}` of the message
+    /// shown once `steps` have passed is.
+    fn text_after(lines: &str, steps: &[u64]) -> String {
+        let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}").parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        for step in steps {
+            let step = std::time::Duration::from_millis(*step);
+            runner.advance_time(step).unwrap();
+            runner.update_view();
+        }
+        let message = runner.view().as_message().expect("a message is shown");
+        message.text().to_owned()
+    }
+
+    #[test]
+    fn a_wait_ends_by_itself_and_nothing_else_ends_it() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 1\n  - message: Hi\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let millis = std::time::Duration::from_millis;
+        runner.update_view();
+        assert_eq!(runner.view(), &View::Wait);
+        assert!(runner.view().selectable().is_none());
+        for (action, expected) in [
+            (Action::Advance, Rejection::Waiting),
+            (Action::Skip, Rejection::NoMessage),
+            (Action::Confirm(true), Rejection::NoConfirm),
+        ] {
+            assert_eq!(runner.dispatch(action), Ok(Dispatched::Rejected(expected)));
+        }
+        runner.advance_time(millis(999)).unwrap();
+        runner.update_view();
+        assert_eq!(runner.view(), &View::Wait);
+        runner.advance_time(millis(1)).unwrap();
+        runner.update_view();
+        assert!(runner.view().is_message());
+    }
+
+    /// The lines after a wait run at the time it ended, however the host splits up the time.
+    #[test]
+    fn waits_do_not_depend_on_the_steps_of_the_time() {
+        let lines = "  - id: start
+    compute: Date.now()
+  - wait: 0.5
+  - id: first
+    compute: Date.now() - lines.start.value
+  - wait: 0.25
+  - message: '${lines.first.value} ${Date.now() - lines.start.value} ${lines[1].visited_count}'
+";
+        for steps in [&[60_000][..], &[750], &[499, 1, 249, 1], &[600, 600]] {
+            assert_eq!(text_after(lines, steps), "500 750 1", "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn fast_forward_shortens_a_wait() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - id: start\n    compute: Date.now()\n  - wait: 4\n  - wait: 1\n  - message: '${Date.now() - lines.start.value}'\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let secs = std::time::Duration::from_secs;
+        // 1 second, then 1 that counts twice, then 1 more: 0.5 of the 1 left is passed fast.
+        for toggle in [false, true, true] {
+            if toggle {
+                let toggled = runner.dispatch(Action::ToggleFastForward).unwrap();
+                assert!(toggled.is_accepted());
+            }
+            runner.advance_time(secs(1)).unwrap();
+        }
+        runner.update_view();
+        assert!(runner.view().is_wait(), "the second wait has just begun");
+        runner.dispatch(Action::ToggleFastForward).unwrap();
+        runner.advance_time(secs(5)).unwrap();
+        runner.update_view();
+        // The second wait, wholly in fast forward, takes half its time.
+        assert_eq!(runner.view().as_message().unwrap().text(), "3500");
+    }
+
+    #[test]
+    fn a_loop_of_waits_ends_with_the_time() {
+        let lines = "  - id: poll
+    wait: 0.1
+  - if: lines.poll.visited_count < 5
+    goto: poll
+  - message: ${lines.poll.visited_count}
+";
+        assert_eq!(text_after(lines, &[500]), "5");
+
+        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 0.001\n  - goto: 0\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner
+            .advance_time(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(runner.now().since_start().as_secs(), 1);
+        assert!(!runner.is_terminated());
+    }
+
+    #[test]
+    fn a_failure_after_a_wait_is_returned_and_kept() {
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - wait: 1\n  - id: a\n    compute: nowhere()\n"
+                .parse()
+                .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let secs = std::time::Duration::from_secs;
+        let error = runner.advance_time(secs(5)).unwrap_err();
+        assert!(error.to_string().contains("nowhere"), "{error}");
+        assert_eq!(runner.failure(), Some(&error));
+        // The time still passes, but the dialogue goes no further.
+        assert_eq!(runner.advance_time(secs(5)), Ok(()));
+        assert_eq!(
+            runner.dispatch(Action::Advance),
+            Ok(Dispatched::Rejected(Rejection::Failed))
         );
     }
 
@@ -3432,7 +3933,9 @@ nodes:
                 .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         let visited_at = runner.now();
-        runner.advance_time(std::time::Duration::from_secs(10));
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
         runner.update_view();
         assert_eq!(
             runner
@@ -3495,7 +3998,9 @@ nodes:
             "#,
         );
 
-        runner.advance_time(std::time::Duration::from_millis(2500));
+        runner
+            .advance_time(std::time::Duration::from_millis(2500))
+            .unwrap();
         assert!(
             runner
                 .dispatch(Action::Select("a".parse().unwrap()))
@@ -3541,7 +4046,9 @@ nodes:
             "#,
         );
 
-        runner.advance_time(std::time::Duration::from_millis(1500));
+        runner
+            .advance_time(std::time::Duration::from_millis(1500))
+            .unwrap();
         assert!(
             runner
                 .dispatch(Action::Select("a".parse().unwrap()))

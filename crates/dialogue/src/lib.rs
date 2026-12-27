@@ -9,6 +9,9 @@ pub use face_tag::{FaceCategory, FaceTag, ParseFaceTagError};
 pub use dialogue::actor_info::{ActorCount, ActorInfo};
 pub use dialogue::declarations::Declarations;
 pub use dialogue::dialogue_name::DialogueName;
+pub use dialogue::emphases::{
+    DuplicateEmphasisError, Emphases, EmphasisName, ParseEmphasisNameError,
+};
 pub use dialogue::events::{
     DuplicateEventError, Event, EventName, Events, MutableEventParamError, ParseEventNameError,
 };
@@ -27,11 +30,11 @@ pub use dialogue::line::{
     Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Compute, Confirm,
     ConfirmOptions, ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, EventCall, Exit,
     ExitValue, FontProperties, Goto, GotoTarget, GotoValue, Input, InputOptions, InputOptionsError,
-    ItemKey, ItemQuantity, Items, Keyboard, Listeners, MAX_QUANTITY, Message, MessageKind,
-    MessageOptions, Normalization, Owner, ParseGotoTargetError, ParseItemKeyError,
-    ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
-    Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Set, SetError,
-    Timeout, TotalQuantity, TypingSpeedFactor,
+    ItemConditions, ItemKey, ItemQuantity, Items, Keyboard, Listeners, MAX_QUANTITY, Message,
+    MessageData, MessageKind, MessageOptions, Normalization, Owner, ParseGotoTargetError,
+    ParseItemKeyError, ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions,
+    QuantityRange, Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError,
+    Set, SetError, Timeout, TotalQuantity, TypingSpeedFactor, Wait, WaitTooShortError,
 };
 pub use dialogue::line::{
     JsExpression, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError, ParseLineIdError,
@@ -50,8 +53,9 @@ pub use dialogue::params::{
 };
 pub use dialogue::qualified::{ParseQualifiedError, Qualified};
 pub use dialogue::texts::{
-    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText,
-    Text, Texts, fallback_language, lookup, lookup_ranges,
+    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, Markup, MarkupNode,
+    ParseMarkupError, ParseTextError, TemplateText, Text, Texts, fallback_language, lookup,
+    lookup_ranges,
 };
 pub use dialogue::type_scope::TypeScope;
 pub use dialogue::types::{

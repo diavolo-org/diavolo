@@ -220,6 +220,12 @@ fn valid_cases_are_accepted() {
             in_main("- choice:\n    buy_item: Buy\n    _2: 買う\n  options:\n    default: buy_item"),
         ),
         ("item key index", in_main("- choice:\n    '0': a\n    '12': b")),
+        (
+            "message data",
+            in_main(
+                "- message: Hi\n  options:\n    data: { voice: a_01, volume: 0.5, x: [1, null, { y: true }] }\n- confirm: Hi\n  options:\n    message: { data: {} }",
+            ),
+        ),
         ("node name with _ and digits", "nodes:\n  main: []\n  buy_potion2: []\n".into()),
         (
             "choice options",
@@ -227,6 +233,13 @@ fn valid_cases_are_accepted() {
                 "- choice: [a, b]\n  options:\n    message:\n      texts: Pick\n      owner: 0\n      options:\n        speed: 1.0\n    default: '1'\n    timeout: 0",
             ),
         ),
+        (
+            "choice item conditions",
+            in_main(
+                "- choice: [a, b, c]\n  options:\n    items:\n      '0': { if: gold > 1, enabled: '!sold' }\n      '1': {}\n    default: '1'",
+            ),
+        ),
+        ("choice items empty", in_main("- choice: [a]\n  options:\n    items: {}")),
         ("choice float timeout", in_main("- choice: [a]\n  options:\n    timeout: 2.5")),
         ("choice large timeout", in_main("- choice: [a]\n  options:\n    timeout: 1e19")),
         ("selection list", in_main("- selection: [a, b]")),
@@ -340,6 +353,22 @@ fn valid_cases_are_accepted() {
         ("return negative", in_main("- return: -1")),
         ("return bool", in_main("- return: false")),
         ("return null", in_main("- return: null")),
+        ("wait", in_main("- wait: 0.5\n- wait: 2\n  id: pause\n  if: 'true'\n- wait: 0.001")),
+        (
+            "emphases",
+            format!(
+                "emphases: [danger, item]\n{}",
+                in_main("- message: <em kind=danger>a</em>")
+            ),
+        ),
+        ("no emphases", format!("emphases: []\n{}", in_main("- message: a"))),
+        (
+            "tags",
+            in_main(
+                r#"- message: a<pause seconds=0.5><em>b</em> <3 \<b>
+- choice: ['<ruby reading="x y">c</ruby>']"#,
+            ),
+        ),
         ("exit code", in_main("- exit: 255")),
         ("exit expr", in_main("- exit: 'ok ? 0 : 1'")),
         ("return string with escaped bidi control", in_main("- return: 'x + \"\\u202E\"'")),
@@ -952,6 +981,29 @@ fn invalid_cases_are_rejected() {
         ("return empty string", in_main("- return: ''")),
         ("compute empty string", in_main("- id: a\n  compute: ''")),
         ("compute blank string", in_main("- id: a\n  compute: '  '")),
+        (
+            "emphases twice",
+            format!("emphases: [a, a]\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases map",
+            format!("emphases: {{ a: {{}} }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases name",
+            format!("emphases: [a b]\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases null",
+            format!("emphases:\n{}", in_main("- message: a")),
+        ),
+        ("wait zero", in_main("- wait: 0")),
+        ("wait below the least", in_main("- wait: 0.0009999999999")),
+        ("wait negative", in_main("- wait: -1")),
+        ("wait too large", in_main("- wait: 2e19")),
+        ("wait string", in_main("- wait: '1'")),
+        ("wait null", in_main("- wait:")),
+        ("wait with options", in_main("- wait: 1\n  options: {}")),
         ("exit too large", in_main("- exit: 256")),
         ("exit negative", in_main("- exit: -1")),
         ("exit float", in_main("- exit: 1.5")),
@@ -1042,6 +1094,18 @@ fn invalid_cases_are_rejected() {
             in_main("- choice: [a]\n  options:\n    message:\n      texts: m\n      ownr: 1"),
         ),
         // null option values
+        (
+            "message data null",
+            in_main("- message: a\n  options:\n    data:"),
+        ),
+        (
+            "message data string",
+            in_main("- message: a\n  options:\n    data: voice"),
+        ),
+        (
+            "message data list",
+            in_main("- message: a\n  options:\n    data: [voice]"),
+        ),
         (
             "face tag null",
             in_main("- message: a\n  options:\n    face_tag: null"),
@@ -1134,6 +1198,34 @@ fn invalid_cases_are_rejected() {
             "selection quantity item null",
             in_main("- selection: [a]\n  options:\n    quantity:\n      items:\n        '0':"),
         ),
+        (
+            "choice items null",
+            in_main("- choice: [a]\n  options:\n    items:"),
+        ),
+        (
+            "choice item null",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0':"),
+        ),
+        (
+            "choice item if null",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { if: }"),
+        ),
+        (
+            "choice item if boolean",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { if: true }"),
+        ),
+        (
+            "choice item enabled empty",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { enabled: ' ' }"),
+        ),
+        (
+            "choice item unknown condition",
+            in_main("- choice: [a]\n  options:\n    items:\n      '0': { unless: x }"),
+        ),
+        (
+            "choice items with an invalid key",
+            in_main("- choice: [a]\n  options:\n    items:\n      'a b': {}"),
+        ),
         // The form of a selection's `initial` follows `quantity`.
         (
             "selection initial quantities without quantity",
@@ -1150,6 +1242,10 @@ fn invalid_cases_are_rejected() {
             ),
         ),
         // Items from an expression cannot be named by the options.
+        (
+            "choice items expression with items",
+            in_main("- choice: items\n  options:\n    items: {}"),
+        ),
         (
             "selection items expression with initial",
             in_main("- selection: items\n  options:\n    initial: []"),
@@ -1347,7 +1443,7 @@ fn declaration_files_are_accepted_and_rejected_alike() {
         "{}".to_owned(),
         GAME.to_owned(),
         format!(
-            "$schema: a\nversion: '0.0'\nname: a\n{imports}events: {{ a: {{ result: map<game.Quest> }} }}"
+            "$schema: a\nversion: '0.0'\nname: a\n{imports}events: {{ a: {{ result: map<game.Quest> }} }}\nemphases: [danger]"
         ),
     ] {
         parse(&yaml).unwrap_or_else(|e| panic!("parser rejected: {e}\n{yaml}"));
@@ -1375,6 +1471,14 @@ fn declaration_files_are_accepted_and_rejected_alike() {
 fn semantic_rules_are_parser_only() {
     let cases: &[(&str, String)] = &[
         ("owner out of range", in_main("- message: a\n  owner: 1")),
+        ("undeclared emphasis", in_main("- message: <em kind=a>b</em>")),
+        ("unknown tag", in_main("- message: <b>a</b>")),
+        ("unclosed tag", in_main("- choice: [<em>a]")),
+        ("tag with a wrong value", in_main("- message: a<pause seconds=0>")),
+        (
+            "pause outside a message",
+            in_main("- choice: [a<pause seconds=1>]"),
+        ),
         (
             "set not in mutates",
             "params: { gold: mut integer }\nnodes:\n  main: []\n  a: [{ set: { gold: 1 } }]\n".into(),

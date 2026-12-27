@@ -3,6 +3,7 @@ use dialogue::ItemKey;
 use super::message::MessageView;
 
 use crate::clock::Timestamp;
+use crate::marked_text::MarkedText;
 
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use std::time::Duration;
 #[derive(Debug, PartialEq, Clone)]
 pub struct ChoiceView {
     items: Vec<ChoiceItem>,
-    /// The item selected when the time is up: `options.default`, or else the first item.
+    /// The item selected when the time is up: `options.default`, or else the first
+    /// that is enabled.
     timeout_key: ItemKey,
     /// The time left before the timeout, as of when the view was made. `None` without one.
     remaining: Option<Duration>,
@@ -21,16 +23,18 @@ pub struct ChoiceView {
     message_view: Option<MessageView>,
 }
 
-/// One item of a [`ChoiceView`]: its key and its text in the dialogue's language.
+/// One item of a [`ChoiceView`]: its key, its text in the dialogue's language, and whether it can
+/// be selected.
 #[derive(Debug, PartialEq, Clone)]
 pub struct ChoiceItem {
     key: ItemKey,
-    text: String,
+    text: MarkedText,
+    enabled: bool,
 }
 
 impl ChoiceItem {
-    pub(crate) fn new(key: ItemKey, text: String) -> Self {
-        Self { key, text }
+    pub(crate) fn new(key: ItemKey, text: MarkedText, enabled: bool) -> Self {
+        Self { key, text, enabled }
     }
 
     pub fn key(&self) -> &ItemKey {
@@ -38,14 +42,26 @@ impl ChoiceItem {
     }
 
     pub fn text(&self) -> &str {
+        self.text.text()
+    }
+
+    /// The item's text with what its tags say about its parts.
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
+    }
+
+    /// Whether it can be selected. One that cannot is there to be shown as such, e.g. grayed out:
+    /// selecting it is rejected.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 }
 
 impl ChoiceView {
-    /// A choice showing `items`, at least one. `default` is `options.default`, which is one
-    /// of them; the timeout selects the first item without it. `remaining` is the time left
-    /// before the timeout, `None` without one, and `expires_at` when it is up, once known.
+    /// A choice showing `items`, at least one of them enabled. `default` is `options.default`,
+    /// which is such a one; the timeout selects the first of them without it. `remaining` is the
+    /// time left before the timeout, `None` without one, and `expires_at` when it is up, once
+    /// known.
     pub(crate) fn new(
         items: Vec<ChoiceItem>,
         default: Option<ItemKey>,
@@ -56,9 +72,10 @@ impl ChoiceView {
     ) -> Self {
         let timeout_key = default.unwrap_or_else(|| {
             items
-                .first()
+                .iter()
+                .find(|item| item.enabled)
                 .map(|item| item.key.clone())
-                .expect("a choice has at least one item, as its items are checked when evaluated")
+                .expect("a choice has an enabled item, as its items are checked when evaluated")
         });
         Self {
             items,
@@ -70,7 +87,8 @@ impl ChoiceView {
         }
     }
 
-    /// Every item, in the order they are written, whether or not they can be selected yet.
+    /// Every item shown, in the order they are written, whether or not they can be selected
+    /// ([`ChoiceItem::is_enabled`]), now or at all. Those whose `if` is `false` are left out.
     pub fn items(&self) -> &[ChoiceItem] {
         &self.items
     }
@@ -110,7 +128,7 @@ impl ChoiceView {
     }
 
     /// The item selected: the one an action selected, or once the time is up without one,
-    /// `options.default` (the first item without it). `None` while neither has happened.
+    /// `options.default` (the first enabled item without it). `None` while neither has happened.
     pub fn selected(&self) -> Option<&ItemKey> {
         self.selected_manually()
             .or_else(|| self.is_expired().then_some(&self.timeout_key))

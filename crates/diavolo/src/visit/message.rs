@@ -3,6 +3,7 @@ use super::impl_visit;
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
 use crate::engine::config::TextMetrics;
+use crate::marked_text::MarkedText;
 use dialogue::LangMap;
 use language_tags::LanguageTag;
 
@@ -76,7 +77,7 @@ impl ShownMessage {
 
     /// The text to show for `lang`, found as [`EvaluatedTexts::get`] finds it, with its
     /// metrics.
-    pub(crate) fn text(&self, lang: &LanguageTag) -> (&str, TextMetrics) {
+    pub(crate) fn text(&self, lang: &LanguageTag) -> (&MarkedText, TextMetrics) {
         (self.texts.get(lang), self.metrics.get(lang))
     }
 
@@ -126,12 +127,12 @@ enum TextsMetrics {
 impl TextsMetrics {
     fn of(texts: &EvaluatedTexts) -> Self {
         match texts {
-            EvaluatedTexts::Universal(text) => Self::Universal(TextMetrics::of(text)),
+            EvaluatedTexts::Universal(text) => Self::Universal(TextMetrics::of(text.text())),
             EvaluatedTexts::Multilingual(texts) => Self::Multilingual(
                 LangMap::new(
                     texts
                         .iter()
-                        .map(|(lang, text)| (lang.clone(), TextMetrics::of(text))),
+                        .map(|(lang, text)| (lang.clone(), TextMetrics::of(text.text()))),
                 )
                 .expect("the languages of a LangMap make a LangMap again"),
             ),
@@ -161,12 +162,12 @@ mod tests {
     }
 
     fn message(now: Timestamp) -> ShownMessage {
-        ShownMessage::new(false, EvaluatedTexts::Universal(String::new()), now)
+        ShownMessage::new(false, EvaluatedTexts::Universal(MarkedText::default()), now)
     }
 
     #[test]
     fn a_message_visit_is_visited_when_its_message_is_shown() {
-        let texts = EvaluatedTexts::Universal(String::new());
+        let texts = EvaluatedTexts::Universal(MarkedText::default());
         let mut visit = MessageVisit::new(true, texts, timestamp_at(1));
         assert_eq!(visit.visited_at(), timestamp_at(1));
         assert_eq!(visit.message().shown_at(), timestamp_at(1));
@@ -220,14 +221,14 @@ mod tests {
     fn each_language_has_the_metrics_of_its_own_text() {
         let tag = |s: &str| s.parse::<LanguageTag>().unwrap();
         let texts = LangMap::new([
-            (tag("en"), "Hello".to_owned()),
-            (tag("ja"), "こんにちは世界".to_owned()),
+            (tag("en"), MarkedText::from("Hello")),
+            (tag("ja"), MarkedText::from("こんにちは世界")),
         ])
         .unwrap();
         let state = ShownMessage::new(false, EvaluatedTexts::Multilingual(texts), timestamp_at(1));
         for (lang, text) in [("en", "Hello"), ("ja", "こんにちは世界"), ("fr", "Hello")] {
             let (shown, metrics) = state.text(&tag(lang));
-            assert_eq!(shown, text, "{lang}");
+            assert_eq!(shown.text(), text, "{lang}");
             assert_eq!(metrics, TextMetrics::of(text), "{lang}");
         }
     }

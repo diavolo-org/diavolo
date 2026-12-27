@@ -1,6 +1,7 @@
 use super::ParseDialogueError;
 use super::de::{locate, strict};
 use super::dialogue_name::DialogueName;
+use super::emphases::{Emphases, EmphasisName};
 use super::events::{Event, EventName, Events};
 use super::format_version::{self, FormatVersion};
 use super::imports::{self, DeclaredEvent, Imports};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::str::FromStr;
 
-/// A declaration file (`<name>.dialogue.d.yml`): events and types for dialogue files to import,
+/// A declaration file (`<name>.dialogue.d.yml`): events, types and kinds of emphasis for dialogue files to import,
 /// and nothing to play. Always valid, as a [`Dialogue`](crate::Dialogue) is.
 ///
 /// A dialogue file imports it by itself. A game reads one to check that it handles the events
@@ -60,6 +61,12 @@ pub struct Declarations {
         skip_serializing_if = "Events::is_empty"
     )]
     events: Events,
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Emphases::is_empty"
+    )]
+    emphases: Emphases,
 }
 
 impl Declarations {
@@ -151,6 +158,16 @@ impl Declarations {
     /// The events it declares (`events`), in the order they are written.
     pub fn events(&self) -> &Events {
         &self.events
+    }
+
+    /// The kinds of emphasis it declares (`emphases`), in the order they are written.
+    pub fn emphases(&self) -> &Emphases {
+        &self.emphases
+    }
+
+    /// The kinds of emphasis of the file and of all it imports, each once.
+    pub fn all_emphases(&self) -> Vec<&EmphasisName> {
+        imports::all_emphases(&self.emphases, &self.imports)
     }
 
     /// The event `name` refers to in this file.

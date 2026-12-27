@@ -1,7 +1,9 @@
+use super::marked::to_terminal_text;
 use super::{App, AwaitedEvent, display_event};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Stylize;
+use ratatui::text::Text;
 use ratatui::widgets::{Block, Borders, Paragraph, StatefulWidget, Widget, Wrap};
 
 impl Widget for &mut App {
@@ -15,7 +17,8 @@ impl Widget for &mut App {
                 .map(|a| a.name().to_string())
                 .or_else(|| v.is_system_message().then(|| "System".to_string()))
         });
-        let message = view.and_then(|v| v.message()).map(str::to_string);
+        let message = (view.and_then(|v| v.as_message()))
+            .map(|m| to_terminal_text(m.marked_text(), m.visible_str().len()));
 
         let answer_lines = self.answer_lines();
         let [name_area, dialogue_area, answer_area, log_area, help_area] = Layout::vertical(
@@ -46,7 +49,7 @@ impl Widget for &mut App {
             self.render_name(name_area, name, buf);
         }
 
-        if let Some(message) = &message {
+        if let Some(message) = message {
             self.render_message(message_area, message, buf);
         }
 
@@ -74,7 +77,7 @@ impl App {
         Widget::render(paragraph.block(block), area, buf);
     }
 
-    fn render_message(&self, area: Rect, message: &str, buf: &mut Buffer) {
+    fn render_message(&self, area: Rect, message: Text<'_>, buf: &mut Buffer) {
         let block = Block::new()
             .borders(Borders::ALL)
             .title_alignment(Alignment::Left)
@@ -126,6 +129,7 @@ impl App {
     fn render_selectable(&mut self, area: Rect, buf: &mut Buffer) {
         use ratatui::style::{Color, Modifier, Style};
         use ratatui::widgets::{List, ListItem};
+        const DISABLED_STYLE: Style = Style::new().fg(Color::DarkGray);
         const SELECTED_STYLE: Style = Style::new().bg(Color::White).add_modifier(Modifier::BOLD);
 
         let block = Block::new()
@@ -137,9 +141,17 @@ impl App {
             None => Widget::render(block, area, buf),
             Some(selectable_list) => {
                 let items = selectable_list
-                    .texts()
+                    .marked_texts()
                     .into_iter()
-                    .map(|text| ListItem::new(text.to_string()))
+                    .enumerate()
+                    .map(|(index, text)| {
+                        let item = ListItem::new(to_terminal_text(text, text.text().len()));
+                        if selectable_list.is_enabled(index) {
+                            item
+                        } else {
+                            item.style(DISABLED_STYLE)
+                        }
+                    })
                     .collect::<Vec<_>>();
 
                 self.list_state.select(selectable_list.selected());
@@ -151,7 +163,7 @@ impl App {
 
     fn render_log(&mut self, area: Rect, buf: &mut Buffer) {
         use ratatui::style::{Color, Style};
-        use ratatui::text::{Line, Span, Text};
+        use ratatui::text::{Line, Span};
 
         let logs = self.log_collector.get_logs();
         let log_count = logs.len();

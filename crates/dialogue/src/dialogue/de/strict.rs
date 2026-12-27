@@ -1,7 +1,9 @@
 //! Deserializing helpers that read only what the schema allows, where serde alone reads more.
 
+use indexmap::IndexMap;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess};
 use std::fmt;
+use std::hash::Hash;
 use std::marker::PhantomData;
 
 /// For an optional field (`#[serde(default, deserialize_with = "strict::some")]`): a key that
@@ -25,6 +27,30 @@ where
     Option::<T>::deserialize(deserializer)?.ok_or_else(|| {
         de::Error::custom("a key that is written must have a value: leave the key out instead")
     })
+}
+
+/// [`some`] for a map under the key `place`, each of its values included: `potion:` with no value
+/// is an error too, as the schema says, and `instead` tells what to write.
+pub(crate) fn some_map<'de, D, K, V>(
+    deserializer: D,
+    place: &str,
+    instead: &str,
+) -> Result<Option<IndexMap<K, V>>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de> + Eq + Hash + fmt::Display,
+    V: Deserialize<'de>,
+{
+    let map: IndexMap<K, Option<V>> = not_null(deserializer)?;
+    map.into_iter()
+        .map(|(key, value)| match value {
+            Some(value) => Ok((key, value)),
+            None => Err(de::Error::custom(format!(
+                "'{place}.{key}' must have a value: {instead}"
+            ))),
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// [`not_null`] as a seed, for a value read by hand with `MapAccess::next_value_seed`.

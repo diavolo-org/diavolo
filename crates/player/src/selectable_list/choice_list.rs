@@ -1,4 +1,5 @@
 use diavolo::ChoiceItem as ViewItem;
+use diavolo::MarkedText;
 use diavolo::dialogue::ItemKey;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,7 +20,11 @@ impl<'a> FromIterator<&'a ViewItem> for ChoiceList {
     fn from_iter<T: IntoIterator<Item = &'a ViewItem>>(iter: T) -> Self {
         let items = iter
             .into_iter()
-            .map(|item| ChoiceItem::new(item.key().clone(), item.text().to_owned()))
+            .map(|item| ChoiceItem {
+                key: item.key().clone(),
+                text: item.marked_text().clone(),
+                enabled: item.is_enabled(),
+            })
             .collect::<Vec<_>>();
 
         Self { items }
@@ -29,15 +34,22 @@ impl<'a> FromIterator<&'a ViewItem> for ChoiceList {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceItem {
     pub key: ItemKey,
-    text: String,
+    text: MarkedText,
+    enabled: bool,
 }
 
 impl ChoiceItem {
-    fn new(key: ItemKey, text: String) -> Self {
-        Self { key, text }
+    pub fn text(&self) -> &str {
+        self.text.text()
     }
 
-    pub fn text(&self) -> &str {
+    /// The item's text with what its tags say about its parts.
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
+    }
+
+    /// Whether it can be selected. One that cannot is there to be shown as such, e.g. grayed out.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 }

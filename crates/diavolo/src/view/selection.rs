@@ -1,3 +1,4 @@
+use crate::marked_text::MarkedText;
 use crate::visit::TotalRange;
 use crate::visit::selection::SelectionLimits;
 use dialogue::{ItemKey, QuantityRange};
@@ -27,13 +28,13 @@ pub(crate) enum SelectionStatus {
 #[derive(Debug, PartialEq, Clone)]
 pub struct SelectionItem {
     key: ItemKey,
-    text: String,
+    text: MarkedText,
     quantity: i64,
     range: QuantityRange,
 }
 
 impl SelectionItem {
-    pub(crate) fn new(key: ItemKey, text: String, quantity: i64, range: QuantityRange) -> Self {
+    pub(crate) fn new(key: ItemKey, text: MarkedText, quantity: i64, range: QuantityRange) -> Self {
         Self {
             key,
             text,
@@ -48,6 +49,11 @@ impl SelectionItem {
 
     /// The item's text, in the dialogue's language.
     pub fn text(&self) -> &str {
+        self.text.text()
+    }
+
+    /// The item's text with what its tags say about its parts.
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
     }
 
@@ -232,7 +238,7 @@ mod tests {
         let items = items
             .iter()
             .map(|(key, quantity, range)| {
-                SelectionItem::new(key.parse().unwrap(), key.to_string(), *quantity, *range)
+                SelectionItem::new(key.parse().unwrap(), (*key).into(), *quantity, *range)
             })
             .collect();
         let limits = SelectionLimits {

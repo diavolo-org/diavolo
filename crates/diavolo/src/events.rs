@@ -341,7 +341,7 @@ mod tests {
         }
 
         // The dialogue's time goes on.
-        runner.advance_time(Duration::from_secs(3));
+        runner.advance_time(Duration::from_secs(3)).unwrap();
         runner.update_view();
         assert_eq!(runner.view(), &waiting);
 

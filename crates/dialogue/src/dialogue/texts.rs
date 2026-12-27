@@ -1,60 +1,68 @@
 mod lang_map;
 mod lookup;
+mod markup;
 mod text;
 
 pub use lang_map::{LangMap, LangMapError, LangTexts, LangTextsError, fallback_language};
 pub use lookup::{lookup, lookup_ranges};
+pub use markup::{Markup, MarkupNode, ParseMarkupError};
 pub use text::{LiteralText, ParseTextError, TemplateText, Text};
 
 use language_tags::LanguageTag;
 use serde::de::{self, value::MapAccessDeserializer};
 use serde::{Deserialize, Serialize};
+use std::fmt::Display;
+use std::marker::PhantomData;
+use std::str::FromStr;
 
 /// What is shown where a text is expected: one text for every language, or a text per language.
+/// A text is a [`Text`], or a [`Markup`] where it may have tags.
 #[derive(Debug, PartialEq, Clone, Serialize)]
 #[serde(untagged)]
-pub enum Texts {
+pub enum Texts<T = Text> {
     /// One text, shown whatever the language (`message: Hello`).
-    Universal(Text),
+    Universal(T),
     // allow-non-english: shows a multilingual text
     /// A text per language (`message: {en: Hello, ja: こんにちは}`).
-    Multilingual(LangTexts),
+    Multilingual(LangMap<T>),
 }
 
 /// Written by hand rather than with `#[serde(untagged)]`, which drops why each variant failed
 /// and reports only that none matched: one bad language tag would hide which one it was.
 /// A string is one text; a map is read as [`LangTexts`], and its error is passed on as is.
-impl<'de> Deserialize<'de> for Texts {
+impl<'de, T> Deserialize<'de> for Texts<T>
+where
+    T: Deserialize<'de> + FromStr<Err: Display>,
+{
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        struct Visitor;
+        struct Visitor<T>(PhantomData<T>);
 
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Texts;
+        impl<'de, T> de::Visitor<'de> for Visitor<T>
+        where
+            T: Deserialize<'de> + FromStr<Err: Display>,
+        {
+            type Value = Texts<T>;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
                 formatter.write_str("a text, or a map of language tags to texts")
             }
 
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                self.visit_string(v.to_owned())
-            }
-
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Text::parse(v).map(Texts::Universal).map_err(E::custom)
+                v.parse().map(Texts::Universal).map_err(E::custom)
             }
 
             fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
             where
                 A: de::MapAccess<'de>,
             {
-                LangTexts::deserialize(MapAccessDeserializer::new(map)).map(Texts::Multilingual)
+                LangMap::deserialize(MapAccessDeserializer::new(map)).map(Texts::Multilingual)
             }
         }
 
-        deserializer.deserialize_any(Visitor)
+        deserializer.deserialize_any(Visitor(PhantomData))
     }
 }
 
@@ -64,13 +72,19 @@ impl From<Text> for Texts {
     }
 }
 
-impl From<LangTexts> for Texts {
-    fn from(lang_texts: LangTexts) -> Self {
+impl From<Markup> for Texts<Markup> {
+    fn from(markup: Markup) -> Self {
+        Texts::Universal(markup)
+    }
+}
+
+impl<T> From<LangMap<T>> for Texts<T> {
+    fn from(lang_texts: LangMap<T>) -> Self {
         Texts::Multilingual(lang_texts)
     }
 }
 
-impl Texts {
+impl<T> Texts<T> {
     /// The text to show for `lang`. There always is one:
     ///
     /// - [`Universal`](Texts::Universal): its text, whatever `lang` is.
@@ -78,7 +92,7 @@ impl Texts {
     ///   one found for `lang` (`en-US` finds `en`, `iw` finds `he`); failing that, the English
     ///   one, and without English the text of the language first in tag order, so a missing
     ///   translation shows another language rather than nothing.
-    pub fn get(&self, lang: &LanguageTag) -> &Text {
+    pub fn get(&self, lang: &LanguageTag) -> &T {
         match self {
             Texts::Universal(text) => text,
             Texts::Multilingual(lang_texts) => lang_texts.get_or_fallback(lang),

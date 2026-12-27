@@ -55,6 +55,7 @@ impl Runner {
                 }
                 View::Input(_) => return Err(Rejection::NotSubmitted.into()),
                 View::Await { .. } => return Err(Rejection::Awaiting.into()),
+                View::Wait => return Err(Rejection::Waiting.into()),
             }
         }
 
@@ -126,8 +127,12 @@ impl Runner {
             if choice.is_expired() {
                 return Err(Rejection::Expired.into());
             }
-            if choice.item(choice_key).is_none() {
-                return Err(Rejection::UnknownChoice(choice_key.clone()).into());
+            match choice.item(choice_key) {
+                None => return Err(Rejection::UnknownChoice(choice_key.clone()).into()),
+                Some(item) if !item.is_enabled() => {
+                    return Err(Rejection::DisabledChoice(choice_key.clone()).into());
+                }
+                Some(_) => {}
             }
 
             let now = data.clock.now();

@@ -40,7 +40,7 @@
       "additionalProperties": { "$ref": "#/$defs/paramVar" }
     },
     "imports": {
-      "description": "Dialogue files and declaration files whose nodes, events and types this file uses, as `<import>.<name>`. An imported dialogue has no top-level `params`, and no more actors than this one; files must not import each other in a cycle. Both are checked by the parser.",
+      "description": "Dialogue files and declaration files whose nodes, events, types and kinds of emphasis this file uses, as `<import>.<name>`. An imported dialogue has no top-level `params`, and no more actors than this one; files must not import each other in a cycle. Both are checked by the parser.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/importName" },
       "additionalProperties": { "$ref": "#/$defs/importPath" }
@@ -56,6 +56,12 @@
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/eventName" },
       "additionalProperties": { "$ref": "#/$defs/event" }
+    },
+    "emphases": {
+      "description": "Kinds of emphasis the texts use by name (`<em kind=danger>`). Every kind used must be declared here, or in an import whose name it starts with (`game.danger`): checked by the parser.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/emphasisName" }
     },
     "nodes": {
       "description": "Map of node name to the node. Execution starts at `main`, which takes no params, and may change every `mut` param without `mutates`.",
@@ -161,6 +167,7 @@
         { "$ref": "#/$defs/callLine" },
         { "$ref": "#/$defs/emitLine" },
         { "$ref": "#/$defs/awaitLine" },
+        { "$ref": "#/$defs/waitLine" },
         { "$ref": "#/$defs/returnLine" },
         { "$ref": "#/$defs/exitLine" }
       ]
@@ -168,6 +175,11 @@
 
     "nodeKey": {
       "description": "Name of a node. Starts with an ASCII letter or `_`, and contains only ASCII letters, digits and `_`.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "emphasisName": {
+      "description": "Name of a kind of emphasis.",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
@@ -310,12 +322,22 @@
           "oneOf": [
             { "$ref": "#/$defs/choiceTexts" },
             {
-              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique) and `text` (a string, or an object of language tag to string), and no other property. `options.default`, if written, must be one of the keys.",
+              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `enabled` (a boolean: whether it can be selected). At least one must be enabled, and `options.default`, if written, must be the key of such a one. `options.items` cannot be written with it.",
               "$ref": "#/$defs/jsCode"
             }
           ]
         },
         "options": { "$ref": "#/$defs/choiceOptions" }
+      },
+      "if": {
+        "required": ["choice"],
+        "properties": { "choice": { "type": "string" } }
+      },
+      "then": {
+        "description": "Items from an expression are known only when the line is reached: `options.items`, which names them, cannot be written.",
+        "properties": {
+          "options": { "not": { "required": ["items"] } }
+        }
       }
     },
     "selectionLine": {
@@ -484,6 +506,21 @@
         }
       }
     },
+    "waitLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wait"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "wait": {
+          "description": "Seconds until the dialogue goes on by itself, from 0.001 and less than 2^64. Fast-forward shortens it; nothing else the player does ends it.",
+          "type": "number",
+          "minimum": 0.001,
+          "exclusiveMaximum": 18446744073709551616
+        }
+      }
+    },
     "returnLine": {
       "type": "object",
       "additionalProperties": false,
@@ -524,7 +561,7 @@
     },
 
     "texts": {
-      "description": "A text, or texts keyed by BCP 47 language tag.",
+      "description": "A text, or texts keyed by BCP 47 language tag. In a message, the items of a choice or a selection and the responses of a confirm, tags say what a part of it is: <em>...</em>, or <em kind=...>...</em> for a kind declared under `emphases`, and <ruby reading=...>...</ruby>, and in a message <pause seconds=0.5>. Write \\< for a < before a letter that begins no tag.",
       "oneOf": [
         { "$ref": "#/$defs/text" },
         {
@@ -582,6 +619,10 @@
           "description": "Actor IDs of the listeners.",
           "type": "array",
           "items": { "$ref": "#/$defs/u8" }
+        },
+        "data": {
+          "description": "The host's own data about the message, such as the voice to play: any JSON under any keys. It is given to the host as written, and `${...}` in it is not evaluated.",
+          "type": "object"
         }
       }
     },
@@ -686,8 +727,27 @@
           "description": "A message shown with the choices. Its text goes under `texts`.",
           "$ref": "#/$defs/optionsMessage"
         },
+        "items": {
+          "description": "When some items are shown and can be selected, by key. Each key must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/itemKey" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "if": {
+                "description": "JavaScript expression evaluated each time the line is reached. The item is shown if it is `true` and left out if it is `false`; any other value is an error.",
+                "$ref": "#/$defs/jsCode"
+              },
+              "enabled": {
+                "description": "JavaScript expression evaluated each time the line is reached, for an item that is shown. The item can be selected if it is `true` and is only shown if it is `false`; any other value is an error.",
+                "$ref": "#/$defs/jsCode"
+              }
+            }
+          }
+        },
         "default": {
-          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1'), and have no condition in `items`. Without it, the first item that can be selected is.",
           "$ref": "#/$defs/itemKey"
         },
         "timeout": {

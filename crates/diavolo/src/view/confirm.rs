@@ -1,4 +1,5 @@
 use super::message::MessageView;
+use crate::marked_text::MarkedText;
 
 /// A confirm line as shown: its message, the texts of its two responses, and the answer.
 #[derive(Debug, PartialEq, Clone)]
@@ -12,22 +13,32 @@ pub struct ConfirmView {
 /// The texts of a confirm's two responses (`responses`), in the dialogue's language.
 #[derive(Debug, PartialEq, Clone)]
 pub struct ConfirmResponses {
-    yes: String,
-    no: String,
+    yes: MarkedText,
+    no: MarkedText,
 }
 
 impl ConfirmResponses {
-    pub(crate) fn new(yes: String, no: String) -> Self {
+    pub(crate) fn new(yes: MarkedText, no: MarkedText) -> Self {
         Self { yes, no }
     }
 
     /// The text of the response that approves.
     pub fn yes(&self) -> &str {
+        self.yes.text()
+    }
+
+    /// [`ConfirmResponses::yes`] with what its tags say about its parts.
+    pub fn yes_marked_text(&self) -> &MarkedText {
         &self.yes
     }
 
     /// The text of the response that declines.
     pub fn no(&self) -> &str {
+        self.no.text()
+    }
+
+    /// [`ConfirmResponses::no`] with what its tags say about its parts.
+    pub fn no_marked_text(&self) -> &MarkedText {
         &self.no
     }
 }

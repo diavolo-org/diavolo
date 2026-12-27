@@ -1,3 +1,4 @@
+use diavolo::MarkedText;
 use diavolo::SelectionItem as ViewItem;
 use diavolo::dialogue::ItemKey;
 
@@ -34,7 +35,7 @@ impl<'a> FromIterator<&'a ViewItem> for SelectionList {
             .into_iter()
             .map(|item| SelectionItem {
                 key: item.key().clone(),
-                text: item.text().to_owned(),
+                text: item.marked_text().clone(),
                 quantity: item.quantity(),
                 min_quantity: item.range().min,
                 max_quantity: item.range().max,
@@ -49,7 +50,7 @@ impl<'a> FromIterator<&'a ViewItem> for SelectionList {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionItem {
     pub key: ItemKey,
-    text: String,
+    text: MarkedText,
     quantity: i64,
     min_quantity: i64,
     max_quantity: i64,
@@ -57,6 +58,11 @@ pub struct SelectionItem {
 
 impl SelectionItem {
     pub fn text(&self) -> &str {
+        self.text.text()
+    }
+
+    /// The item's text with what its tags say about its parts.
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
     }
 

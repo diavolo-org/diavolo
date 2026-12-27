@@ -225,9 +225,12 @@ pub enum Rejection {
     /// A choice has already been selected.
     #[error("a choice is already selected")]
     AlreadySelected,
-    /// The key is not one of the choice's items.
+    /// The key is not one of the choice's items, or of one that is not shown.
     #[error("'{0}' is not one of the choice's items")]
     UnknownChoice(ItemKey),
+    /// The item is shown, but cannot be selected.
+    #[error("the choice's item '{0}' is not enabled")]
+    DisabledChoice(ItemKey),
     /// The choice's time ran out, and its default was picked.
     #[error("the choice has expired")]
     Expired,
@@ -244,6 +247,9 @@ pub enum Rejection {
     /// player.
     #[error("the dialogue is waiting for an event to be completed")]
     Awaiting,
+    /// The dialogue waits for time to pass (a `wait` line), not for the player.
+    #[error("the dialogue is waiting for time to pass")]
+    Waiting,
     /// The event has already been completed, or its line has sent another one since.
     #[error("the event is not one to complete any more")]
     UnknownEvent,
