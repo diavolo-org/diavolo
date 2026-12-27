@@ -1,7 +1,7 @@
 mod call;
 mod choice;
+mod compute;
 mod confirm;
-mod eval;
 mod event_call;
 mod exit;
 mod goto;
@@ -11,12 +11,13 @@ mod items;
 mod message;
 mod r#return;
 mod selection;
+mod set;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, Timeout};
+pub use compute::Compute;
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
 pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
-pub use eval::Eval;
 pub use event_call::EventCall;
 pub use exit::{Exit, ExitValue};
 pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
@@ -34,6 +35,7 @@ pub use selection::{
     ItemQuantity, MAX_QUANTITY, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
     Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, TotalQuantity,
 };
+pub use set::{Set, SetError};
 
 use std::fmt;
 
@@ -49,7 +51,10 @@ pub enum LineType {
     Selection(Box<Selection>),
     /// Boxed, as a selection is.
     Input(Box<Input>),
-    Eval(Eval),
+    /// Changes params.
+    Set(Set),
+    /// Keeps the value of an expression, as the line's `value`.
+    Compute(Compute),
     Goto(Goto),
     Call(Call),
     /// Sends an event to the host and goes on.
@@ -68,7 +73,8 @@ impl LineType {
             LineType::Choice(_) => LineKind::Choice,
             LineType::Selection(_) => LineKind::Selection,
             LineType::Input(_) => LineKind::Input,
-            LineType::Eval(_) => LineKind::Eval,
+            LineType::Set(_) => LineKind::Set,
+            LineType::Compute(_) => LineKind::Compute,
             LineType::Goto(_) => LineKind::Goto,
             LineType::Call(_) => LineKind::Call,
             LineType::Emit(_) => LineKind::Emit,
@@ -104,7 +110,8 @@ pub enum LineKind {
     Choice,
     Selection,
     Input,
-    Eval,
+    Set,
+    Compute,
     Goto,
     Call,
     Emit,
@@ -115,13 +122,14 @@ pub enum LineKind {
 
 impl LineKind {
     /// Every kind, in the order error messages list them.
-    pub const ALL: [LineKind; 12] = [
+    pub const ALL: [LineKind; 13] = [
         LineKind::Message,
         LineKind::Confirm,
         LineKind::Choice,
         LineKind::Selection,
         LineKind::Input,
-        LineKind::Eval,
+        LineKind::Set,
+        LineKind::Compute,
         LineKind::Goto,
         LineKind::Call,
         LineKind::Emit,
@@ -138,7 +146,8 @@ impl LineKind {
             LineKind::Choice => "choice",
             LineKind::Selection => "selection",
             LineKind::Input => "input",
-            LineKind::Eval => "eval",
+            LineKind::Set => "set",
+            LineKind::Compute => "compute",
             LineKind::Goto => "goto",
             LineKind::Call => "call",
             LineKind::Emit => "emit",

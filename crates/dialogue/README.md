@@ -79,7 +79,7 @@ nodes:
         color: "#ffcc00"
         size: 28
       listeners: [0]
-  - eval: visits += 1
+  - set: { visits: visits + 1 }
   - if: visits > 1
     owner: 1
     message:
@@ -149,10 +149,10 @@ nodes:
     call: pay
     args:
       amount: '50 * (lines.cart.quantities.potion ?? 0) + 200 * (lines.cart.quantities.ether ?? 0) + 10 * (lines.cart.quantities.herb ?? 0)'
-  - eval: |
-      for (const [key, count] of Object.entries(lines.cart.quantities)) {
-        inventory[key] = (inventory[key] ?? 0) + count;
-      }
+  - set:
+      inventory.potion: (inventory.potion ?? 0) + (lines.cart.quantities.potion ?? 0)
+      inventory.ether: (inventory.ether ?? 0) + (lines.cart.quantities.ether ?? 0)
+      inventory.herb: (inventory.herb ?? 0) + (lines.cart.quantities.herb ?? 0)
   - owner: 1
     message:
       en: Thank you! You have ${lines.paid.returned}G left.
@@ -163,7 +163,7 @@ nodes:
     params:
       amount: integer
     lines:
-    - eval: gold -= params.amount
+    - set: { gold: gold - params.amount }
     - emit: play_sound
       args:
         sound: '"coin"'
@@ -178,7 +178,7 @@ nodes:
   - if: lines.board.selected === "back"
     return: null
   - id: chosen
-    eval: quests.find(q => q.id === lines.board.selected)
+    compute: quests.find(q => q.id === lines.board.selected)
   - id: accept
     owner: 0
     confirm:
@@ -261,7 +261,7 @@ Each param is declared as `<name>: [mut ]<type>`. The host gives each one a valu
 | `map<T>` | object whose values are of type `T`, under keys the value decides |
 | a type declared under `types`, such as `Quest`, or in an [import](#imports), such as `game.Quest` | object with the fields of the type |
 
-Every declared param is required. Params are exposed to expressions as global variables. Only `mut` params can be assigned (e.g. in `eval`); assigning to an immutable param has no effect.
+Every declared param is required. Params are exposed to expressions as global variables. The dialogue can change only `mut` params, and only with a [`set`](#set) line.
 
 Since a param is a global variable, its name must follow the rule for [names](#names) and not be already taken: not a reserved word (`if`, `class`, `let`, ...), not a global defined by the runner (`lines`, `self`, `prev`, `next`, `actors`, `params`, `realtime`) and not a built-in global (`Date`, `Math`, `undefined`, ...).
 
@@ -281,7 +281,7 @@ params:
   bag: map<integer>
 ```
 
-A value is checked down to its fields when the host gives it and when the dialogue assigns it:
+A value is checked down to its fields when the host gives it and when the dialogue sets it:
 
 - A record has every field that is not optional, and no other. `null` is no value of any type: leave an optional field out instead, and it is then absent (`quest.due` is `undefined`).
 - The keys of a map follow the rule for [names](#names): `potion` is a key, but `"1"` or `"a b"` are not.
@@ -291,30 +291,15 @@ An error says where in the value it is, as in ``arg 'quests' at [2].reward expec
 
 A record type must be declared, and must not contain itself, through its fields or theirs (`children: list<Tree>` in `Tree`). Neither may a field be `mut`: `mut` is written on a param, for the whole of its value.
 
-In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). Reading a param twice gives the same object.
+In expressions, a list is an array, and a map or a record an object with no prototype, with its keys or fields in the order the host gave them (a record's in the order its type declares them). Reading a param twice gives the same object, unless its value changed in between.
 
-A param that is not `mut` is frozen, down to its values: writing into it (`bag.potion = 1`) has no effect, as assigning it has none.
-
-A `mut` one can be written into, and each write is checked against its type, as an assignment of the whole param is:
+What an expression reads is a frozen copy of the value: writing into it has no effect or throws, and it does not change when the param does. A `mut` param is changed by a [`set`](#set) line, as a whole or one key or field at a time:
 
 ```yaml
-- eval: inventory.potion -= 1
-- eval: player.bag.ether = 3
-- eval: player.quests[0].reward = 20
-- eval: delete inventory.herb
+- set:
+    inventory.potion: inventory.potion - 1
+    player.quests: '[...player.quests, { id: "new", reward: 10 }]'
 ```
-
-- A key of a map can be set or `delete`d. A field of a record can be set, and `delete`d only if it is optional.
-- A list is changed only by assigning a whole new value to the param, or to the field or key that holds it: writing an element or the `length` of a list, `push` and `splice` included, throws. A map or a record in a list can be written into.
-- `Object.defineProperty`, `Object.freeze` and `Object.setPrototypeOf` throw: a value is changed only by assignment.
-- A write that does not fit the type throws, and changes nothing.
-
-```yaml
-- eval: player.quests = [...player.quests, { id: "new", reward: 10 }]
-- eval: quests = quests.filter(q => q.id !== "done")
-```
-
-An object read from a `mut` param always shows the param's current value there, even after the param is assigned a new value. The host is told of a change with the whole new value of the param, even when only one of its values was written.
 
 ### Node params
 
@@ -382,7 +367,7 @@ nodes:
     call: shop.buy
     args:
       gold: gold
-  - eval: gold -= lines.bought.returned
+  - set: { gold: gold - lines.bought.returned }
 ```
 
 - A path is relative to the file it is written in, with `/` on every system, and names the whole file, extension included.
@@ -393,7 +378,7 @@ nodes:
 An imported file is a [declaration file](#declaration-files) if it has no `nodes`, and otherwise a dialogue file like any other, which can also be played alone:
 
 - Any of its nodes can be called, `main` too.
-- A node sees its own file and nothing of the one that calls it: its own nodes, `lines`, `types` and `imports`, and none of the caller's params or of the variables its scripts made. What it needs is given as `args`, and what it decides comes back with `return`: so it cannot change the `mut` params of the caller.
+- A node sees its own file and nothing of the one that calls it: its own nodes, `lines`, `types` and `imports`, and none of the caller's params. What it needs is given as `args`, and what it decides comes back with `return`: so it cannot change the `mut` params of the caller.
 - It must have no top-level `params`, as nobody would give them values. Give its nodes [params](#node-params) instead.
 - Actors are shared: `owner: 1` is the same actor in both files. Its `actor.count` must not be above that of the file that imports it.
 - Imported from several files, it is still one: `visited_count` of its lines counts the calls from everywhere.
@@ -436,7 +421,8 @@ Every line has exactly one of these keys, which decides its type:
 | `selection` | Shows items to select any number of, and waits for them to be committed. | `options` |
 | `confirm` | Asks a yes/no question. | `owner`, `options` |
 | `input` | Asks the player for a text, and waits for the answer. | `owner`, `options` |
-| `eval` | Runs a JavaScript statement. | |
+| `set` | Gives `mut` params new values. | |
+| `compute` | Evaluates an expression once, and keeps its value for later lines. | |
 | `goto` | Jumps to a line in the current node. | |
 | `call` | Calls another node. | `args` |
 | `emit` | Sends an event to the game, and goes on. | `args` |
@@ -624,7 +610,7 @@ Choosing what to take on a journey, whom to bring along, which evidence to prese
 Games usually build these as screens of their own, apart from the dialogue, for they need their own layout and their own data. Yet to the player, the shopkeeper's greeting, the purchase and "not enough gold" are one conversation. A selection line keeps them together, and splits the work this way:
 
 - **The dialogue decides what is asked**: the items, how many of each may be taken (`quantity`), how many in all (`min`, `max`, `quantity.total`), and which answers are refused (`valid`). The runner keeps the state and enforces these rules, so every host gets them right the same way.
-- **The game carries the answer out, and draws it**: a commit only records the answer, as `lines.<id>.selected` and `lines.<id>.quantities`. Changing the inventory or the gold is up to later lines (`eval`) or the host. How the items look (a list, a grid, icons, prices) is up to the host too, which reads them from the view.
+- **The game carries the answer out, and draws it**: a commit only records the answer, as `lines.<id>.selected` and `lines.<id>.quantities`. Changing the inventory or the gold is up to later lines (`set`) or the host. How the items look (a list, a grid, icons, prices) is up to the host too, which reads them from the view.
 
 #### Quantities
 
@@ -806,14 +792,41 @@ These limit what can be answered at all. They are not for telling a right answer
 - `numeric` often has no minus sign: use `text` when an answer may be negative.
 - `inputmode`'s `search` and `none` are left out: one is about the key that submits, the other about a host that draws its own keyboard.
 
-### `eval`
+### `set`
 
-Runs the value as a JavaScript script (not a template). It may hold several statements.
+Gives [`mut` params](#params) new values. It is a map of what to set to its new value, which is a JavaScript expression (a string), or a number or a boolean as it is:
 
 ```yaml
-- eval: score += 10
-- eval: 'gold -= 30; bought = true'
+- set:
+    gold: gold - 30
+    visited: true
+    player.bag.ether: 3
 ```
+
+- What is set is a param, or a key or a field in one: `player.bag.ether` is the key `ether` of the map `bag` of the param `player`. The names are fixed: where only an expression can tell the key, set the whole map, as in ``bag: '({ ...bag, [item]: 1 })'``.
+- **A list is set only as a whole**, and nothing in it by itself: `quests: '[...quests, { id: "new", reward: 10 }]'` adds to one, and `quests: quests.filter(q => q.id !== "done")` takes from one.
+- To take away a key of a map or an optional field, set what holds it to a value without it.
+- A string value is an expression, as in `return`: write a text as `'"Alice"'`.
+- **Every value is evaluated before any is set**: `{ a: b, b: a }` swaps the two, and the order they are written in does not matter. Since one cannot see the other's new value, two of them may not overlap, such as `player` and `player.name`.
+- **Either all are set or none**. It is an error, and nothing is set, if a value does not fit its [type](#params), or if there is nothing to set it in: `bags.a.potion` needs `bags` to have an `a` already, while `bags.a` does not.
+- The host is told of each param that changed once, with its whole new value.
+
+Neither the params of a node (`params`) nor anything of the lines can be set.
+
+### `compute`
+
+Evaluates a JavaScript expression when the line is run, and keeps its value as `lines.<id>.value`. The line must have an `id`:
+
+```yaml
+- id: damage
+  compute: Math.max(1, params.attack - defense) + Math.floor(Math.random() * 3)
+- message: ${lines.damage.value} damage!
+- set: { hp: hp - lines.damage.value }
+```
+
+Use it for what must not be evaluated again, such as a random number or a value from before a param changes, and to give a long expression a name. Like every property of `lines`, the value is seen only in the same node, and each visit gives a new one.
+
+The value is a copy, taken when the line is run and frozen. It must be data: a string, a number, a boolean, `null`, `undefined`, a `bigint`, a `Temporal` value, or arrays and plain objects of these. A function, a `Date`, a `Map` or a promise is an error, as is an object that holds itself.
 
 ### `goto`
 
@@ -928,16 +941,23 @@ JavaScript is evaluated in these places:
 | Where | How |
 |---|---|
 | Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
-| `eval` | The whole value is a JavaScript script: any statements |
+| `if`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
 
-An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. A script may hold any statements; its value is that of the last one. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
+An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
+
+An expression gives a value and changes nothing: only `set` lines change the state of a dialogue. So these are errors when the dialogue is parsed, in any expression and any `${...}`:
+
+- Assignments (`a = 1`, `a += 1`, `a++`) and `delete`.
+- Functions with a body of statements: `function`, methods, getters, and arrow functions written with `{ }`. An arrow function that is one expression can be used, as in `quests.filter(q => q.open)`.
+- Classes.
+
+`eval` and `Function` throw, as code in a string cannot be checked. A `fetch` or a timer does not exist: what takes time or comes from outside is asked of the game with an [event](#emit-and-await).
 
 These globals are available:
 
 | Global | Description |
 |---|---|
-| each of the dialogue's params | Its value. Writable if declared `mut`. |
+| each of the dialogue's params | Its value, read-only. A [`set`](#set) line changes it if it is declared `mut`. |
 | `params` | The current node's params, by name (`params.name`). Read-only. |
 | `lines` | Lines of the current node, by index (`lines[0]`) and by `id` (`lines.choice_a`). |
 | `self` | The current line. |
@@ -962,7 +982,7 @@ Each line object has:
 | `selected_at` | `selection` | `Temporal.Instant` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
 | `value` | `input` | The answer, a string. |
-| `value` | `eval` | Value of the script on the last visit: that of its last statement. |
+| `value` | `compute` | Value of the expression on the last visit, frozen. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
 | `args` | `call` | The value each param of the called node got on the last visit, as in its `params`: read-only, in the order the node declares them, `{}` if it takes none. |
@@ -1014,7 +1034,9 @@ Parsing fails when:
 - A `call` value that is not a template names no node, or is empty.
 - A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
-- JavaScript code (`if`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `return`, `exit`), or holds a bidirectional control as written.
+- A `set` sets nothing, sets the same thing twice or both a value and something in it (`player` and `player.name`), or sets a param that is not declared or not `mut`, a field its type does not declare, or something in a list or in a value that is no map or record.
+- A `compute` has no `id`.
+- JavaScript code (`if`, `set`, `compute`, `return`, `exit`, `args`, `${...}`) has a syntax error, is not one expression, holds an assignment, a `delete`, a function with a body of statements or a class, or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
 
@@ -1050,7 +1072,8 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
-- JavaScript code has a syntax error, or is not one expression where one belongs.
+- A `set` sets the same thing twice or both a value and something in it, or something that its param's type does not have or that is not `mut`.
+- JavaScript code has a syntax error, is not one expression, or holds an assignment, a `delete`, a function with a body of statements or a class.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
 - Anything about the imported files: that they exist and can be imported, that a name after an import (`shop.buy`) is declared there, and that events of the same name are the same.

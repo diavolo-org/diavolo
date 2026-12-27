@@ -1,6 +1,6 @@
 # diavolo
 
-Runtime for diavolo dialogue scripts. It runs a [`Dialogue`](https://github.com/diavolo-org/diavolo/tree/main/crates/dialogue) line by line and evaluates its JavaScript (texts, `if:`, `eval:`, `call:` …) with [Boa](https://github.com/boa-dev/boa).
+Runtime for diavolo dialogue scripts. It runs a [`Dialogue`](https://github.com/diavolo-org/diavolo/tree/main/crates/dialogue) line by line and evaluates its JavaScript (texts, `if:`, `set:`, `call:` …) with [Boa](https://github.com/boa-dev/boa).
 
 ## Stability
 
@@ -141,7 +141,7 @@ nodes:
 
 ## Args
 
-The values of the params a dialogue declares (`params`), its args, are given as a JSON object when it starts. The dialogue can change the args of `mut` params from JavaScript, and the host can change any arg:
+The values of the params a dialogue declares (`params`), its args, are given as a JSON object when it starts. The dialogue can change the args of `mut` params with `set` lines, and the host can change any arg:
 
 | Method | Description |
 |---|---|

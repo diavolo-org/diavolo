@@ -415,7 +415,8 @@ mod tests {
 
     #[test]
     fn a_result_is_an_error_before_it_is_there() {
-        let mut runner = start("- emit: battle\n- message: hi\n- eval: lines[0].result");
+        let mut runner =
+            start("- emit: battle\n- message: hi\n- id: x\n  compute: lines[0].result");
         runner.update_view();
         runner.dispatch(Action::Skip).unwrap();
         let error = runner.dispatch(Action::Advance).unwrap_err();
@@ -481,7 +482,7 @@ mod tests {
     #[test]
     fn changes_and_events_come_in_order() {
         let mut runner = start(
-            "- eval: gold = 1\n- eval: gold = 2\n- emit: fade\n- eval: gold = 3\n- await: battle\n- eval: gold = 4\n- message: hi",
+            "- set: { gold: 1 }\n- set: { gold: 2 }\n- emit: fade\n- set: { gold: 3 }\n- await: battle\n- set: { gold: 4 }\n- message: hi",
         );
         let outputs = runner.take_outputs();
         let summary: Vec<String> = outputs
@@ -510,7 +511,7 @@ mod tests {
     /// A value the host sets overrides the changes it has not taken yet, before an event too.
     #[test]
     fn args_the_host_sets_are_not_reported() {
-        let mut runner = start("- eval: gold = 1\n- emit: fade\n- message: hi");
+        let mut runner = start("- set: { gold: 1 }\n- emit: fade\n- message: hi");
         runner.set_args(r#"{"gold": 9}"#).unwrap();
         assert!(matches!(
             runner.take_outputs().as_slice(),

@@ -1,6 +1,5 @@
 #![doc = include_str!("../README.md")]
 
-mod arg_proxy;
 mod arg_value;
 mod args_state;
 mod boa_ctx;
@@ -14,6 +13,7 @@ mod files;
 mod input_rules;
 mod playback;
 mod runner;
+mod snapshot;
 mod store;
 mod view;
 mod visit;

@@ -286,18 +286,28 @@ fn valid_cases_are_accepted() {
             "empty maps written as such",
             "types:\n  Empty: {}\nparams: {}\nnodes:\n  main:\n  - call: foo\n    args: {}\n  foo:\n    params: {}\n    lines: []\n".into(),
         ),
-        ("eval", in_main("- eval: score += 1")),
+        (
+            "set",
+            "types:\n  Item: { n: integer, note?: string }\n\
+             params:\n  gold: mut integer\n  met: mut boolean\n  bag: mut map<Item>\n\
+             nodes:\n  main:\n  - set:\n      gold: gold - 30\n      met: true\n\
+             \x20     bag.potion.n: 1\n      bag.ether: '{ n: 1 }'\n"
+                .into(),
+        ),
+        ("compute", in_main("- id: a\n  compute: score * 2")),
+        ("compute number", in_main("- id: a\n  compute: 1.5")),
+        ("compute bool", in_main("- compute: false\n  id: a")),
         ("goto number", in_main("- goto: 0")),
         ("goto id", in_main("- id: top\n  goto: top")),
         ("id with digits", in_main("- id: step2\n  goto: step2")),
-        ("id with _", in_main("- id: _a\n  eval: x")),
-        ("id quoted true", in_main("- id: 'true'\n  eval: x")),
-        ("if quoted true", in_main("- if: 'true'\n  eval: x")),
-        ("if quoted number", in_main("- if: '1 > 0'\n  eval: x")),
+        ("id with _", in_main("- id: _a\n  return: x")),
+        ("id quoted true", in_main("- id: 'true'\n  return: x")),
+        ("if quoted true", in_main("- if: 'true'\n  return: x")),
+        ("if quoted number", in_main("- if: '1 > 0'\n  return: x")),
         ("goto template", in_main("- goto: '${x ? \"a\" : \"b\"}'")),
         ("goto quoted index", in_main("- goto: '0'")),
         // A text with no `${...}` is read once its escapes are resolved.
-        ("goto escaped id", in_main("- id: ab\n  eval: x\n- goto: 'a\\x62'")),
+        ("goto escaped id", in_main("- id: ab\n  return: x\n- goto: 'a\\x62'")),
         ("goto escaped index", in_main("- goto: '\\x30'")),
         ("call", "nodes:\n  main:\n  - call: other\n  other: []\n".into()),
         ("call template", in_main("- call: '${x}'")),
@@ -327,7 +337,7 @@ fn valid_cases_are_accepted() {
         ("return null", in_main("- return: null")),
         ("exit code", in_main("- exit: 255")),
         ("exit expr", in_main("- exit: 'ok ? 0 : 1'")),
-        ("eval string with escaped bidi control", in_main("- eval: 'x = \"\\u202E\"'")),
+        ("return string with escaped bidi control", in_main("- return: 'x + \"\\u202E\"'")),
     ];
     for (name, yaml) in cases {
         assert_both_accept(name, yaml);
@@ -356,7 +366,7 @@ fn invalid_cases_are_rejected() {
             "nodes:\n  main:\n  - call: a b\n  'a b': []\n".into(),
         ),
         ("message empty multi", in_main("- message: {}")),
-        ("id with $", in_main("- id: _a$\n  eval: x")),
+        ("id with $", in_main("- id: _a$\n  return: x")),
         (
             "id in Japanese",
             in_main("- id: 購入確認\n  goto: 購入確認"),
@@ -432,7 +442,11 @@ fn invalid_cases_are_rejected() {
         ("emit a number", in_main("- emit: 1")),
         ("emit and await", in_main("- emit: a\n  await: a")),
         ("options on await", in_main("- await: a\n  options: {}")),
-        ("args on eval", in_main("- eval: x\n  args:\n    a: 1")),
+        (
+            "args on compute",
+            in_main("- id: a\n  compute: x\n  args:\n    a: 1"),
+        ),
+        ("args on set", in_main("- set: { a: 1 }\n  args:\n    a: 1")),
         ("args as a list", in_main("- call: main\n  args: [1]")),
         ("empty arg", in_main("- call: main\n  args:\n    a: ''")),
         (
@@ -606,33 +620,37 @@ fn invalid_cases_are_rejected() {
         // line structure
         ("line not map", in_main("- Hello")),
         ("no line type", in_main("- id: a")),
-        ("if empty", in_main("- if: ''\n  eval: x")),
-        ("if blank", in_main("- if: '  '\n  eval: x")),
-        ("if bool", in_main("- if: true\n  eval: x")),
-        ("if false", in_main("- if: false\n  eval: x")),
-        ("if number", in_main("- if: 1\n  eval: x")),
-        ("if null", in_main("- if: null\n  eval: x")),
-        ("if tilde", in_main("- if: ~\n  eval: x")),
-        ("if list", in_main("- if: [a]\n  eval: x")),
-        ("if map", in_main("- if: {a: 1}\n  eval: x")),
-        ("id bool", in_main("- id: true\n  eval: x")),
-        ("id null", in_main("- id: null\n  eval: x")),
-        ("id empty", in_main("- id: ''\n  eval: x")),
-        ("id numeric", in_main("- id: '1'\n  eval: x")),
-        ("id numeric with plus", in_main("- id: '+1'\n  eval: x")),
-        ("id leading zeros", in_main("- id: '007'\n  eval: x")),
-        ("id negative number", in_main("- id: '-1'\n  eval: x")),
-        ("id starting with digit", in_main("- id: 1a\n  eval: x")),
-        ("id with hyphen", in_main("- id: step-2\n  eval: x")),
-        ("id with space", in_main("- id: a b\n  eval: x")),
-        ("id with dot", in_main("- id: a.b\n  eval: x")),
-        ("id emoji", in_main("- id: '😀'\n  eval: x")),
-        ("id number", in_main("- id: 1\n  eval: x")),
+        ("if empty", in_main("- if: ''\n  return: x")),
+        ("if blank", in_main("- if: '  '\n  return: x")),
+        ("if bool", in_main("- if: true\n  return: x")),
+        ("if false", in_main("- if: false\n  return: x")),
+        ("if number", in_main("- if: 1\n  return: x")),
+        ("if null", in_main("- if: null\n  return: x")),
+        ("if tilde", in_main("- if: ~\n  return: x")),
+        ("if list", in_main("- if: [a]\n  return: x")),
+        ("if map", in_main("- if: {a: 1}\n  return: x")),
+        ("id bool", in_main("- id: true\n  return: x")),
+        ("id null", in_main("- id: null\n  return: x")),
+        ("id empty", in_main("- id: ''\n  return: x")),
+        ("id numeric", in_main("- id: '1'\n  return: x")),
+        ("id numeric with plus", in_main("- id: '+1'\n  return: x")),
+        ("id leading zeros", in_main("- id: '007'\n  return: x")),
+        ("id negative number", in_main("- id: '-1'\n  return: x")),
+        ("id starting with digit", in_main("- id: 1a\n  return: x")),
+        ("id with hyphen", in_main("- id: step-2\n  return: x")),
+        ("id with space", in_main("- id: a b\n  return: x")),
+        ("id with dot", in_main("- id: a.b\n  return: x")),
+        ("id emoji", in_main("- id: '😀'\n  return: x")),
+        ("id number", in_main("- id: 1\n  return: x")),
         ("two line types", in_main("- message: a\n  goto: 0")),
         ("unknown line key", in_main("- message: a\n  foo: 1")),
         ("owner with choice", in_main("- choice: [a]\n  owner: 0")),
         ("owner with goto", in_main("- owner: 0\n  goto: 0")),
-        ("options with eval", in_main("- eval: x\n  options: {}")),
+        (
+            "options with compute",
+            in_main("- id: a\n  compute: x\n  options: {}"),
+        ),
+        ("eval, which is no line type", in_main("- eval: x")),
         ("options with exit", in_main("- options: {}\n  exit: 0")),
         // values
         ("message number", in_main("- message: 1")),
@@ -844,7 +862,18 @@ fn invalid_cases_are_rejected() {
             "choice timeout string",
             in_main("- choice: [a]\n  options:\n    timeout: soon"),
         ),
-        ("eval number", in_main("- eval: 1")),
+        ("set empty", in_main("- set: {}")),
+        ("set null", in_main("- set: ~")),
+        ("set string", in_main("- set: gold = 1")),
+        ("set list", in_main("- set: [gold]")),
+        ("set to null", in_main("- set: { gold: null }")),
+        ("set to a list", in_main("- set: { gold: [1] }")),
+        ("set to an empty string", in_main("- set: { gold: '' }")),
+        ("set of an element", in_main("- set: { 'quests[0]': 1 }")),
+        ("set of an empty name", in_main("- set: { bag.: 1 }")),
+        ("compute without id", in_main("- compute: 1")),
+        ("compute null", in_main("- id: a\n  compute: null")),
+        ("compute list", in_main("- id: a\n  compute: [1]")),
         ("goto negative", in_main("- goto: -1")),
         ("goto float", in_main("- goto: 1.5")),
         ("goto bool", in_main("- goto: true")),
@@ -895,8 +924,8 @@ fn invalid_cases_are_rejected() {
         ),
         ("return list", in_main("- return: [1]")),
         ("return empty string", in_main("- return: ''")),
-        ("eval empty string", in_main("- eval: ''")),
-        ("eval blank string", in_main("- eval: '  '")),
+        ("compute empty string", in_main("- id: a\n  compute: ''")),
+        ("compute blank string", in_main("- id: a\n  compute: '  '")),
         ("exit too large", in_main("- exit: 256")),
         ("exit negative", in_main("- exit: -1")),
         ("exit float", in_main("- exit: 1.5")),
@@ -905,14 +934,26 @@ fn invalid_cases_are_rejected() {
         ("exit blank string", in_main("- exit: '  '")),
         // Blank is whitespace in Rust or in JavaScript: U+0085 is only the former, U+FEFF only
         // the latter.
-        ("eval NEL only", in_main("- eval: \"\\u0085\"")),
-        ("eval BOM only", in_main("- eval: \"\\uFEFF\"")),
-        ("if NEL only", in_main("- if: \"\\u0085\"\n  eval: x")),
+        (
+            "compute NEL only",
+            in_main("- id: a\n  compute: \"\\u0085\""),
+        ),
+        (
+            "compute BOM only",
+            in_main("- id: a\n  compute: \"\\uFEFF\""),
+        ),
+        ("if NEL only", in_main("- if: \"\\u0085\"\n  return: x")),
         ("return BOM only", in_main("- return: \"\\uFEFF\"")),
         ("exit NEL only", in_main("- exit: \"\\u0085\"")),
         // JavaScript code may not hold a bidirectional control as written.
-        ("eval bidi control", in_main("- eval: \"x\\u202E\"")),
-        ("if bidi control", in_main("- if: \"x\\u2066\"\n  eval: x")),
+        (
+            "compute bidi control",
+            in_main("- id: a\n  compute: \"x\\u202E\""),
+        ),
+        (
+            "if bidi control",
+            in_main("- if: \"x\\u2066\"\n  return: x"),
+        ),
         ("return bidi control", in_main("- return: \"x\\u2069\"")),
         ("exit bidi control", in_main("- exit: \"0\\u202A\"")),
         // A text may not hold a control character but tab and line feed, nor a bidirectional
@@ -1202,7 +1243,12 @@ fn line_kinds_match_the_parser() {
     for kind in LineKind::ALL {
         let key = kind.key();
         let def = &defs[format!("{key}Line")];
-        assert_eq!(def["required"], serde_json::json!([key]), "{key}Line");
+        // Its value is read by the id.
+        let required = match kind {
+            LineKind::Compute => serde_json::json!(["id", key]),
+            _ => serde_json::json!([key]),
+        };
+        assert_eq!(def["required"], required, "{key}Line");
         assert_eq!(def["additionalProperties"], false, "{key}Line");
         let mut keys: Vec<&str> = def["properties"]
             .as_object()
@@ -1363,7 +1409,7 @@ fn semantic_rules_are_parser_only() {
         ("selection min with a decimal point", in_main("- selection: [a]\n  options:\n    min: 1.0")),
         (
             "duplicate line id",
-            in_main("- id: a\n  eval: x\n- id: a\n  eval: y"),
+            in_main("- id: a\n  return: x\n- id: a\n  return: y"),
         ),
         ("goto index out of range", in_main("- goto: 1")),
         ("goto quoted index out of range", in_main("- goto: '1'")),
@@ -1447,7 +1493,7 @@ fn semantic_rules_are_parser_only() {
         ),
         (
             "goto id in another node",
-            "nodes:\n  main:\n  - goto: there\n  other:\n  - id: there\n    eval: x\n".into(),
+            "nodes:\n  main:\n  - goto: there\n  other:\n  - id: there\n    return: x\n".into(),
         ),
         // A text with no `${...}` whose escaped value is not a target.
         ("goto escaped template", in_main("- goto: '\\${x}'")),
@@ -1507,9 +1553,32 @@ fn semantic_rules_are_parser_only() {
         ("goto unclosed template", in_main("- goto: '${'")),
         ("call unescaped backtick", in_main("- call: 'a`'")),
         // JavaScript syntax.
-        ("eval syntax error", in_main("- eval: 'x = = 1'")),
-        ("if syntax error", in_main("- if: 'a &&'\n  eval: x")),
-        ("if statements", in_main("- if: 'let a = 1; a'\n  eval: x")),
+        ("compute syntax error", in_main("- id: a\n  compute: 'x = = 1'")),
+        // JavaScript that does more than give a value.
+        ("compute that assigns", in_main("- id: a\n  compute: x = 1")),
+        ("if that assigns", in_main("- if: (x -= 1) > 0\n  return: x")),
+        ("text that assigns", in_main("- message: '${x++}'")),
+        ("return a function body", in_main("- return: '(() => { return 1 })()'")),
+        // What a `set` may change depends on the params.
+        ("set undeclared", in_main("- set: { gold: 1 }")),
+        ("set a global", in_main("- set: { lines: 1 }")),
+        (
+            "set not mut",
+            format!("params: {{ gold: integer }}\n{}", in_main("- set: { gold: 1 }")),
+        ),
+        (
+            "set twice",
+            format!("params: {{ gold: mut integer }}\n{}", in_main("- set: { gold: 1, gold: 2 }")),
+        ),
+        (
+            "set overlapping",
+            format!(
+                "params: {{ bag: mut map<integer> }}\n{}",
+                in_main("- set: { bag: '{}', bag.a: 2 }")
+            ),
+        ),
+        ("if syntax error", in_main("- if: 'a &&'\n  return: x")),
+        ("if statements", in_main("- if: 'let a = 1; a'\n  return: x")),
         ("return statements", in_main("- return: 'a; b'")),
         ("exit not one expression", in_main("- exit: '1); (2'")),
     ];
