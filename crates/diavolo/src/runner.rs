@@ -17,7 +17,7 @@ use super::files::{FileId, Files};
 use super::store::Store;
 use super::view::View;
 use super::visit::{
-    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
+    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit, WaitVisit,
 };
 use dialogue::{
     CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, Qualified,
@@ -107,8 +107,8 @@ impl Runner {
     /// Returns what the dialogue has told the host since the last call, in the order it
     /// happened: the events it sent, and the changes it made to `mut` args.
     ///
-    /// Lines only run inside `new` and `dispatch`, so calling this after each of those is
-    /// enough to see everything.
+    /// Lines only run inside `new`, `dispatch` and `advance_time`, so calling this after each
+    /// of those is enough to see everything.
     pub fn take_outputs(&mut self) -> Vec<Output> {
         self.store.data.borrow_mut().take_outputs()
     }
@@ -135,8 +135,47 @@ impl Runner {
     /// only progress by this, and so does the time its JavaScript reads (`Date.now()`,
     /// `new Date()`, `Temporal.Now`). Call [`Runner::update_view`] afterwards to see the
     /// effect.
-    pub fn advance_time(&mut self, delta: std::time::Duration) {
-        self.store.data.borrow_mut().clock.advance(delta);
+    ///
+    /// A `wait` line that ends within `delta` runs the lines after it, at the time it ended, so
+    /// what happens does not depend on how the time is split up. Fails if the dialogue failed
+    /// to run on from it, as [`Runner::dispatch`] does; the time stops there.
+    pub fn advance_time(&mut self, delta: std::time::Duration) -> Result<(), RunError> {
+        let until = self.now().after(delta);
+        while let Some(ends_at) = self.wait_ends_at().filter(|ends_at| *ends_at <= until) {
+            self.advance_clock_to(ends_at);
+            if let Err(error) = self.advance() {
+                tracing::warn!("The dialogue failed after a wait: {error}");
+                self.failure = Some(error.clone());
+                return Err(error);
+            }
+        }
+        self.advance_clock_to(until);
+        Ok(())
+    }
+
+    /// Moves the clock on to `time`, unless it is there already.
+    fn advance_clock_to(&self, time: Timestamp) {
+        let clock = &mut self.store.data.borrow_mut().clock;
+        clock.advance(time.since(clock.now()));
+    }
+
+    /// When the `wait` line the dialogue is at ends. `None` if it is at another line, has ended
+    /// or has failed.
+    fn wait_ends_at(&self) -> Option<Timestamp> {
+        if self.failure.is_some() {
+            return None;
+        }
+        let mut data = self.store.data.borrow_mut();
+        let Some(LineType::Wait(_)) = data.current_line_type(&self.files) else {
+            return None;
+        };
+        let data = &mut *data;
+        let factor = self.store.engine.config().typing().fast_forward_factor();
+        let frame = data.call_stack.current_frame_id();
+        let visit = (data.visit_log)
+            .latest_visit_mut::<WaitVisit>(data.call_stack.cursor(), frame)
+            .expect("the dialogue is at a wait line, so it has visited it");
+        Some(visit.ends_at(&data.playback, factor))
     }
 
     /// The dialogue's current time: the sum of every [`Runner::advance_time`].
@@ -158,8 +197,9 @@ impl Runner {
         updated.then_some(&self.view)
     }
 
-    /// The error the dialogue failed with, if [`Runner::dispatch`] returned one. The dialogue
-    /// cannot go on: every later action is rejected with [`Rejection::Failed`].
+    /// The error the dialogue failed with, if [`Runner::dispatch`] or [`Runner::advance_time`]
+    /// returned one. The dialogue cannot go on: every later action is rejected with
+    /// [`Rejection::Failed`].
     pub fn failure(&self) -> Option<&RunError> {
         self.failure.as_ref()
     }
@@ -243,7 +283,8 @@ impl Runner {
         Ok(self)
     }
 
-    /// Runs lines until one waits for the player or the host, or the dialogue ends.
+    /// Runs lines until one waits for the player, the host or time to pass, or the dialogue
+    /// ends.
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
@@ -484,6 +525,7 @@ impl Runner {
                     types: types.clone(),
                 })
             }
+            LineType::Wait(wait) => EvaluatedLine::Wait(*wait),
             LineType::Return(r#return) => {
                 EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
             }
@@ -628,6 +670,9 @@ impl Runner {
             Some(LineType::Selection(_)) => data
                 .latest_visit_mut::<SelectionVisit>()
                 .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
+            Some(LineType::Wait(_)) => data
+                .latest_visit_mut::<WaitVisit>()
+                .map(|visit| visit.commit_fast_forward(elapsed)),
             _ => return,
         };
         if committed.is_none() {
@@ -965,7 +1010,9 @@ nodes:
                 .unwrap()
                 .is_accepted()
         );
-        runner.advance_time(std::time::Duration::from_secs(60));
+        runner
+            .advance_time(std::time::Duration::from_secs(60))
+            .unwrap();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
 
@@ -1404,7 +1451,9 @@ nodes:
             ]
         );
         // The default is picked when the time is up.
-        runner.advance_time(std::time::Duration::from_secs(3));
+        runner
+            .advance_time(std::time::Duration::from_secs(3))
+            .unwrap();
         runner.update_view();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
@@ -1955,7 +2004,7 @@ nodes:
             .unwrap();
         let engine = Engine::new(config);
         let mut runner = Runner::new(engine.clone(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(elapsed);
+        runner.advance_time(elapsed).unwrap();
         runner.update_view();
         match runner.view() {
             View::Message(message) => message.visible_chars(),
@@ -2849,7 +2898,7 @@ nodes:
     fn tick(runner: &mut Runner, total: std::time::Duration, step: std::time::Duration) {
         let mut elapsed = std::time::Duration::ZERO;
         while elapsed < total {
-            runner.advance_time(step);
+            runner.advance_time(step).unwrap();
             runner.update_view();
             elapsed += step;
         }
@@ -2868,7 +2917,9 @@ nodes:
             DialogueCtx::default(),
         )
         .unwrap();
-        runner.advance_time(std::time::Duration::from_secs(60));
+        runner
+            .advance_time(std::time::Duration::from_secs(60))
+            .unwrap();
         assert!(runner.dispatch(Action::Advance).unwrap().is_accepted());
         runner.update_view();
         assert_eq!(runner.view().message(), Some(""));
@@ -2877,7 +2928,7 @@ nodes:
     #[test]
     fn a_message_completes_when_it_typed_out_however_often_the_view_is_updated() {
         use std::time::Duration;
-        let at_once = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        let at_once = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)).unwrap());
         let by_frame =
             typed_out_at(|runner| tick(runner, Duration::from_secs(60), Duration::from_millis(1)));
         assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
@@ -2909,7 +2960,7 @@ nodes:
         let at_once = typed_out_at(fast_forward(Duration::from_secs(60)));
         let by_frame = typed_out_at(fast_forward(Duration::from_millis(1)));
         assert!(close(at_once, by_frame), "{at_once:?} != {by_frame:?}");
-        let without = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)));
+        let without = typed_out_at(|runner| runner.advance_time(Duration::from_secs(60)).unwrap());
         assert!(
             at_once < without,
             "fast forward did not speed the typing up"
@@ -2922,7 +2973,9 @@ nodes:
             .parse()
             .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(std::time::Duration::from_secs(10));
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
         runner.update_view();
         let choice = runner.view().as_choice().expect("a choice is shown");
         assert!(choice.is_expired());
@@ -2937,7 +2990,9 @@ nodes:
         .parse()
         .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
-        runner.advance_time(std::time::Duration::from_secs(2));
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
         runner.update_view();
         let choice = runner.view().as_choice().expect("a choice is shown");
         assert!(!choice.is_available(), "the message should still be typing");
@@ -2959,7 +3014,9 @@ nodes:
         assert!(runner.view().has_available_selectable());
         assert_eq!(runner.view().choices().map(<[_]>::len), Some(2));
 
-        runner.advance_time(std::time::Duration::from_secs(2));
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
         runner.update_view();
         let view = runner.view();
         assert_eq!(
@@ -3061,7 +3118,9 @@ nodes:
         }
 
         // Without a default, the timeout picks the first item that can be selected.
-        runner.advance_time(std::time::Duration::from_secs(2));
+        runner
+            .advance_time(std::time::Duration::from_secs(2))
+            .unwrap();
         runner.update_view();
         let choice = runner.view().as_choice().unwrap();
         assert_eq!(choice.selected(), Some(&key("work")));
@@ -3154,6 +3213,123 @@ nodes:
         assert_eq!(voice_then(select), Some("choice".into()));
         assert_eq!(voice_then(Action::Advance), None);
     }
+    /// Runs `lines` of `main` (each starting with `  - `), and gives what `${...}` of the message
+    /// shown once `steps` have passed is.
+    fn text_after(lines: &str, steps: &[u64]) -> String {
+        let dialogue: Dialogue = format!("nodes:\n  main:\n{lines}").parse().unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        for step in steps {
+            let step = std::time::Duration::from_millis(*step);
+            runner.advance_time(step).unwrap();
+            runner.update_view();
+        }
+        let message = runner.view().as_message().expect("a message is shown");
+        message.text().to_owned()
+    }
+
+    #[test]
+    fn a_wait_ends_by_itself_and_nothing_else_ends_it() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 1\n  - message: Hi\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let millis = std::time::Duration::from_millis;
+        runner.update_view();
+        assert_eq!(runner.view(), &View::Wait);
+        assert!(runner.view().selectable().is_none());
+        for (action, expected) in [
+            (Action::Advance, Rejection::Waiting),
+            (Action::Skip, Rejection::NoMessage),
+            (Action::Confirm(true), Rejection::NoConfirm),
+        ] {
+            assert_eq!(runner.dispatch(action), Ok(Dispatched::Rejected(expected)));
+        }
+        runner.advance_time(millis(999)).unwrap();
+        runner.update_view();
+        assert_eq!(runner.view(), &View::Wait);
+        runner.advance_time(millis(1)).unwrap();
+        runner.update_view();
+        assert!(runner.view().is_message());
+    }
+
+    /// The lines after a wait run at the time it ended, however the host splits up the time.
+    #[test]
+    fn waits_do_not_depend_on_the_steps_of_the_time() {
+        let lines = "  - eval: const start = Date.now()
+  - wait: 0.5
+  - eval: const first = Date.now() - start
+  - wait: 0.25
+  - message: '${first} ${Date.now() - start} ${lines[1].visited_count}'
+";
+        for steps in [&[60_000][..], &[750], &[499, 1, 249, 1], &[600, 600]] {
+            assert_eq!(text_after(lines, steps), "500 750 1", "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn fast_forward_shortens_a_wait() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - eval: const start = Date.now()\n  - wait: 4\n  - wait: 1\n  - message: '${Date.now() - start}'\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let secs = std::time::Duration::from_secs;
+        // 1 second, then 1 that counts twice, then 1 more: 0.5 of the 1 left is passed fast.
+        for toggle in [false, true, true] {
+            if toggle {
+                let toggled = runner.dispatch(Action::ToggleFastForward).unwrap();
+                assert!(toggled.is_accepted());
+            }
+            runner.advance_time(secs(1)).unwrap();
+        }
+        runner.update_view();
+        assert!(runner.view().is_wait(), "the second wait has just begun");
+        runner.dispatch(Action::ToggleFastForward).unwrap();
+        runner.advance_time(secs(5)).unwrap();
+        runner.update_view();
+        // The second wait, wholly in fast forward, takes half its time.
+        assert_eq!(runner.view().as_message().unwrap().text(), "3500");
+    }
+
+    #[test]
+    fn a_loop_of_waits_ends_with_the_time() {
+        let lines = "  - eval: var n = 0
+  - id: poll
+    wait: 0.1
+  - eval: n += 1
+  - if: n < 5
+    goto: poll
+  - message: ${n}
+";
+        assert_eq!(text_after(lines, &[500]), "5");
+
+        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 0.001\n  - goto: 0\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner
+            .advance_time(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(runner.now().since_start().as_secs(), 1);
+        assert!(!runner.is_terminated());
+    }
+
+    #[test]
+    fn a_failure_after_a_wait_is_returned_and_kept() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 1\n  - eval: nowhere()\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let secs = std::time::Duration::from_secs;
+        let error = runner.advance_time(secs(5)).unwrap_err();
+        assert!(error.to_string().contains("nowhere"), "{error}");
+        assert_eq!(runner.failure(), Some(&error));
+        // The time still passes, but the dialogue goes no further.
+        assert_eq!(runner.advance_time(secs(5)), Ok(()));
+        assert_eq!(
+            runner.dispatch(Action::Advance),
+            Ok(Dispatched::Rejected(Rejection::Failed))
+        );
+    }
 
     /// A failure while running on from an action is returned, not taken for a rejection, and
     /// the dialogue goes no further.
@@ -3229,7 +3405,9 @@ nodes:
                 .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         let visited_at = runner.now();
-        runner.advance_time(std::time::Duration::from_secs(10));
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
         runner.update_view();
         assert_eq!(
             runner
@@ -3291,7 +3469,9 @@ nodes:
             "#,
         );
 
-        runner.advance_time(std::time::Duration::from_millis(2500));
+        runner
+            .advance_time(std::time::Duration::from_millis(2500))
+            .unwrap();
         assert!(
             runner
                 .dispatch(Action::Select("a".parse().unwrap()))
@@ -3337,7 +3517,9 @@ nodes:
             "#,
         );
 
-        runner.advance_time(std::time::Duration::from_millis(1500));
+        runner
+            .advance_time(std::time::Duration::from_millis(1500))
+            .unwrap();
         assert!(
             runner
                 .dispatch(Action::Select("a".parse().unwrap()))

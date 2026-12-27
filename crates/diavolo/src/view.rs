@@ -29,6 +29,9 @@ use dialogue::{
 /// line it has stopped on; see [`Runner::update_view`](crate::Runner::update_view).
 #[derive(Debug, Default, PartialEq, Clone)]
 pub enum View {
+    /// The dialogue waits for time to pass (a `wait` line), and goes on by itself: nothing is
+    /// shown, and the player has nothing to do.
+    Wait,
     /// Nothing yet: the runner has not made a view.
     #[default]
     None,
@@ -86,8 +89,9 @@ impl View {
             (LineType::Await(call), _) => View::Await {
                 event: call.event.name.clone(),
             },
+            (LineType::Wait(_), _) => View::Wait,
             (line_type, state) => unreachable!(
-                "the runner only stops on a line it shows or an await, after visiting it: a {:?} line with {:?}",
+                "the runner only stops on a line it shows, an await or a wait, after visiting it: a {:?} line with {:?}",
                 line_type.kind(),
                 state
             ),
@@ -282,6 +286,11 @@ impl View {
         matches!(self, View::Await { .. })
     }
 
+    /// Whether the dialogue waits for time to pass, and goes on by itself.
+    pub fn is_wait(&self) -> bool {
+        matches!(self, View::Wait)
+    }
+
     /// Whether the dialogue has ended.
     pub fn is_terminated(&self) -> bool {
         matches!(self, View::Terminated(_))
@@ -296,7 +305,7 @@ impl View {
             View::Input(input_view) => Some(input_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
-            View::None | View::Terminated(_) | View::Await { .. } => None,
+            View::None | View::Terminated(_) | View::Await { .. } | View::Wait => None,
         }
     }
 

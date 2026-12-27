@@ -38,7 +38,7 @@ nodes:
 
 ### Feature tour
 
-A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, and `goto`, `call`, `return` and `exit` with templates and expressions.
+A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, a wait, and `goto`, `call`, `return` and `exit` with templates and expressions.
 
 <!-- allow-non-english: shows multilingual texts -->
 ```yaml
@@ -218,6 +218,7 @@ nodes:
   - owner: 1
     message: '${lines.words.selected === "1" ? "See you tomorrow!" : "Take care."}'
   - await: fade_out
+  - wait: 0.5
 ```
 
 ## Top-level keys
@@ -444,6 +445,7 @@ Every line has exactly one of these keys, which decides its type:
 | `call` | Calls another node. | `args` |
 | `emit` | Sends an event to the game, and goes on. | `args` |
 | `await` | Sends an event to the game, and waits until it is done. | `args` |
+| `wait` | Goes on by itself after some time. | |
 | `return` | Returns from the current node with a value. | |
 | `exit` | Ends the whole dialogue with an exit code. | |
 
@@ -949,10 +951,27 @@ Later lines can look at the event a line sent last. `lines.<id>.completed` says 
 
 - Once the event is completed, its result is `lines.<id>.result`. Reading it before is an error, rather than an `undefined` that goes unnoticed: use `await`, or look at `completed` first. It can only happen after an `emit`, as an `await` is completed before the next line runs.
 - `completed` is read when a line runs, as everything else is: a message being shown does not change when the event is completed.
-- `completed` is no way to wait. The game cannot complete the event while lines run, so a `goto` that loops until it is `true` would never end, and is stopped as any loop without a line that waits. Use `await`.
+- `completed` is no way to wait on its own. The game cannot complete the event while lines run, so a `goto` that loops until it is `true` would never end, and is stopped as any loop without a line that waits. Use `await`.
 - `completed` stays `false` when the game never completes the event.
 
 An `await` is needed where a later line depends on what the game did: lines that do not wait run at once, so after an `emit` an `if` about the battle would be evaluated before the battle starts.
+
+### `wait`
+
+Waits for some seconds, then goes on by itself: for a pause between two messages, or after an effect.
+
+```yaml
+- emit: play_sound
+  args:
+    sound: '"thunder"'
+- wait: 0.8
+- message: What was that?
+```
+
+- The value is a number of seconds, at least `0.001`.
+- It is the dialogue's time, as a choice's `timeout` is: it stops while the game is paused.
+- No message is shown meanwhile, and what the player does has no effect, but for fast-forward, which shortens the wait as it does typing.
+- To wait until the game has done something, however long that takes, use [`await`](#emit-and-await).
 
 ### `return`
 
@@ -1063,7 +1082,7 @@ Parsing fails when:
 - A choice's `options.default` is not one of its item keys, or has a condition in `options.items`.
 - A choice's `options.items` names a key that is not an item, or is written though the items come from an expression.
 - Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
-- `options.timeout` is negative or too large.
+- `options.timeout` is negative or too large, or `wait` is less than `0.001` or too large.
 - A `goto` value is neither an index, a line id nor a template.
 - A `goto` with a fixed index or id names no line of its node.
 - A `call` value that is not a template names no node, or is empty.
@@ -1107,7 +1126,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
-- An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
+- An `options.timeout` or a `wait` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
 - Anything about the imported files: that they exist and can be imported, that a name after an import (`shop.buy`) is declared there, and that events of the same name are the same.
 - A param, a field or an event's `result` names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 

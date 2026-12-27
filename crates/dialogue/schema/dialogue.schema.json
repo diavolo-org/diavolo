@@ -146,6 +146,7 @@
         { "$ref": "#/$defs/callLine" },
         { "$ref": "#/$defs/emitLine" },
         { "$ref": "#/$defs/awaitLine" },
+        { "$ref": "#/$defs/waitLine" },
         { "$ref": "#/$defs/returnLine" },
         { "$ref": "#/$defs/exitLine" }
       ]
@@ -451,6 +452,21 @@
         "args": {
           "description": "A value for each param of the event.",
           "$ref": "#/$defs/args"
+        }
+      }
+    },
+    "waitLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wait"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "wait": {
+          "description": "Seconds until the dialogue goes on by itself, from 0.001 and less than 2^64. Fast-forward shortens it; nothing else the player does ends it.",
+          "type": "number",
+          "minimum": 0.001,
+          "exclusiveMaximum": 18446744073709551616
         }
       }
     },

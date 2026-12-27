@@ -55,6 +55,7 @@ impl Runner {
                 }
                 View::Input(_) => return Err(Rejection::NotSubmitted.into()),
                 View::Await { .. } => return Err(Rejection::Awaiting.into()),
+                View::Wait => return Err(Rejection::Waiting.into()),
             }
         }
 

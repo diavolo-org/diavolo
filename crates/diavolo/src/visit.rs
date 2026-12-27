@@ -9,6 +9,7 @@ pub(crate) mod message;
 pub(crate) mod optional_message;
 pub(crate) mod r#return;
 pub(crate) mod selection;
+pub(crate) mod wait;
 
 pub(crate) use call::CallVisit;
 pub(crate) use choice::ChoiceVisit;
@@ -21,6 +22,7 @@ pub(crate) use message::{MessageVisit, ShownMessage};
 pub(crate) use r#return::ReturnVisit;
 pub(crate) use selection::SelectionVisit;
 pub use selection::{SelectionError, TotalRange};
+pub(crate) use wait::WaitVisit;
 
 use crate::visit_log::{LineVisits, VisitsOf};
 
