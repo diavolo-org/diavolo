@@ -12,8 +12,9 @@ macro_rules! face_tags {
         /// It is a vocabulary for hosts, which can parse a message's free-form
         /// [`emotion`](crate::MessageOptions::emotion) as one; a dialogue is not limited to
         /// these names. It is a selection from Danbooru's [face tags], mostly those that name a
-        /// feeling or a kind of smile: most tags for a single part of the face, emoticons,
-        /// memes and sexual ones are left out. Danbooru has no tag for a neutral face:
+        /// feeling or a kind of smile: most tags for a single part of the face, emoticons and
+        /// memes are left out. Sexual expressions are included, last in the list; tags for
+        /// sexual acts are not. Danbooru has no tag for a neutral face:
         /// [`Expressionless`](FaceTag::Expressionless) is a face that shows no emotion at all.
         ///
         /// Names are written as Danbooru writes them, in lowercase with `_` between words.
@@ -131,6 +132,25 @@ face_tags! {
     Pain = "pain",
     Wince = "wince",
     Crazy = "crazy",
+    /// Overwhelming joy.
+    Ecstasy = "ecstasy",
+
+    /// Inviting: a smile, usually with half-closed eyes.
+    SeductiveSmile = "seductive_smile",
+    /// Teasing and mischievous, in a sexual way.
+    NaughtyFace = "naughty_face",
+    /// Sexually excited.
+    Aroused = "aroused",
+    /// A quiet, unresponsive face of sexual pleasure.
+    Torogao = "torogao",
+    /// An orgasmic face with the eyes rolled up and the tongue out.
+    Ahegao = "ahegao",
+    /// An orgasmic face with crossed eyes.
+    Ohogao = "ohogao",
+    /// An orgasmic face with the tongue out and one eye half-closed.
+    Ohhoai = "ohhoai",
+    /// Spent from sex, in euphoria or exhaustion.
+    FuckedSilly = "fucked_silly",
 }
 
 /// The string is not the name of a [`FaceTag`].
