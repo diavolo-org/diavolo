@@ -1,6 +1,6 @@
 use super::message::{Message, MessageOptions};
 use crate::dialogue::de::strict;
-use crate::dialogue::texts::Texts;
+use crate::dialogue::texts::{Markup, Texts};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,8 +102,8 @@ pub(in crate::dialogue::line) struct ConfirmLineOptions {
 #[derive(Debug, PartialEq, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmResponse {
-    pub yes: Texts,
-    pub no: Texts,
+    pub yes: Texts<Markup>,
+    pub no: Texts<Markup>,
 }
 
 #[cfg(test)]

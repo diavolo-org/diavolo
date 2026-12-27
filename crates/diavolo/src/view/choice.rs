@@ -3,6 +3,7 @@ use dialogue::ItemKey;
 use super::message::MessageView;
 
 use crate::clock::Timestamp;
+use crate::marked_text::MarkedText;
 
 use std::time::Duration;
 
@@ -27,12 +28,12 @@ pub struct ChoiceView {
 #[derive(Debug, PartialEq, Clone)]
 pub struct ChoiceItem {
     key: ItemKey,
-    text: String,
+    text: MarkedText,
     enabled: bool,
 }
 
 impl ChoiceItem {
-    pub(crate) fn new(key: ItemKey, text: String, enabled: bool) -> Self {
+    pub(crate) fn new(key: ItemKey, text: MarkedText, enabled: bool) -> Self {
         Self { key, text, enabled }
     }
 
@@ -41,6 +42,11 @@ impl ChoiceItem {
     }
 
     pub fn text(&self) -> &str {
+        self.text.text()
+    }
+
+    /// The item's text with what its tags say about its parts.
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
     }
 

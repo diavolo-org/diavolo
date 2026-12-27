@@ -23,6 +23,13 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   have passed. See
   [`wait`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#wait).
 - `diavolo`: `View::Wait` and `Rejection::Waiting`, for these lines.
+- `diavolo-dialogue`: tags in texts: `<em>` for emphasis, `<ruby reading=...>` for how words are
+  read, and `<pause seconds=...>` for a pause in a message. See
+  [Tags](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#tags).
+- `diavolo`: `MarkedText`, which gives a text's emphasis and readings, from `marked_text` of
+  `MessageView`, `ChoiceItem` and `SelectionItem`, and from `ConfirmResponses`.
+- `diavolo-player`: `SelectableList::marked_texts`, and `marked_text` of its items.
+- `diavolo-tester`: emphasis is shown in bold, and a reading in parentheses after its words.
 - `diavolo-dialogue`: `imports`, with which a dialogue calls the nodes of other files and uses
   the events and types they declare, and declaration files (`.dialogue.d.yml`), which only
   declare those for dialogues to share. `Dialogue::load` reads a dialogue with its files. See
@@ -63,6 +70,10 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   name, which may be of an import, and so do errors about a called node or a record type.
 - `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a
   `Qualified` name, and `RunError::NeverWaits` and `RunError::GotoTarget` a `file`.
+- `diavolo-dialogue`: breaking: a `<` or `</` before an ASCII letter begins a tag in a message, an
+  item of a choice or a selection and a confirm's response. Write `\<` where it is a character.
+  `Message::texts`, `ConfirmResponse` and `ChoiceTexts` hold `Texts<Markup>`.
+- `diavolo-player`: breaking: `yes` and `no` of `ConfirmList` are `MarkedText`s.
 - `diavolo`: breaking: `Runner::advance_time` returns a `Result`, as it runs the lines after a
   `wait` line that ends. Handle its error as that of `Runner::dispatch`, and call
   `Runner::take_outputs` after it too.

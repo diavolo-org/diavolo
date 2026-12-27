@@ -339,6 +339,13 @@ fn valid_cases_are_accepted() {
         ("return bool", in_main("- return: false")),
         ("return null", in_main("- return: null")),
         ("wait", in_main("- wait: 0.5\n- wait: 2\n  id: pause\n  if: 'true'\n- wait: 0.001")),
+        (
+            "tags",
+            in_main(
+                r#"- message: a<pause seconds=0.5><em>b</em> <3 \<b>
+- choice: ['<ruby reading="x y">c</ruby>']"#,
+            ),
+        ),
         ("exit code", in_main("- exit: 255")),
         ("exit expr", in_main("- exit: 'ok ? 0 : 1'")),
         ("eval string with escaped bidi control", in_main("- eval: 'x = \"\\u202E\"'")),
@@ -1353,6 +1360,13 @@ fn declaration_files_are_accepted_and_rejected_alike() {
 fn semantic_rules_are_parser_only() {
     let cases: &[(&str, String)] = &[
         ("owner out of range", in_main("- message: a\n  owner: 1")),
+        ("unknown tag", in_main("- message: <b>a</b>")),
+        ("unclosed tag", in_main("- choice: [<em>a]")),
+        ("tag with a wrong value", in_main("- message: a<pause seconds=0>")),
+        (
+            "pause outside a message",
+            in_main("- choice: [a<pause seconds=1>]"),
+        ),
         (
             "choice message owner out of range",
             in_main("- choice: [a]\n  options:\n    message:\n      texts: t\n      owner: 1"),

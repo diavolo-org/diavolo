@@ -6,7 +6,7 @@ pub use choice_list::{ChoiceItem, ChoiceList};
 pub use confirm_list::ConfirmList;
 pub use selection_list::{SelectionItem, SelectionList};
 
-use diavolo::Selectable;
+use diavolo::{MarkedText, Selectable};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectableList {
@@ -41,15 +41,23 @@ impl SelectableList {
 
     /// Display texts of the items, in order.
     pub fn texts(&self) -> Vec<&str> {
+        let texts = self.marked_texts();
+        texts.into_iter().map(MarkedText::text).collect()
+    }
+
+    /// Display texts of the items, in order, with what their tags say about their parts.
+    pub fn marked_texts(&self) -> Vec<&MarkedText> {
         match &self.r#type {
             ListType::Confirm(confirm_list) => vec![&confirm_list.yes, &confirm_list.no],
-            ListType::Choice(choice_list) => {
-                choice_list.items.iter().map(ChoiceItem::text).collect()
-            }
+            ListType::Choice(choice_list) => choice_list
+                .items
+                .iter()
+                .map(ChoiceItem::marked_text)
+                .collect(),
             ListType::Selection(selection_list) => selection_list
                 .items
                 .iter()
-                .map(SelectionItem::text)
+                .map(SelectionItem::marked_text)
                 .collect(),
         }
     }
@@ -122,8 +130,8 @@ impl From<Selectable<'_>> for SelectableList {
             Selectable::Confirm(confirm) => {
                 let confirm_list = confirm
                     .map(|responses| ConfirmList {
-                        yes: responses.yes().to_owned(),
-                        no: responses.no().to_owned(),
+                        yes: responses.yes_marked_text().clone(),
+                        no: responses.no_marked_text().clone(),
                     })
                     .unwrap_or_default();
                 Self::new(ListType::Confirm(confirm_list))

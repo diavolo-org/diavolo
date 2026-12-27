@@ -10,8 +10,10 @@ use super::data::Data;
 use super::engine::Engine;
 use super::files::FileId;
 use super::visit::EventVisit;
+use crate::marked_text::{MarkedText, SpanKind};
 use dialogue::{
-    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
+    ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, Markup, MarkupNode, ParamName,
+    TemplateText, Text, Texts,
 };
 
 use boa_engine::object::builtins::JsArray;
@@ -134,13 +136,51 @@ impl BoaCtx {
     ///
     /// The text of one language is evaluated in it: `actors[i].name` is the name in that
     /// language. A text for every language is evaluated in the engine's.
-    pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts> {
+    pub(crate) fn eval_texts(&mut self, texts: &Texts) -> JsResult<EvaluatedTexts<String>> {
+        self.eval_each(texts, Self::eval_text)
+    }
+
+    /// Evaluates every language's text, which may have tags, as [`BoaCtx::eval_texts`] does.
+    pub(crate) fn eval_markups(&mut self, texts: &Texts<Markup>) -> JsResult<EvaluatedTexts> {
+        self.eval_each(texts, |ctx, markup| {
+            let mut marked = MarkedText::default();
+            ctx.eval_nodes(markup.nodes(), &mut marked)?;
+            Ok(marked)
+        })
+    }
+
+    /// Evaluates `nodes` in order, adding them to `marked`. What an expression gives is added as
+    /// it is, so nothing in it is a tag.
+    fn eval_nodes(&mut self, nodes: &[MarkupNode], marked: &mut MarkedText) -> JsResult<()> {
+        for node in nodes {
+            match node {
+                MarkupNode::Text(text) => marked.push_str(&self.eval_text(text)?),
+                MarkupNode::Pause(duration) => marked.push_pause(*duration),
+                MarkupNode::Emphasis(inner) => {
+                    marked.push_span(SpanKind::Emphasis, |marked| self.eval_nodes(inner, marked))?
+                }
+                MarkupNode::Ruby { reading, base } => {
+                    let reading = reading.clone();
+                    marked.push_span(SpanKind::Ruby { reading }, |marked| {
+                        self.eval_nodes(base, marked)
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_each<T, U>(
+        &mut self,
+        texts: &Texts<T>,
+        eval: impl Fn(&mut Self, &T) -> JsResult<U>,
+    ) -> JsResult<EvaluatedTexts<U>> {
         Ok(match texts {
-            Texts::Universal(text) => EvaluatedTexts::Universal(self.eval_text(text)?),
+            Texts::Universal(text) => EvaluatedTexts::Universal(eval(self, text)?),
             Texts::Multilingual(lang_texts) => {
                 let evaluated = lang_texts.try_map(|language, text| {
                     *self.text_language.borrow_mut() = Some(language.clone());
-                    self.eval_text(text)
+                    eval(self, text)
                 });
                 *self.text_language.borrow_mut() = None;
                 EvaluatedTexts::Multilingual(evaluated?)
@@ -154,7 +194,7 @@ impl BoaCtx {
     ) -> JsResult<EvaluatedChoiceTexts> {
         let evaluated = texts
             .iter()
-            .map(|(key, texts)| Ok((key.clone(), self.eval_texts(texts)?)))
+            .map(|(key, texts)| Ok((key.clone(), self.eval_markups(texts)?)))
             .collect::<JsResult<Vec<_>>>()?;
         Ok(EvaluatedChoiceTexts::new(evaluated))
     }

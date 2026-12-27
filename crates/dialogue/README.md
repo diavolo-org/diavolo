@@ -488,6 +488,30 @@ A text with no `${...}` runs no JavaScript: its escapes are resolved when it is 
 
 An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in YAML, e.g. `'${ok ? "yes" : "no"}'`.
 
+#### Tags
+
+Tags say what a part of a text is. How to show it is up to the game.
+
+<!-- allow-non-english: shows the readings of Japanese words -->
+```yaml
+- message: それは……<pause seconds=0.8><ruby reading=まおう>魔王</ruby>だ。<em>絶対に</em>近づくな。
+```
+
+| Tag | Meaning |
+|---|---|
+| `<em>...</em>` | The words are emphasized. |
+| `<ruby reading=...>...</ruby>` | The words are read as `reading` says. |
+| `<pause seconds=...>` | The speaker pauses for so many seconds, at least `0.001`. It holds nothing, and is not closed. |
+
+- **Where**: `em` and `ruby` in a message (of any line that has one), the items of a `choice` or a `selection` written in the file, and the responses of a `confirm`; `pause` in a message only, as nothing else is typed. Anywhere else, such as in an input's `hint` or a `goto`, `<` is a character like any other.
+- **Attributes** are written `name=value`. Quote a value with a space, a quote, `=`, `<` or `>` in it, as in `reading="New York"` or `reading='New York'`. A value is taken as written: it can have no `${...}` and no escapes.
+- **`<` as a character**: only a `<` or `</` before an ASCII letter begins a tag, so `<3` and `a < b` are written as they are. Write `\<em>` to show `<em>` (`"\\<em>"` in double quotes of YAML).
+- **Expressions**: what a `${...}` gives is shown as it is, whatever it holds, so a player's name never becomes a tag. Put the tags around it: `<em>${item}</em>`. So too with items that come from an expression.
+- **Nesting**: tags can be in one another, but not in one of the same name.
+- **A pause** stops the typing, whatever the `speed`. Fast-forward shortens it, and a skip passes it. At the end of a message, the message is not shown in full until it is over. For a pause between two messages, use [`wait`](#wait).
+
+There are no tags for looks, such as a color or a size: say what the words are, and let the game decide.
+
 ### `message`
 
 ```yaml
@@ -1088,6 +1112,7 @@ Parsing fails when:
 - A `call` value that is not a template names no node, or is empty.
 - A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
+- A [tag](#tags) is unknown, is not closed or not in order, is in one of the same name, lacks an attribute, has one it does not know or a wrong value, or is a `pause` outside a message.
 - JavaScript code (`if`, `enabled`, `eval`, `return`, `exit`) has a syntax error, is not one expression where one belongs (`if`, `enabled`, `return`, `exit`), or holds a bidirectional control as written.
 
 `goto` and `call` templates are checked for syntax at parse time, but their result only when the line is run: an unknown target is an error then, as are `args` that do not match the params of the node a template names. The type of an arg, of a node or an event, is checked only when the line is run.
@@ -1123,7 +1148,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
 - A `call` value that is not a template names no node, or gives `args` that do not match its params.
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
-- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
+- A text is not the body of a valid template literal, or holds a control character from an escape (`\0`), or has a wrong [tag](#tags).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
 - A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` or a `wait` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).

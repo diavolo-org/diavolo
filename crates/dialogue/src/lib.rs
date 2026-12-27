@@ -45,8 +45,9 @@ pub use dialogue::params::{
 };
 pub use dialogue::qualified::{ParseQualifiedError, Qualified};
 pub use dialogue::texts::{
-    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, ParseTextError, TemplateText,
-    Text, Texts, fallback_language, lookup, lookup_ranges,
+    LangMap, LangMapError, LangTexts, LangTextsError, LiteralText, Markup, MarkupNode,
+    ParseMarkupError, ParseTextError, TemplateText, Text, Texts, fallback_language, lookup,
+    lookup_ranges,
 };
 pub use dialogue::type_scope::TypeScope;
 pub use dialogue::types::{

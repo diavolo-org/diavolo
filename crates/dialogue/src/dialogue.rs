@@ -813,6 +813,36 @@ nodes:
     }
 
     #[test]
+    fn only_a_message_may_pause() {
+        let main = |line: &str| format!("nodes:\n  main:\n  - {line}\n").parse::<Dialogue>();
+        for line in [
+            "message: a<pause seconds=1>",
+            "confirm: a<pause seconds=1>",
+            "input: a<pause seconds=1>",
+            "choice: [a]\n    options: { message: { texts: a<pause seconds=1> } }",
+            "choice: [<em>a</em>]",
+        ] {
+            assert!(main(line).is_ok(), "{line}");
+        }
+        for line in [
+            "choice: [a, b<pause seconds=1>]",
+            "selection: { a: { en: a, ja: b<pause seconds=1> } }",
+            "confirm: a\n    options: { response: { yes: a, no: b<pause seconds=1> } }",
+        ] {
+            assert_eq!(
+                only_validation_error(main(line)).kind(),
+                &ValidationErrorKind::PauseOutsideMessage {
+                    text: "b<pause seconds=1>".into()
+                },
+                "{line}"
+            );
+        }
+        // These are no text that is shown, or are plain.
+        assert!(main("goto: '${\"0\"}<em>'").is_ok());
+        assert!(main("input: a\n    options: { hint: <em> }").is_ok());
+    }
+
+    #[test]
     fn parse_selection_with_items_of_an_expression_names_no_item() {
         let raw_dialogue =
             "nodes:\n  main:\n  - selection: items\n    options:\n      min: 3\n      max: 1\n";

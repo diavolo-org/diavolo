@@ -1,6 +1,7 @@
 use crate::clock::Timestamp;
 use crate::dialogue_ctx::ViewActor;
 use crate::engine::config::TypingConfig;
+use crate::marked_text::{MarkedText, Pause};
 use crate::visit::ShownMessage;
 use dialogue::{MessageData, MessageKind, TypingSpeedFactor};
 use language_tags::LanguageTag;
@@ -14,7 +15,7 @@ pub struct MessageView {
     /// The speaker, `None` when no actor speaks the message (narration or a system message).
     actor: Option<ViewActor>,
     kind: MessageKind,
-    text: String,
+    text: MarkedText,
     data: Option<MessageData>,
     lifecycle: MessageLifecycle,
 }
@@ -23,7 +24,7 @@ pub struct MessageView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageLifecycle {
     /// Typing its text, of which this many characters (`char`s) are shown so far: fewer than
-    /// the whole text has.
+    /// the whole text has, unless it ends with a pause.
     Typing { visible_chars: usize },
     /// Shown in full since this time: when it typed out or was skipped, however long after
     /// that the view was updated.
@@ -50,7 +51,7 @@ impl MessageLifecycle {
             return Self::Completed(completed_at);
         }
 
-        let (_, metrics) = shown.text(language);
+        let (text, metrics) = shown.text(language);
         let shown_at = shown.shown_at();
         let factor = typing.fast_forward_factor();
         let start_delay = if shown.initial_fast_forward {
@@ -69,18 +70,27 @@ impl MessageLifecycle {
         // `fast_forward_factor - 1` more times here.
         let effective_elapsed = (now.since(shown_at) + total_fast_forward.mul_f32(factor - 1.0))
             .saturating_sub(start_delay);
-        let visible_chars = effective_elapsed.mul_f32(chars_per_second).as_secs() as usize;
+        let typed = typed_chars(effective_elapsed, chars_per_second, text.pauses());
 
-        if visible_chars < metrics.chars {
+        if let Typed::Pausing(visible_chars) = typed {
             return Self::Typing { visible_chars };
         }
-        if metrics.chars == 0 {
+        if let Typed::Going(visible_chars) = typed
+            && visible_chars < metrics.chars
+        {
+            return Self::Typing { visible_chars };
+        }
+        if metrics.chars == 0 && text.pauses().is_empty() {
             return Self::Completed(shown_at);
         }
 
         // The typing time the whole text takes, counted like `effective_elapsed` before the
         // start delay is taken off.
-        let needed = start_delay.as_secs_f64() + metrics.chars as f64 / chars_per_second as f64;
+        let paused: f64 = (text.pauses().iter())
+            .map(|pause| pause.duration.as_secs_f64())
+            .sum();
+        let needed =
+            start_delay.as_secs_f64() + metrics.chars as f64 / chars_per_second as f64 + paused;
         let factor = factor as f64;
         // Fast forward committed to the message has been taken into account by now: it is only
         // committed after the message has been completed if it typed out (see
@@ -102,11 +112,41 @@ impl MessageLifecycle {
     }
 }
 
+/// How many characters are typed, and whether the typing goes on or is in a pause.
+#[derive(Debug, PartialEq)]
+enum Typed {
+    /// This many, or all of the text if it has fewer.
+    Going(usize),
+    Pausing(usize),
+}
+
+/// What is typed after `elapsed` of typing at `chars_per_second`, with `pauses` in between.
+fn typed_chars(elapsed: Duration, chars_per_second: f32, pauses: &[Pause]) -> Typed {
+    let chars_in = |time: Duration| time.mul_f32(chars_per_second).as_secs() as usize;
+    // The time typed, without the pauses passed, and the characters before the last of them.
+    let mut typing = elapsed;
+    let mut passed = 0;
+    for pause in pauses {
+        let chars = chars_in(typing).max(passed);
+        if chars < pause.after_chars {
+            return Typed::Going(chars);
+        }
+        let reached = pause.after_chars as f64 / f64::from(chars_per_second);
+        if typing.as_secs_f64() - reached < pause.duration.as_secs_f64() {
+            return Typed::Pausing(pause.after_chars);
+        }
+        // Not below 0 even if the comparison was rounded.
+        typing = typing.saturating_sub(pause.duration);
+        passed = pause.after_chars;
+    }
+    Typed::Going(chars_in(typing).max(passed))
+}
+
 impl MessageView {
     pub(crate) fn new(
         actor: Option<ViewActor>,
         kind: MessageKind,
-        text: String,
+        text: MarkedText,
         data: Option<MessageData>,
         lifecycle: MessageLifecycle,
     ) -> Self {
@@ -134,11 +174,11 @@ impl MessageView {
     pub fn visible_str(&self) -> &str {
         match self.lifecycle {
             MessageLifecycle::Typing { visible_chars } => self
-                .text
+                .text()
                 .char_indices()
                 .nth(visible_chars)
-                .map_or(&self.text, |(index, _)| &self.text[..index]),
-            MessageLifecycle::Completed(_) => &self.text,
+                .map_or(self.text(), |(index, _)| &self.text()[..index]),
+            MessageLifecycle::Completed(_) => self.text(),
         }
     }
 
@@ -146,12 +186,18 @@ impl MessageView {
     pub fn visible_chars(&self) -> usize {
         match self.lifecycle {
             MessageLifecycle::Typing { visible_chars } => visible_chars,
-            MessageLifecycle::Completed(_) => self.text.chars().count(),
+            MessageLifecycle::Completed(_) => self.text().chars().count(),
         }
     }
 
     /// The whole text, however much of it is shown so far.
     pub fn text(&self) -> &str {
+        self.text.text()
+    }
+
+    /// The whole text with what its tags say about its parts, such as those to emphasize. A part
+    /// is shown so far up to the end of [`MessageView::visible_str`].
+    pub fn marked_text(&self) -> &MarkedText {
         &self.text
     }
 
@@ -185,13 +231,7 @@ mod tests {
     use super::*;
 
     fn view(text: &str, lifecycle: MessageLifecycle) -> MessageView {
-        MessageView::new(
-            None,
-            MessageKind::default(),
-            text.to_owned(),
-            None,
-            lifecycle,
-        )
+        MessageView::new(None, MessageKind::default(), text.into(), None, lifecycle)
     }
 
     #[test]
@@ -200,6 +240,30 @@ mod tests {
         let message = view("あいう", MessageLifecycle::Typing { visible_chars: 2 });
         assert_eq!(message.visible_str(), "あい");
         assert_eq!(message.visible_chars(), 2);
+    }
+
+    #[test]
+    fn typing_stops_at_each_pause() {
+        let pause = |after_chars, millis| Pause {
+            after_chars,
+            duration: Duration::from_millis(millis),
+        };
+        // "ab<1s><0.5s>c<1s>", at 10 characters a second.
+        let pauses = [pause(2, 1000), pause(2, 500), pause(3, 1000)];
+        for (millis, expected) in [
+            (0, Typed::Going(0)),
+            (150, Typed::Going(1)),
+            (250, Typed::Pausing(2)),
+            (1150, Typed::Pausing(2)),
+            (1650, Typed::Pausing(2)),
+            (1750, Typed::Going(2)),
+            (1850, Typed::Pausing(3)),
+            (2750, Typed::Pausing(3)),
+            (2850, Typed::Going(3)),
+        ] {
+            let typed = typed_chars(Duration::from_millis(millis), 10.0, &pauses);
+            assert_eq!(typed, expected, "{millis}");
+        }
     }
 
     #[test]

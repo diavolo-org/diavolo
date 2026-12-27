@@ -510,7 +510,7 @@
     },
 
     "texts": {
-      "description": "A text, or texts keyed by BCP 47 language tag.",
+      "description": "A text, or texts keyed by BCP 47 language tag. In a message, the items of a choice or a selection and the responses of a confirm, tags say what a part of it is: <em>...</em> and <ruby reading=...>...</ruby>, and in a message <pause seconds=0.5>. Write \\< for a < before a letter that begins no tag.",
       "oneOf": [
         { "$ref": "#/$defs/text" },
         {

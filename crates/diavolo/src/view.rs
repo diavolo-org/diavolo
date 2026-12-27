@@ -143,7 +143,7 @@ impl View {
         MessageView::new(
             actor,
             message.kind(),
-            text.to_owned(),
+            text.clone(),
             message.data().cloned(),
             lifecycle,
         )
@@ -246,7 +246,7 @@ impl View {
 
     fn input_view(engine: &Engine, data: &Data, input: &Input, visit: &InputVisit) -> InputView {
         let language = engine.config().language();
-        let text = |texts: &EvaluatedTexts| texts.get(language).to_owned();
+        let text = |texts: &EvaluatedTexts<String>| texts.get(language).to_owned();
         let default = InputOptions::default();
         let options = input.options.as_ref().unwrap_or(&default);
 

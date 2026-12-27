@@ -353,7 +353,7 @@ impl Runner {
                 .expect("Current line type should exist");
             let evaluated_line =
                 match Self::eval_line(&mut self.boa_ctx, &self.store, &self.files, line_type)? {
-                    LineOutcome::Visit(evaluated_line) => evaluated_line,
+                    LineOutcome::Visit(evaluated_line) => *evaluated_line,
                     LineOutcome::Exit(code) => {
                         self.store.data.borrow_mut().exit(code);
                         return Ok(ControlFlow::Continue(ContinueReason::ControlLine));
@@ -416,15 +416,15 @@ impl Runner {
     ) -> Result<LineOutcome, RunError> {
         let file = store.data.borrow().call_stack.current_node().file;
         let evaluated_line = match line_type {
-            LineType::Message(message) => EvaluatedLine::Message(ctx.eval_texts(&message.texts)?),
+            LineType::Message(message) => EvaluatedLine::Message(ctx.eval_markups(&message.texts)?),
             LineType::Confirm(confirm) => {
-                let texts = ctx.eval_texts(&confirm.message.texts)?;
+                let texts = ctx.eval_markups(&confirm.message.texts)?;
                 let response_texts = confirm
                     .response()
                     .map(|response_texts| {
                         Ok::<_, boa_engine::JsError>(EvaluatedResponse {
-                            yes: ctx.eval_texts(&response_texts.yes)?,
-                            no: ctx.eval_texts(&response_texts.no)?,
+                            yes: ctx.eval_markups(&response_texts.yes)?,
+                            no: ctx.eval_markups(&response_texts.no)?,
                         })
                     })
                     .transpose()?;
@@ -434,20 +434,20 @@ impl Runner {
                 let items = eval_items::eval_choice_items(ctx, choice)?;
                 let texts = choice
                     .message()
-                    .map(|message| ctx.eval_texts(&message.texts))
+                    .map(|message| ctx.eval_markups(&message.texts))
                     .transpose()?;
                 EvaluatedLine::Choice(items, texts)
             }
             LineType::Selection(selection) => {
                 let texts = selection
                     .message()
-                    .map(|message| ctx.eval_texts(&message.texts))
+                    .map(|message| ctx.eval_markups(&message.texts))
                     .transpose()?;
                 let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
                 EvaluatedLine::Selection(items, texts, bounds)
             }
             LineType::Input(input) => {
-                let message = ctx.eval_texts(&input.message.texts)?;
+                let message = ctx.eval_markups(&input.message.texts)?;
                 let options = input.options.as_ref();
                 let mut eval = |texts: Option<&dialogue::Texts>| {
                     texts.map(|texts| ctx.eval_texts(texts)).transpose()
@@ -544,7 +544,7 @@ impl Runner {
                 return Ok(LineOutcome::Exit(code));
             }
         };
-        Ok(LineOutcome::Visit(evaluated_line))
+        Ok(LineOutcome::Visit(Box::new(evaluated_line)))
     }
 
     /// Evaluates the `args` of a call of `called` (named `target`), and gives each param its
@@ -686,7 +686,7 @@ const MAX_LINES_WITHOUT_WAITING: usize = 10_000;
 
 /// What evaluating a line gives: a visit to record, or the end of the dialogue.
 enum LineOutcome {
-    Visit(EvaluatedLine),
+    Visit(Box<EvaluatedLine>),
     /// An `exit` line ends the dialogue with this code; it is not recorded as a visit.
     Exit(u8),
 }
@@ -744,6 +744,7 @@ mod tests {
     use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
+    use crate::{MarkedText, SpanKind};
     use boa_engine::JsValue;
     use dialogue::MessageKind;
 
@@ -3213,6 +3214,147 @@ nodes:
         assert_eq!(voice_then(select), Some("choice".into()));
         assert_eq!(voice_then(Action::Advance), None);
     }
+    /// What the tags of `marked` say about which parts of it.
+    fn parts(marked: &MarkedText) -> Vec<(&str, Option<&str>)> {
+        (marked.spans().iter())
+            .map(|span| {
+                let reading = match &span.kind {
+                    SpanKind::Emphasis => None,
+                    SpanKind::Ruby { reading } => Some(reading.as_str()),
+                };
+                (&marked.text()[span.range.clone()], reading)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tags_mark_parts_of_the_text() {
+        let dialogue: Dialogue = r#"
+params:
+  name: string
+nodes:
+  main:
+  - message: A <em>${name} <ruby reading=C>c</ruby></em><em>${''}</em>.
+  - choice:
+      a: <ruby reading=X>x</ruby>
+      b: "${'<em>y</em>'}"
+  - choice: "[{key: 'c', text: '<em>z</em>'}]"
+  - confirm: OK?
+    options:
+      response: { yes: <em>Yes</em>, no: No }
+"#
+        .parse()
+        .unwrap();
+        let ctx = DialogueCtx::builder()
+            .args(Some(r#"{"name": "<em>B</em>"}"#))
+            .unwrap()
+            .build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        // What an expression gives has no tags, only characters.
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(message.text(), "A <em>B</em> c.");
+        assert_eq!(
+            parts(message.marked_text()),
+            [("<em>B</em> c", None), ("c", Some("C"))]
+        );
+        assert_eq!(message.visible_str(), "");
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Advance).unwrap();
+
+        runner.update_view();
+        let items = runner.view().as_choice().unwrap().items();
+        assert_eq!(items[0].text(), "x");
+        assert_eq!(parts(items[0].marked_text()), [("x", Some("X"))]);
+        assert_eq!(items[1].text(), "<em>y</em>");
+        assert_eq!(parts(items[1].marked_text()), []);
+        runner
+            .dispatch(Action::Select("a".parse().unwrap()))
+            .unwrap();
+
+        runner.update_view();
+        let items = runner.view().as_choice().unwrap().items();
+        assert_eq!(items[0].text(), "<em>z</em>");
+        runner
+            .dispatch(Action::Select("c".parse().unwrap()))
+            .unwrap();
+
+        runner.update_view();
+        let responses = runner.view().as_confirm().unwrap().responses().unwrap();
+        assert_eq!(responses.yes(), "Yes");
+        assert_eq!(parts(responses.yes_marked_text()), [("Yes", None)]);
+        assert_eq!(parts(responses.no_marked_text()), []);
+    }
+
+    /// A message of `text`, typed at 10 characters a second with no delay.
+    fn typing_runner(text: &str) -> Runner {
+        let mut config = crate::Config::default();
+        let typing = config.typing_mut();
+        typing.set_start_delay(std::time::Duration::ZERO);
+        typing.set_auto_adjust(false);
+        let speed = crate::CharsPerSecond::new(10.0).unwrap();
+        typing.set_language_speed("en".parse().unwrap(), speed);
+        let dialogue: Dialogue = format!("nodes:\n  main:\n  - message: {text}\n")
+            .parse()
+            .unwrap();
+        Runner::new(Engine::new(config), dialogue, DialogueCtx::default()).unwrap()
+    }
+
+    #[test]
+    fn a_pause_stops_the_typing() {
+        let mut runner = typing_runner("ab<pause seconds=1>cd<pause seconds=0.5>");
+        let mut at = 0;
+        for (millis, visible) in [(250, "ab"), (1150, "ab"), (1350, "abc"), (1850, "abcd")] {
+            let step = std::time::Duration::from_millis(millis - at);
+            runner.advance_time(step).unwrap();
+            at = millis;
+            runner.update_view();
+            let message = runner.view().as_message().unwrap();
+            assert_eq!(message.visible_str(), visible, "{millis}");
+            // The pause at the end is one of the typing too.
+            assert!(!message.is_completed(), "{millis}");
+        }
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
+        runner.update_view();
+        let completed_at = runner.view().as_message().unwrap().completed_at().unwrap();
+        // 4 characters in 0.4 seconds, and the pauses.
+        assert_eq!(completed_at.since_start().as_millis(), 1900);
+    }
+
+    #[test]
+    fn a_pause_is_skipped_and_shortened_by_fast_forward() {
+        let mut runner = typing_runner("ab<pause seconds=60>");
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        assert!(runner.view().as_message().unwrap().is_completed());
+
+        let mut runner = typing_runner("ab<pause seconds=1>");
+        runner.dispatch(Action::ToggleFastForward).unwrap();
+        runner
+            .advance_time(std::time::Duration::from_secs(10))
+            .unwrap();
+        runner.update_view();
+        let completed_at = runner.view().as_message().unwrap().completed_at().unwrap();
+        assert_eq!(completed_at.since_start().as_millis(), 600);
+    }
+
+    #[test]
+    fn a_message_of_a_pause_alone_takes_its_time() {
+        let mut runner = typing_runner("<pause seconds=1>");
+        runner
+            .advance_time(std::time::Duration::from_millis(999))
+            .unwrap();
+        runner.update_view();
+        assert!(!runner.view().as_message().unwrap().is_completed());
+        runner
+            .advance_time(std::time::Duration::from_millis(1))
+            .unwrap();
+        runner.update_view();
+        assert!(runner.view().as_message().unwrap().is_completed());
+    }
+
     /// Runs `lines` of `main` (each starting with `  - `), and gives what `${...}` of the message
     /// shown once `steps` have passed is.
     fn text_after(lines: &str, steps: &[u64]) -> String {
