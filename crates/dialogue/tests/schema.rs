@@ -4,7 +4,7 @@
 //! Every case is checked against both. When the format changes, a case here fails until
 //! the schema is updated too.
 
-use diavolo_dialogue::{Declarations, Dialogue, LineKind, ParamType};
+use diavolo_dialogue::{Declarations, Dialogue, FaceTag, LineKind, ParamType};
 use jsonschema::Validator;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -185,7 +185,7 @@ fn valid_cases_are_accepted() {
         (
             "message options",
             in_main_2actors(
-                "- message: Hi\n  owner: 1\n  options:\n    emotion: happy\n    speed: 1.5\n    font:\n      weight: 700\n      color: red\n      size: 12.5\n    listeners: [0, 1]",
+                "- message: Hi\n  owner: 1\n  options:\n    face_tag: happy\n    speed: 1.5\n    font:\n      weight: 700\n      color: red\n      size: 12.5\n    listeners: [0, 1]",
             ),
         ),
         ("message empty options", in_main("- message: Hi\n  options: {}")),
@@ -976,8 +976,16 @@ fn invalid_cases_are_rejected() {
         ),
         // null option values
         (
-            "emotion null",
-            in_main("- message: a\n  options:\n    emotion: null"),
+            "face tag null",
+            in_main("- message: a\n  options:\n    face_tag: null"),
+        ),
+        (
+            "unknown face tag",
+            in_main("- message: a\n  options:\n    face_tag: hapy"),
+        ),
+        (
+            "face tag number",
+            in_main("- message: a\n  options:\n    face_tag: 1"),
         ),
         (
             "speed null",
@@ -1157,6 +1165,13 @@ fn param_types_match_the_parser() {
         defs["node"]["oneOf"][1]["properties"]["params"]["additionalProperties"]["$ref"],
         "#/$defs/paramType"
     );
+}
+
+#[test]
+fn face_tags_match_the_parser() {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let in_schema = &schema["$defs"]["messageOptions"]["properties"]["face_tag"]["enum"];
+    assert_eq!(in_schema, &serde_json::to_value(FaceTag::ALL).unwrap());
 }
 
 /// The schema has one definition per line kind, and each allows the keys the parser allows

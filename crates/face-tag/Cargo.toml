@@ -3,8 +3,7 @@ name = "face-tag"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# Not decided yet. Without this line, the next release would publish it.
-publish = false
+publish.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "Facial expressions of drawn characters, as an enum named after Danbooru's tags"

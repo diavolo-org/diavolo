@@ -705,7 +705,7 @@ mod tests {
     use crate::visit_log::LineVisits;
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
-    use dialogue::MessageKind;
+    use dialogue::{FaceTag, MessageKind};
 
     fn runner_with_args(raw_dialogue: &str, args: &str) -> Result<Runner, StartError> {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
@@ -1878,6 +1878,31 @@ nodes:
             texts_with_actors(raw_dialogue, "en-US"),
             ["Hi, Guide.", "Guide guide.png 2 0 true", "Guide guide.png"]
         );
+    }
+
+    #[test]
+    fn face_tag_is_of_the_message_shown() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - message: Hm.
+    options:
+      face_tag: thinking
+  - message: Well.
+  - confirm: Really?
+    options:
+      message:
+        face_tag: doyagao
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        for expected in [Some(FaceTag::Thinking), None, Some(FaceTag::Doyagao)] {
+            runner.update_view();
+            assert_eq!(runner.view().face_tag(), expected);
+            runner.dispatch(Action::Skip).unwrap();
+            runner.dispatch(Action::Advance).unwrap();
+        }
     }
 
     #[test]

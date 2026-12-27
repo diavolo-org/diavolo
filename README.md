@@ -70,7 +70,7 @@ cargo run -p bevy-diavolo --example ui --features examples
 | [`diavolo-dialogue`](crates/dialogue/README.md) | Read and check dialogue files; it also documents the format |
 | [`diavolo`](crates/diavolo/README.md) | Build a player of your own: the low-level engine |
 | [`diavolo-tester`](crates/tester/README.md) | Nothing directly: the terminal UI of `diavolo-cli` |
-| [`face-tag`](crates/face-tag/README.md) | Name the facial expressions of characters; it does not depend on diavolo, and is not published yet |
+| [`face-tag`](crates/face-tag/README.md) | Name the facial expressions of characters; the names a message's `face_tag` takes. It does not depend on diavolo |
 
 They share one version. What changes in each is in the [changelog](CHANGELOG.md).
 

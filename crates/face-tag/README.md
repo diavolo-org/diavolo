@@ -22,4 +22,23 @@ assert_eq!(tag.fallbacks()[0], FaceTag::Smug);
 - There is no tag for a neutral face, since Danbooru has none: `expressionless` is a face that shows no emotion at all.
 - It has no dependencies and is `no_std` (it needs `alloc`). The feature `serde` reads and writes tags and categories as their names.
 
+## The names
+
+| Category | Tags |
+|---|---|
+| `calm` | `expressionless`, `serious`, `thinking`, `pensive` |
+| `joy` | `happy`, `smile`, `light_smile`, `grin`, `laughing`, `stifled_laugh`, `happy_tears`, `excited`, `ecstasy` |
+| `pride` | `confident`, `determined`, `smug`, `smirk`, `doyagao` |
+| `malice` | `evil_smile`, `evil_grin`, `crazy_smile`, `crazy` |
+| `anger` | `angry`, `furious`, `annoyed`, `frustrated`, `scowl`, `frown`, `pout`, `sulking`, `envy` |
+| `contempt` | `disgust`, `disdain`, `skeptical` |
+| `boredom` | `bored`, `unamused`, `jitome`, `sigh` |
+| `sadness` | `sad`, `sad_smile`, `crying`, `sobbing`, `depressed`, `despair`, `disappointed`, `lonely`, `guilt` |
+| `surprise` | `surprised`, `confused` |
+| `fear` | `scared`, `horrified`, `screaming`, `panicking`, `traumatized`, `distress` |
+| `unease` | `worried`, `nervous`, `nervous_smile`, `forced_smile` |
+| `embarrassment` | `embarrassed`, `shy`, `flustered`, `blush` |
+| `physical` | `sleepy`, `exhausted`, `drunk`, `pain`, `wince` |
+| `sexual` | `seductive_smile`, `naughty_face`, `aroused`, `torogao`, `ahegao`, `ohogao`, `ohhoai`, `fucked_silly` |
+
 This crate is not affiliated with Danbooru.

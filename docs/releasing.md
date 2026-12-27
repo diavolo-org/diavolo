@@ -1,9 +1,8 @@
 # Releasing
 
-A release publishes every crate of the workspace to crates.io, except `xtask` and `face-tag`,
-which have `publish = false`, tags the commit `v<version>`, and makes a GitHub release of the
-version's changelog section. There are no binaries: the `diavolo` command is installed with
-`cargo install diavolo-cli`.
+A release publishes every crate of the workspace except `xtask` to crates.io, tags the commit
+`v<version>`, and makes a GitHub release of the version's changelog section. There are no
+binaries: the `diavolo` command is installed with `cargo install diavolo-cli`.
 
 ## Versions
 

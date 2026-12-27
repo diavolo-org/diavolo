@@ -506,7 +506,25 @@
           "description": "speech (default): part of the story, an actor's line or narration. system: a message from the game itself (e.g. \"Save the game?\"), with no owner; a host may refuse dialogues that contain one.",
           "enum": ["speech", "system"]
         },
-        "emotion": { "type": "string" },
+        "face_tag": {
+          "description": "The speaker's facial expression, a name of the crate face-tag.",
+          "enum": [
+            "expressionless", "serious", "thinking", "pensive",
+            "happy", "smile", "light_smile", "grin", "laughing", "stifled_laugh", "happy_tears", "excited", "ecstasy",
+            "confident", "determined", "smug", "smirk", "doyagao",
+            "evil_smile", "evil_grin", "crazy_smile", "crazy",
+            "angry", "furious", "annoyed", "frustrated", "scowl", "frown", "pout", "sulking", "envy",
+            "disgust", "disdain", "skeptical",
+            "bored", "unamused", "jitome", "sigh",
+            "sad", "sad_smile", "crying", "sobbing", "depressed", "despair", "disappointed", "lonely", "guilt",
+            "surprised", "confused",
+            "scared", "horrified", "screaming", "panicking", "traumatized", "distress",
+            "worried", "nervous", "nervous_smile", "forced_smile",
+            "embarrassed", "shy", "flustered", "blush",
+            "sleepy", "exhausted", "drunk", "pain", "wince",
+            "seductive_smile", "naughty_face", "aroused", "torogao", "ahegao", "ohogao", "ohhoai", "fucked_silly"
+          ]
+        },
         "speed": {
           "description": "Typing speed factor.",
           "type": "number"

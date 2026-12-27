@@ -462,6 +462,16 @@ mod tests {
     }
 
     #[test]
+    fn readme_lists_every_tag() {
+        let readme = include_str!("../README.md");
+        for category in FaceCategory::ALL {
+            let tags: Vec<_> = category.tags().iter().map(|t| format!("`{t}`")).collect();
+            let row = format!("| `{category}` | {} |\n", tags.join(", "));
+            assert!(readme.contains(&row), "{row}");
+        }
+    }
+
+    #[test]
     fn sexual_tags_are_told_apart() {
         assert!(FaceTag::Ahegao.is_sexual());
         assert!(!FaceTag::Blush.is_sexual());
