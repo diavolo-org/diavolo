@@ -4,6 +4,7 @@
 
 use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
+use crate::call_stack::Caller;
 use crate::data::{Data, Evaluating};
 use crate::events::EventId;
 use crate::input_rules::InputRefusal;
@@ -141,8 +142,65 @@ impl Runner {
                 .map_err(|_| Rejection::AlreadySelected)?;
         }
 
-        // Selected, so the line moves on.
+        // Selected, so the line moves on, or opens the item's node over itself.
+        self.open_selected(choice_key)?;
         Ok(self.advance()?)
+    }
+
+    /// Calls the node that the item `key` of the current choice, now selected, calls, if any.
+    fn open_selected(&mut self, key: &ItemKey) -> Result<(), RunError> {
+        let (choice, file, visit_index) = {
+            let data = self.store.data.borrow();
+            let Some(LineType::Choice(choice)) = data.current_line_type(&self.files) else {
+                unreachable!("an item was selected, so the line is a choice");
+            };
+            let cursor = data.call_stack.cursor();
+            let visit_index = (data.visit_log)
+                .latest_choice_index(cursor, data.call_stack.current_frame_id())
+                .expect("the choice shown has been visited");
+            (choice, cursor.node.file, visit_index)
+        };
+        let calls = {
+            let data = self.store.data.borrow();
+            let cursor = data.call_stack.cursor();
+            (data.visit_log.choice_visit(cursor, visit_index))
+                .and_then(|visit| visit.items().iter().find(|item| item.key == *key))
+                .is_some_and(|item| item.calls)
+        };
+        let Some(call) = choice.call(key).filter(|_| calls) else {
+            return Ok(());
+        };
+
+        self.store.data.borrow_mut().evaluating = Evaluating::Answered;
+        let called = Self::eval_call(&mut self.boa_ctx, &self.files, file, call);
+        self.store.data.borrow_mut().evaluating = Evaluating::Line;
+        let (_, node, params) = called?;
+
+        let mut data = self.store.data.borrow_mut();
+        // The choice's message is the current line's only until the node is entered.
+        Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
+        data.call(Caller::Choice, node, params, visit_index, &self.files)
+    }
+
+    /// Closes the node open over the latest choice, with those it called, and goes back to the
+    /// choice.
+    pub(super) fn handle_cancel(&mut self) -> Handled {
+        {
+            let mut data = self.store.data.borrow_mut();
+            match View::new(&self.store.engine, &data, &self.files) {
+                View::Terminated(code) => return Err(Rejection::Terminated(code).into()),
+                // The host is doing what the event asked: it would complete it with nobody
+                // waiting for it.
+                View::Await { .. } => return Err(Rejection::Awaiting.into()),
+                _ => {}
+            }
+            if data.call_stack.choice_sites().next().is_none() {
+                return Err(Rejection::NothingToCancel.into());
+            }
+            Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
+            data.call_stack.pop_to_choice();
+        }
+        Ok(self.run(true)?)
     }
 
     pub(super) fn handle_set_selected(&mut self, key: &ItemKey, selected: bool) -> Handled {
@@ -291,7 +349,7 @@ impl Runner {
 
     /// Evaluates the `valid` of `line`, a selection or an input, which must give a boolean.
     fn eval_valid(&mut self, valid: &JsExpression, line: &str) -> Result<bool, RunError> {
-        self.store.data.borrow_mut().evaluating = Evaluating::Valid;
+        self.store.data.borrow_mut().evaluating = Evaluating::Answered;
         let result = self.boa_ctx.eval_boolean(valid);
         self.store.data.borrow_mut().evaluating = Evaluating::Line;
         result?.map_err(|value| {

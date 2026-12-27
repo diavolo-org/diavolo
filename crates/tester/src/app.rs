@@ -283,6 +283,7 @@ impl App {
                     return None;
                 }
                 KeyCode::Tab => Input::Skip,
+                KeyCode::Backspace => Input::Cancel,
                 KeyCode::Enter if has_selectable => Input::Confirm,
                 KeyCode::Enter => Input::Advance,
                 KeyCode::Up if has_selectable => Input::MoveCursor(Direction::Previous),

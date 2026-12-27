@@ -603,7 +603,7 @@ impl BoaCtx {
                                     // line being entered counts that visit itself.
                                     Evaluating::Line => visited_count + 1,
                                     // The visit is among the recorded ones.
-                                    Evaluating::Valid => visited_count,
+                                    Evaluating::Answered => visited_count,
                                 };
                                 line_obj.set(key, entered_count, true, context)?;
                             }
