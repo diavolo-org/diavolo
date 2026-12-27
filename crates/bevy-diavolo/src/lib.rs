@@ -585,7 +585,7 @@ params:
 nodes:
   main:
   - confirm: Attack?
-  - eval: hp = hp - 3
+  - set: { hp: hp - 3 }
 "#;
 
     const FRAME: Duration = Duration::from_millis(16);

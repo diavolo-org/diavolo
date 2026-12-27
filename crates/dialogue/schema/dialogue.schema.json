@@ -133,7 +133,7 @@
     },
 
     "line": {
-      "description": "A line has exactly one of: message, choice, selection, confirm, input, eval, goto, call, emit, await, return, exit.",
+      "description": "A line has exactly one of: message, choice, selection, confirm, input, set, compute, goto, call, emit, await, return, exit.",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/messageLine" },
@@ -141,7 +141,8 @@
         { "$ref": "#/$defs/choiceLine" },
         { "$ref": "#/$defs/selectionLine" },
         { "$ref": "#/$defs/inputLine" },
-        { "$ref": "#/$defs/evalLine" },
+        { "$ref": "#/$defs/setLine" },
+        { "$ref": "#/$defs/computeLine" },
         { "$ref": "#/$defs/gotoLine" },
         { "$ref": "#/$defs/callLine" },
         { "$ref": "#/$defs/emitLine" },
@@ -342,16 +343,41 @@
         }
       }
     },
-    "evalLine": {
+    "jsValue": {
+      "description": "A value, given by a JavaScript expression, or written as a number or a boolean.",
+      "anyOf": [
+        { "$ref": "#/$defs/jsCode" },
+        { "type": ["number", "boolean"] }
+      ]
+    },
+    "setLine": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["eval"],
+      "required": ["set"],
       "properties": {
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
-        "eval": {
-          "description": "JavaScript script: any statements.",
-          "$ref": "#/$defs/jsCode"
+        "set": {
+          "description": "New values of `mut` params, by the name of the param (`gold`), or of a key or field in it (`bag.potion`). Every value is evaluated before any is set. A list is set only as a whole.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+          },
+          "additionalProperties": { "$ref": "#/$defs/jsValue" }
+        }
+      }
+    },
+    "computeLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "compute"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "compute": {
+          "description": "Evaluated when the line is reached, and kept as `lines.<id>.value`.",
+          "$ref": "#/$defs/jsValue"
         }
       }
     },

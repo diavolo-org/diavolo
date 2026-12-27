@@ -1,7 +1,9 @@
 mod param_name;
+mod param_path;
 mod param_var;
 
 pub use param_name::{ParamName, ParseParamNameError};
+pub use param_path::{ParamPath, ParamPathError, ParseParamPathError};
 pub use param_var::{Mutability, ParamType, ParamVar, ParseParamTypeError, ParseParamVarError};
 
 use indexmap::IndexMap;

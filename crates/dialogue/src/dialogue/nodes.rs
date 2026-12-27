@@ -212,10 +212,10 @@ mod tests {
 
     #[test]
     fn round_trip_keeps_the_order() {
-        let yaml = "main:\n- eval: a\nfoo:\n- eval: b\nbar:\n- eval: c\n";
+        let yaml = "main:\n- return: a\nfoo:\n- return: b\nbar:\n- return: c\n";
         let nodes: Nodes = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(names(&nodes), ["main", "foo", "bar"]);
-        assert_eq!(nodes["foo"], node("- eval: b\n"));
+        assert_eq!(nodes["foo"], node("- return: b\n"));
         assert_eq!(serde_yaml::to_string(&nodes).unwrap(), yaml);
     }
 
@@ -274,37 +274,39 @@ mod tests {
     #[test]
     fn insert_appends_a_new_name_and_replaces_in_place() {
         let mut nodes = empty_nodes(&["main", "foo"]);
-        assert_eq!(nodes.insert(key("bar"), node("- eval: x\n")), None);
+        assert_eq!(nodes.insert(key("bar"), node("- return: x\n")), None);
         assert_eq!(
             nodes.insert(key("main"), node("- exit: 0\n")),
             Some(Node::default())
         );
         assert_eq!(names(&nodes), ["main", "foo", "bar"]);
         assert_eq!(nodes.main(), &node("- exit: 0\n"));
-        assert_eq!(nodes["bar"], node("- eval: x\n"));
+        assert_eq!(nodes["bar"], node("- return: x\n"));
     }
 
     #[test]
     fn main_mut_and_get_mut_change_a_node() {
-        let mut nodes: Nodes = serde_yaml::from_str("main:\n- eval: a\nfoo:\n- eval: b\n").unwrap();
-        nodes.main_mut()[0] = line("eval: y\n");
-        nodes.get_mut(&key("foo")).unwrap()[0] = line("eval: z\n");
-        assert_eq!(nodes.main(), &node("- eval: y\n"));
-        assert_eq!(nodes["foo"], node("- eval: z\n"));
+        let mut nodes: Nodes =
+            serde_yaml::from_str("main:\n- return: a\nfoo:\n- return: b\n").unwrap();
+        nodes.main_mut()[0] = line("return: y\n");
+        nodes.get_mut(&key("foo")).unwrap()[0] = line("return: z\n");
+        assert_eq!(nodes.main(), &node("- return: y\n"));
+        assert_eq!(nodes["foo"], node("- return: z\n"));
         assert!(nodes.get_mut(&key("bar")).is_none());
     }
 
     #[test]
     fn iter_mut_reaches_every_node_in_order() {
-        let mut nodes: Nodes = serde_yaml::from_str("main:\n- eval: a\nfoo:\n- eval: b\n").unwrap();
+        let mut nodes: Nodes =
+            serde_yaml::from_str("main:\n- return: a\nfoo:\n- return: b\n").unwrap();
         for (name, node) in &mut nodes {
             node[0].id = Some(name.as_str().parse().unwrap());
         }
         for (name, node) in nodes.iter_mut() {
             node[0].r#if = Some(name.as_str().parse().unwrap());
         }
-        assert_eq!(nodes.main(), &node("- id: main\n  if: main\n  eval: a\n"));
-        assert_eq!(nodes["foo"], node("- id: foo\n  if: foo\n  eval: b\n"));
+        assert_eq!(nodes.main(), &node("- id: main\n  if: main\n  return: a\n"));
+        assert_eq!(nodes["foo"], node("- id: foo\n  if: foo\n  return: b\n"));
     }
 
     #[test]
