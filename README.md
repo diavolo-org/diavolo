@@ -16,7 +16,7 @@ nodes:
     call: buy
   - message: See you!
   buy:
-  - eval: gold -= 30
+  - set: { gold: gold - 30 }
   - message: Here you are. ${gold}G left.
 ```
 
