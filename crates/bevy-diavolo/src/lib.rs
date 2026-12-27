@@ -57,16 +57,18 @@ pub use asset::{AssetDialogueData, DialogueAsset, DialogueLoader, DialogueLoader
 pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
-    ArgChange, ArgValue, Direction, EndReason, Input, ItemKey, ListType, PlayId, RawDialogueData,
-    RestartArgs, SelectableList, SelectionView, TotalRange, View,
+    ArgChange, ArgValue, Direction, EndReason, EventId, EventName, Input, ItemKey, ListType,
+    ParamType, PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent,
+    TotalRange, View, serde_json,
 };
 
 pub mod prelude {
     pub use crate::{
         ArgChange, ArgValue, ChoiceTimeout, DialogueArgsChanged, DialogueChoiceTimedOut,
-        DialogueCommand, DialogueEnded, DialogueError, DialogueStarted, DialogueView,
-        DialogueViewChanged, DiavoloPlugin, DiavoloSettings, DiavoloSystems, Direction, EndReason,
-        Input, ItemKey, ListType, PlayId, RawDialogueData, RestartArgs, SelectableList, View,
+        DialogueCommand, DialogueEnded, DialogueError, DialogueEvent, DialogueStarted,
+        DialogueView, DialogueViewChanged, DiavoloPlugin, DiavoloSettings, DiavoloSystems,
+        Direction, EndReason, EventId, Input, ItemKey, ListType, PlayId, RawDialogueData,
+        RestartArgs, SelectableList, View,
     };
     #[cfg(feature = "asset")]
     pub use crate::{AssetDialogueData, DialogueAsset};
@@ -90,6 +92,7 @@ impl Plugin for DiavoloPlugin {
             .add_message::<DialogueStarted>()
             .add_message::<DialogueChoiceTimedOut>()
             .add_message::<DialogueArgsChanged>()
+            .add_message::<DialogueEvent>()
             .add_message::<DialogueViewChanged>()
             .add_message::<DialogueEnded>()
             .add_message::<DialogueError>()
@@ -192,6 +195,20 @@ pub enum DialogueCommand {
     ///
     /// Changes made by this are not sent as [`DialogueArgsChanged`].
     SetArgs(String),
+    /// Tells the dialogue that an event ([`DialogueEvent`]) is done. The dialogue goes on if it
+    /// waits for the event (an `await` line).
+    ///
+    /// Nothing happens if the event is not one to complete any more, such as when the dialogue has
+    /// ended. If the result does not fit the event, [`DialogueError`] is sent, and the event stays
+    /// to be completed.
+    ///
+    /// It comes from the game rather than the user, so it is processed also while the virtual time
+    /// is paused.
+    CompleteEvent {
+        id: EventId,
+        /// The event's result, of the type it declares; `None` for an event that declares none.
+        result: Option<serde_json::Value>,
+    },
     /// An input of the user. The plugin sends [`Input::Tick`] every frame, so there is usually no
     /// need to.
     ///
@@ -226,7 +243,23 @@ pub struct DialogueChoiceTimedOut {
     pub text: String,
 }
 
-/// The dialogue changed `mut` args. The changes made by one command or in one frame come together.
+/// The dialogue sent an event, with an `emit` or an `await` line, for the game to do something.
+///
+/// Complete each with [`DialogueCommand::CompleteEvent`] once it is done, awaited or not: the
+/// dialogue may look at whether an emitted one is completed.
+///
+/// Args changed before the event are sent as [`DialogueArgsChanged`] first. But a system reads
+/// each kind of message apart, so it sees all changes of a frame before or after its events.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct DialogueEvent {
+    /// The dialogue that sent it.
+    pub id: PlayId,
+    /// The event, with its own id, by which it is completed.
+    pub event: SentEvent,
+}
+
+/// The dialogue changed `mut` args. The changes made by one command or in one frame come together,
+/// unless the dialogue sent a [`DialogueEvent`] between them.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct DialogueArgsChanged {
     pub id: PlayId,
@@ -281,7 +314,8 @@ impl DialogueView {
     ///
     /// While a message is typing, showing all of it ([`Input::Skip`]); with a choice or confirm,
     /// deciding on the item at the cursor ([`Input::Confirm`]); otherwise going on
-    /// ([`Input::Advance`]). `None` when there is no dialogue or it has ended. In a selection it
+    /// ([`Input::Advance`]). `None` when there is no dialogue, it has ended, or it waits for the
+    /// game to complete an event. In a selection it
     /// selects or unselects the item at the cursor ([`Input::Confirm`]); committing the selection
     /// is a separate [`Input::Commit`].
     pub fn accept_input(&self) -> Option<Input> {
@@ -289,7 +323,7 @@ impl DialogueView {
             return Some(Input::Confirm);
         }
         let view = self.view.as_ref()?;
-        if matches!(view, View::None | View::Terminated(_)) {
+        if matches!(view, View::None | View::Terminated(_) | View::Await { .. }) {
             return None;
         }
         // Choices, confirms and selections also type their message, until their items can be
@@ -372,6 +406,9 @@ impl DiavoloPlayer {
                 Ok(())
             }
             DialogueCommand::SetArgs(args) => self.player.set_args(&args),
+            DialogueCommand::CompleteEvent { id, result } => {
+                self.player.complete_event(id, result).map(drop)
+            }
             DialogueCommand::Input(input) => {
                 self.player.dispatch(input);
                 Ok(())
@@ -387,6 +424,7 @@ struct Outputs<'w> {
     started: MessageWriter<'w, DialogueStarted>,
     timed_out: MessageWriter<'w, DialogueChoiceTimedOut>,
     args_changed: MessageWriter<'w, DialogueArgsChanged>,
+    events: MessageWriter<'w, DialogueEvent>,
     view_changed: MessageWriter<'w, DialogueViewChanged>,
     ended: MessageWriter<'w, DialogueEnded>,
     errors: MessageWriter<'w, DialogueError>,
@@ -415,6 +453,11 @@ impl Outputs<'_> {
                 PlayerEvent::ArgsChanged(changes) => {
                     if let Some(id) = state.current {
                         self.args_changed.write(DialogueArgsChanged { id, changes });
+                    }
+                }
+                PlayerEvent::Event(event) => {
+                    if let Some(id) = state.current {
+                        self.events.write(DialogueEvent { id, event });
                     }
                 }
                 PlayerEvent::ViewChanged => {
@@ -910,5 +953,64 @@ nodes:
         assert_eq!(texts, ["First A", "Second D"]);
         let reasons: Vec<_> = ended.iter().map(|e| e.reason.clone()).collect();
         assert_eq!(reasons, [EndReason::Finished { exit_code: 3 }]);
+    }
+
+    const BATTLE: &str = r#"
+events:
+  battle:
+    params: { enemy: string }
+    result: string
+nodes:
+  main:
+  - await: battle
+    args: { enemy: '"slime"' }
+  - exit: 'prev.result === "win" ? 1 : 2'
+"#;
+
+    #[test]
+    fn event_is_sent_and_completed_while_paused() {
+        let mut app = app();
+        send(
+            &mut app,
+            DialogueCommand::Play(RawDialogueData::new(BATTLE)),
+        );
+        app.update();
+
+        let [DialogueStarted { id }] = drain::<DialogueStarted>(&mut app)[..] else {
+            panic!("exactly one dialogue must start");
+        };
+        let sent = drain::<DialogueEvent>(&mut app);
+        let [DialogueEvent { id: of, event }] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(*of, id);
+        assert_eq!(event.name, "battle");
+        assert_eq!(event.arg("enemy"), Some(&ArgValue::from("slime")));
+        assert!(view(&app).view.as_ref().unwrap().is_await());
+        assert!(view(&app).accept_input().is_none());
+
+        // A result that does not fit is an error, and the dialogue waits on.
+        let complete = |result: Option<serde_json::Value>| DialogueCommand::CompleteEvent {
+            id: event.id,
+            result,
+        };
+        send(&mut app, complete(Some(1.into())));
+        app.update();
+        assert_eq!(drain::<DialogueError>(&mut app).len(), 1);
+        assert!(view(&app).is_playing());
+
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        send(&mut app, complete(Some("win".into())));
+        app.update();
+        let reason = EndReason::Finished { exit_code: 1 };
+        assert_eq!(
+            drain::<DialogueEnded>(&mut app),
+            [DialogueEnded { id, reason }]
+        );
+
+        // Completing it late is no error.
+        send(&mut app, complete(Some("win".into())));
+        app.update();
+        assert!(drain::<DialogueError>(&mut app).is_empty());
     }
 }

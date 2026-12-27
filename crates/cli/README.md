@@ -82,7 +82,9 @@ diavolo play intro.dialogue.yml --actors actors.json --args args.json
 | `f`       | Toggle fast-forward.                                          |
 | `p`       | Pause / resume.                                               |
 | `r`       | Restart the dialogue from the beginning with its original args. |
-| `q`       | Quit.                                                         |
+| `q` / `Esc` | Quit.                                                       |
+
+Events the dialogue sends (`emit` and `await`) are shown in the log. You complete the ones it waits for, in place of the game: with `Enter`, after typing the result if the event has one. A `string` is typed as it is, and any other type as JSON (`true`, `[1, 2]`). While you type, only `Enter`, `Backspace` and `Esc` keep their meaning. Events of `emit` lines are not completed, so `completed` stays `false` for them.
 
 Logs are shown inside the terminal UI rather than printed to the terminal.
 

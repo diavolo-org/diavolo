@@ -4,14 +4,15 @@ mod eval_items;
 mod eval_selection;
 mod evaluated_line;
 
-use super::arg_value::ArgValue;
-use super::args_state::{ArgChange, ArgsError};
+use super::arg_value::{ArgValue, PathError};
+use super::args_state::ArgsError;
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
 use super::call_stack::CallParams;
 use super::clock::{Clock, Timestamp};
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
+use super::events::{EvaluatedEvent, EventId, Output};
 use super::store::Store;
 use super::view::View;
 use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
@@ -40,7 +41,7 @@ impl Runner {
     /// Starts `dialogue` with the actors and args of `ctx`, on the settings of `engine`.
     ///
     /// Checks `ctx` against the dialogue (actor count, args), then runs from the start of
-    /// `main` until the first line that waits for the player.
+    /// `main` until the first line that waits for the player or the host.
     pub fn new(engine: Engine, dialogue: Dialogue, ctx: DialogueCtx) -> Result<Runner, StartError> {
         // The real time is read once: the dialogue's time runs from it as the host advances it.
         let clock = Clock::new(engine.wall_clock().now());
@@ -99,25 +100,29 @@ impl Runner {
         self.store.data.borrow().args.to_json().to_string()
     }
 
-    /// Returns the changes made to `mut` args by the dialogue since the last call.
+    /// Returns what the dialogue has told the host since the last call, in the order it
+    /// happened: the events it sent, and the changes it made to `mut` args.
     ///
-    /// Args are only mutated while JS runs inside `new`, `dispatch` and
-    /// `update_view`, so calling this after each of those is enough to see every change.
-    pub fn take_arg_changes(&mut self) -> Vec<ArgChange> {
-        self.store.data.borrow_mut().args.take_changes()
+    /// Lines only run inside `new` and `dispatch`, so calling this after each of those is
+    /// enough to see everything.
+    pub fn take_outputs(&mut self) -> Vec<Output> {
+        self.store.data.borrow_mut().take_outputs()
     }
 
     /// Sets args to values changed outside the dialogue, given as a JSON object string of some
     /// of the args (such as `{"gold": 70}`).
     ///
     /// Any arg can be set, `mut` or not. The values are type-checked, and either all of them
-    /// or none is set. They are not reported by [`Runner::take_arg_changes`].
+    /// or none is set. They are not reported by [`Runner::take_outputs`].
     ///
     /// Lines are evaluated when they are visited, so the current line (e.g. a message
     /// interpolating an arg) keeps its text; the new values apply from the next evaluation.
     pub fn set_args(&mut self, values: &str) -> Result<(), ArgsError> {
         let values: serde_json::Value = serde_json::from_str(values)?;
-        self.store.data.borrow_mut().args.set_from_host(&values)
+        let mut data = self.store.data.borrow_mut();
+        data.args.set_from_host(&values)?;
+        data.events.forget_changes(&values);
+        Ok(())
     }
 
     /// Advances the dialogue's time by `delta`, e.g. the time since the last frame.
@@ -157,7 +162,7 @@ impl Runner {
         self.failure.as_ref()
     }
 
-    /// Carries out `action` of the player.
+    /// Carries out `action` of the player, or of the host ([`Action::Complete`]).
     ///
     /// Returns whether it was carried out, or why it does not apply now: a rejection is part
     /// of normal play, and changes nothing. Fails if the dialogue failed to run on from it
@@ -182,6 +187,7 @@ impl Runner {
             Action::SetSelected(ref key, selected) => self.handle_set_selected(key, selected),
             Action::SetQuantity(ref key, quantity) => self.handle_set_quantity(key, quantity),
             Action::Commit => self.handle_commit(),
+            Action::Complete { id, ref result } => self.handle_complete(id, result.as_ref()),
         };
 
         match result {
@@ -236,7 +242,7 @@ impl Runner {
         Ok(self)
     }
 
-    /// Runs lines until one waits for the player or the dialogue ends.
+    /// Runs lines until one waits for the player or the host, or the dialogue ends.
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
@@ -328,6 +334,14 @@ impl Runner {
                 Next::Call(target, params) => {
                     let visit_index = visit_index.expect("A call line keeps its visits");
                     data.call(target, params, visit_index, self.dialogue.nodes())?;
+                }
+                Next::Send(event) => {
+                    let visit_index = visit_index.expect("An emit or await line keeps its visits");
+                    let awaited = event.awaited;
+                    data.send_event(event, visit_index);
+                    if awaited {
+                        return Ok(ControlFlow::Break(()));
+                    }
                 }
                 Next::Return(value) => data.ret(value),
             }
@@ -434,6 +448,29 @@ impl Runner {
                     Self::eval_call_args(ctx, dialogue.types(), &node_key, called, &call.args)?;
                 EvaluatedLine::Call(node_key, params)
             }
+            LineType::Emit(call) | LineType::Await(call) => {
+                let event = dialogue
+                    .events()
+                    .get(&call.event)
+                    .expect("a dialogue declares the events it sends");
+                let args = Self::eval_args(
+                    ctx,
+                    dialogue.types(),
+                    event.params(),
+                    &call.args,
+                    |arg, error| RunError::EventArgType {
+                        event: call.event.clone(),
+                        arg,
+                        error,
+                    },
+                )?;
+                EvaluatedLine::Event(EvaluatedEvent {
+                    name: call.event.clone(),
+                    args,
+                    awaited: matches!(line_type, LineType::Await(_)),
+                    result: event.result().cloned(),
+                })
+            }
             LineType::Return(r#return) => {
                 EvaluatedLine::Return(ctx.eval_expression(&r#return.expression)?)
             }
@@ -455,10 +492,9 @@ impl Runner {
         Ok(LineOutcome::Visit(evaluated_line))
     }
 
-    /// Evaluates the `args` of a call of `called` (named `node_key`), in the order written, and
-    /// gives each param its value, in the order the node declares them. A call to a fixed node
-    /// was checked when the dialogue was parsed; one to a template is checked here, once its
-    /// target is known.
+    /// Evaluates the `args` of a call of `called` (named `node_key`), and gives each param its
+    /// value. A call to a fixed node was checked when the dialogue was parsed; one to a template
+    /// is checked here, once its target is known.
     fn eval_call_args(
         ctx: &mut BoaCtx,
         types: &dialogue::Types,
@@ -480,17 +516,31 @@ impl Runner {
             });
         }
 
+        Self::eval_args(ctx, types, params, args, |arg, error| {
+            RunError::CallArgType {
+                node: node_key.clone(),
+                arg,
+                error,
+            }
+        })
+    }
+
+    /// Evaluates `args`, in the order written, and gives each of `params` its value, in the
+    /// order they are declared. There is an arg for each param and no other. `type_error` makes
+    /// the error for a value that is not of its param's type.
+    fn eval_args(
+        ctx: &mut BoaCtx,
+        types: &dialogue::Types,
+        params: &dialogue::Params,
+        args: &CallArgs,
+        type_error: impl Fn(String, Box<PathError>) -> RunError,
+    ) -> Result<CallParams, RunError> {
         let mut values = Vec::with_capacity(args.len());
         for (name, expression) in args {
             let value = ctx.eval_expression(expression)?;
             let param_type = params.get(name).expect("every arg is a param").param_type();
-            let value = ArgValue::from_js(&value, param_type, types, ctx)?.map_err(|error| {
-                RunError::CallArgType {
-                    node: node_key.clone(),
-                    arg: name.to_string(),
-                    error: Box::new(error),
-                }
-            })?;
+            let value = ArgValue::from_js(&value, param_type, types, ctx)?
+                .map_err(|error| type_error(name.to_string(), Box::new(error)))?;
             values.push((name, value));
         }
         Ok(params
@@ -610,6 +660,15 @@ pub enum Action {
     SetQuantity(ItemKey, i64),
     /// Commits a selection's selected items, and advances.
     Commit,
+    /// The host has done what the event `id` asked. The dialogue goes on if it waits for the
+    /// event (an `await` line).
+    ///
+    /// `result` is the event's, of the type it declares, and `None` for an event that declares
+    /// none. The action is rejected, and the event stays to be completed, if it does not fit.
+    Complete {
+        id: EventId,
+        result: Option<serde_json::Value>,
+    },
 }
 
 #[cfg(test)]
@@ -617,7 +676,7 @@ mod tests {
     use super::*;
     use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
-    use crate::{ArgError, Dialogue, DialogueCtx, Engine};
+    use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
     use boa_engine::JsValue;
     use dialogue::MessageKind;
 
@@ -625,6 +684,15 @@ mod tests {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
         let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
         Runner::new(Engine::default(), dialogue, ctx)
+    }
+
+    /// The arg changes of a dialogue that sent no event since the last call.
+    fn take_arg_changes(runner: &mut Runner) -> Vec<ArgChange> {
+        match runner.take_outputs().as_slice() {
+            [] => Vec::new(),
+            [Output::ArgsChanged(changes)] => changes.clone(),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -650,19 +718,19 @@ nodes:
         // Instantiating runs up to the confirm. The two assignments are combined into one change,
         // and the assignment to the immutable `name` (in sloppy mode) is ignored.
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "count".into(),
                 old: ArgValue::from(1),
                 new: ArgValue::from(3),
             }]
         );
-        assert!(runner.take_arg_changes().is_empty());
+        assert!(take_arg_changes(&mut runner).is_empty());
 
         runner.dispatch(Action::Skip).unwrap();
         runner.dispatch(Action::Confirm(true)).unwrap();
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "count".into(),
                 old: ArgValue::from(3),
@@ -760,7 +828,7 @@ nodes:
             ArgValue::from_json(&value, &"Player".parse().unwrap(), &types).unwrap()
         };
         assert_eq!(
-            runner.take_arg_changes(),
+            take_arg_changes(&mut runner),
             vec![ArgChange {
                 key: "player".into(),
                 old: player(

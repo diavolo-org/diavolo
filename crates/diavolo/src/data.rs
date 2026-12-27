@@ -2,6 +2,7 @@ use super::args_state::ArgsState;
 use super::call_stack::{CallParams, CallSite, CallStack};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
+use super::events::{EvaluatedEvent, EventsState, Output};
 use super::playback::Playback;
 use super::runner::{EvaluatedLine, RunError, StartError};
 use super::visit::*;
@@ -19,6 +20,7 @@ pub(crate) struct Data {
     pub(crate) visit_log: VisitLog,
     pub(crate) exit_code: Option<u8>,
     pub(crate) args: ArgsState,
+    pub(crate) events: EventsState,
     pub(crate) clock: Clock,
     /// Whether a line's `if` is being evaluated: the line has not been entered yet.
     pub(crate) evaluating_if: bool,
@@ -41,6 +43,7 @@ impl Data {
             visit_log: VisitLog::default(),
             exit_code: None,
             args: ArgsState::default(),
+            events: EventsState::default(),
             clock,
             evaluating_if: false,
         }
@@ -158,6 +161,25 @@ impl Data {
             evaluated_line,
             self.clock.now(),
         )
+    }
+
+    /// Sends `event` to the host, from the visit `visit_index` to the current line.
+    pub(crate) fn send_event(&mut self, event: EvaluatedEvent, visit_index: usize) {
+        // The host is to see the args as they were when the event was sent.
+        let changes = self.args.take_changes();
+        self.events.send(
+            event,
+            self.call_stack.cursor().clone(),
+            self.call_stack.current_frame_id(),
+            visit_index,
+            changes,
+        );
+    }
+
+    /// What the dialogue has told the host since the last call.
+    pub(crate) fn take_outputs(&mut self) -> Vec<Output> {
+        let changes = self.args.take_changes();
+        self.events.take_outputs(changes)
     }
 
     pub(crate) fn node_visits_or_panic(&self) -> &NodeVisits {

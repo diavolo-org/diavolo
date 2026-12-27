@@ -112,6 +112,11 @@ fn valid_cases_are_accepted() {
         ),
         ("version", "version: '0.0'\nnodes:\n  main: []\n".into()),
         (
+            "events, emitted and awaited",
+            "types:\n  Quest:\n    id: string\nevents:\n  start_battle:\n    params:\n      enemy: string\n    result: string\n  give:\n    params: { quest: Quest }\n    result: list<Quest>\n  fade_out: {}\n  empty: { params: {} }\nnodes:\n  main:\n  - emit: fade_out\n  - emit: empty\n    args: {}\n  - id: battle\n    if: a\n    await: start_battle\n    args:\n      enemy: '\"slime\"'\n  - args:\n      quest: q\n    await: give\n".into(),
+        ),
+        ("no events", "events: {}\nnodes:\n  main: []\n".into()),
+        (
             "node with params, called with args",
             "nodes:\n  main:\n  - call: greet\n    args:\n      name: player\n      times: 2\n      loud: null\n  greet:\n    params:\n      name: string\n      times: integer\n      loud: boolean\n    lines:\n    - message: hi\n".into(),
         ),
@@ -338,6 +343,47 @@ fn invalid_cases_are_rejected() {
             "nodes:\n  main: []\n  foo:\n    params:\n      params: integer\n    lines: []\n"
                 .into(),
         ),
+        (
+            "event without a value",
+            "events:\n  a:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event name with hyphen",
+            "events:\n  a-b: {}\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event params without a value",
+            "events:\n  a:\n    params:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event result without a value",
+            "events:\n  a:\n    result:\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut event param",
+            "events:\n  a:\n    params: { n: mut integer }\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "mut event result",
+            "events:\n  a:\n    result: mut integer\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "event param named params",
+            "events:\n  a:\n    params: { params: integer }\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "unknown event key",
+            "events:\n  a:\n    returns: integer\nnodes:\n  main: []\n".into(),
+        ),
+        (
+            "events without a value",
+            "events:\nnodes:\n  main: []\n".into(),
+        ),
+        ("emit empty string", in_main("- emit: ''")),
+        ("await a template", in_main("- await: '${x}'")),
+        ("emit a number", in_main("- emit: 1")),
+        ("emit and await", in_main("- emit: a\n  await: a")),
+        ("options on await", in_main("- await: a\n  options: {}")),
         ("args on eval", in_main("- eval: x\n  args:\n    a: 1")),
         ("args as a list", in_main("- call: main\n  args: [1]")),
         ("empty arg", in_main("- call: main\n  args:\n    a: ''")),
@@ -976,7 +1022,7 @@ fn param_types_match_the_parser() {
 }
 
 /// The schema has one definition per line kind, and each allows the keys the parser allows
-/// beside the kind's own: `id` and `if` always, `owner` and `options` where the kind takes them.
+/// beside the kind's own: `id` and `if` always, `owner`, `args` and `options` where the kind takes them.
 #[test]
 fn line_kinds_match_the_parser() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
@@ -1018,7 +1064,7 @@ fn line_kinds_match_the_parser() {
         if kind.allows_options() {
             expected.push("options");
         }
-        if kind == LineKind::Call {
+        if kind.allows_args() {
             expected.push("args");
         }
         keys.sort_unstable();
@@ -1104,6 +1150,11 @@ fn semantic_rules_are_parser_only() {
         ("goto index out of range", in_main("- goto: 1")),
         ("goto quoted index out of range", in_main("- goto: '1'")),
         ("goto unknown id", in_main("- goto: nowhere")),
+        ("emit undeclared event", in_main("- emit: nowhere")),
+        ("await with an unknown arg", "events:\n  a: {}\nnodes:\n  main:\n  - await: a\n    args: { n: 1 }\n".into()),
+        ("emit missing an arg", "events:\n  a:\n    params: { n: integer }\nnodes:\n  main:\n  - emit: a\n".into()),
+        ("event param of an undeclared type", "events:\n  a:\n    params: { q: Quest }\nnodes:\n  main: []\n".into()),
+        ("event result of an undeclared type", "events:\n  a:\n    result: list<Quest>\nnodes:\n  main: []\n".into()),
         ("call unknown node", in_main("- call: nowhere")),
         (
             "call with an unknown arg",

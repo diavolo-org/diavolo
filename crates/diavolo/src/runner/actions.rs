@@ -1,11 +1,12 @@
-//! The player's actions: each checks that it applies to what is shown now, rejecting it with
+//! The player's actions, and the host's completions of events: each checks that it applies to what is shown now, rejecting it with
 //! nothing changed if not, then changes the current line's visit and runs on if it moves on.
 
 use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
 use crate::data::Data;
+use crate::events::EventId;
 use crate::view::View;
-use crate::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit};
+use crate::visit::{ChoiceVisit, ConfirmVisit, EventVisit, SelectionVisit};
 
 use dialogue::{ItemKey, JsExpression, LineType};
 use std::cell::RefMut;
@@ -50,6 +51,7 @@ impl Runner {
                         return Err(Rejection::NotCommitted.into());
                     }
                 }
+                View::Await { .. } => return Err(Rejection::Awaiting.into()),
             }
         }
 
@@ -193,6 +195,39 @@ impl Runner {
 
         // Committed, so the line moves on.
         Ok(self.advance()?)
+    }
+
+    /// Records that the host has completed the event `id`, and moves on if it was awaited.
+    pub(super) fn handle_complete(
+        &mut self,
+        id: EventId,
+        result: Option<&serde_json::Value>,
+    ) -> Handled {
+        let awaited = {
+            let mut data = self.store.data.borrow_mut();
+            if data.call_stack.is_empty() {
+                return Err(Rejection::Terminated(data.exit_code.unwrap_or_default()).into());
+            }
+            let event = data.events.pending(id).ok_or(Rejection::UnknownEvent)?;
+            let result = event.check_result(result, self.dialogue.types())?;
+            let (cursor, visit_index) = (event.cursor.clone(), event.visit_index);
+            let awaited = event.awaited;
+
+            data.events.remove(id);
+            let now = data.clock.now();
+            data.visit_log
+                .visits_mut::<EventVisit>(&cursor)
+                .and_then(|visits| visits.get_mut(visit_index))
+                .expect("a pending event was sent by a visit of an emit or an await line")
+                .complete(result, now);
+            awaited
+        };
+
+        if awaited {
+            // The dialogue has waited at the line that sent it, so it moves on from there.
+            self.advance()?;
+        }
+        Ok(())
     }
 
     /// Evaluates a selection's `valid`, which must give a boolean.

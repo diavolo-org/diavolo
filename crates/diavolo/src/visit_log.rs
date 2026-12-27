@@ -94,6 +94,10 @@ impl VisitLog {
                 let (target, args) = evaluated_line.into_call_or_panic();
                 visits.push(frame, CallVisit::new(target, args, now))
             }
+            LineVisits::Event(visits) => {
+                let event = evaluated_line.into_event_or_panic();
+                visits.push(frame, EventVisit::new(event.name, event.args, now))
+            }
             LineVisits::Return(visits) => {
                 // The value goes to the caller's `CallVisit`; this only checks the line type.
                 let _value = evaluated_line.into_return_or_panic();
@@ -189,6 +193,8 @@ pub(crate) enum LineVisits {
     Eval(VisitsOf<EvalVisit>),
     Goto(VisitsOf<GotoVisit>),
     Call(VisitsOf<CallVisit>),
+    /// Of an `emit` or an `await` line.
+    Event(VisitsOf<EventVisit>),
     Return(VisitsOf<ReturnVisit>),
     Exit,
 }
@@ -213,6 +219,7 @@ impl LineVisits {
             LineVisits::Eval(_)
             | LineVisits::Goto(_)
             | LineVisits::Call(_)
+            | LineVisits::Event(_)
             | LineVisits::Return(_)
             | LineVisits::Exit => None,
         }
@@ -227,6 +234,7 @@ impl LineVisits {
             LineVisits::Eval(s) => !s.is_empty(),
             LineVisits::Goto(s) => !s.is_empty(),
             LineVisits::Call(s) => !s.is_empty(),
+            LineVisits::Event(s) => !s.is_empty(),
             LineVisits::Return(s) => !s.is_empty(),
             LineVisits::Exit => false,
         }
@@ -241,6 +249,7 @@ impl LineVisits {
             LineVisits::Eval(s) => s.len(),
             LineVisits::Goto(s) => s.len(),
             LineVisits::Call(s) => s.len(),
+            LineVisits::Event(s) => s.len(),
             LineVisits::Return(s) => s.len(),
             LineVisits::Exit => 0,
         }
@@ -257,6 +266,7 @@ impl LineVisits {
             LineVisits::Eval(s) => s.count_in(frame),
             LineVisits::Goto(s) => s.count_in(frame),
             LineVisits::Call(s) => s.count_in(frame),
+            LineVisits::Event(s) => s.count_in(frame),
             LineVisits::Return(s) => s.count_in(frame),
             LineVisits::Exit => 0,
         }
@@ -273,6 +283,7 @@ impl From<&LineType> for LineVisits {
             LineType::Eval(_) => LineVisits::Eval(EvalVisits::default()),
             LineType::Goto(_) => LineVisits::Goto(GotoVisits::default()),
             LineType::Call(_) => LineVisits::Call(CallVisits::default()),
+            LineType::Emit(_) | LineType::Await(_) => LineVisits::Event(EventVisits::default()),
             LineType::Return(_) => LineVisits::Return(ReturnVisits::default()),
             LineType::Exit(_) => LineVisits::Exit,
         }
@@ -353,6 +364,7 @@ type SelectionVisits = VisitsOf<SelectionVisit>;
 type EvalVisits = VisitsOf<EvalVisit>;
 type GotoVisits = VisitsOf<GotoVisit>;
 type CallVisits = VisitsOf<CallVisit>;
+type EventVisits = VisitsOf<EventVisit>;
 type ReturnVisits = VisitsOf<ReturnVisit>;
 
 // These read the latest visit that `frame` can see; see `VisitsOf::latest`.

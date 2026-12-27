@@ -2,6 +2,11 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/diavolo-org/diavolo/refs/heads/main/crates/dialogue/schema/dialogue.schema.json
 version: '0.0'
 name: The Riddle Gate
+events:
+  play_sound:
+    params:
+      sound: string
+  open_gate: {}
 nodes:
   main:
   - message: The road ends at an old stone gate. A face carved into it opens its eyes.
@@ -39,7 +44,11 @@ nodes:
 
   correct:
   - message: '"An echo. Well said."'
-  - message: The gate grinds open, and sunlight spills through.
+  - emit: play_sound
+    args:
+      sound: '"grinding stone"'
+  - await: open_gate
+  - message: The gate stands open, and sunlight spills through.
   - return: true
 
   incorrect:

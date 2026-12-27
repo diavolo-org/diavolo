@@ -6,6 +6,7 @@ use super::arg_value::ArgValue;
 use super::clock::Clock;
 use super::data::Data;
 use super::engine::Engine;
+use super::visit::EventVisit;
 use dialogue::{
     ChoiceTexts, GotoTarget, JsExpression, JsScript, LineIf, ParamName, TemplateText, Text, Texts,
 };
@@ -365,24 +366,74 @@ impl BoaCtx {
         }
     }
 
-    /// With `with_entered_count`, the current line gets `entered_count` and
-    /// `entered_count_in_call`, for `self`.
     /// A getter for `self.<name>` that throws: read in the line's `if`, the count would
     /// include a visit that may not happen.
     fn not_in_if_getter(name: &'static str) -> NativeFunction {
         let visited_name = name.replace("entered", "visited");
+        Self::throwing_getter(format!(
+            "self.{name} is not available in if, \
+             since the line has not been entered yet: use self.{visited_name}"
+        ))
+    }
+
+    /// A getter that throws a `TypeError` with `message`.
+    fn throwing_getter(message: String) -> NativeFunction {
+        // SAFETY: the closure holds no GC-managed value, only the message.
         unsafe {
             NativeFunction::from_closure(move |_, _, _| {
-                Err(JsNativeError::typ()
-                    .with_message(format!(
-                        "self.{name} is not available in if, \
-                         since the line has not been entered yet: use self.{visited_name}"
-                    ))
-                    .into())
+                Err(JsNativeError::typ().with_message(message.clone()).into())
             })
         }
     }
 
+    /// Sets what an `emit` or an `await` line tells of `visit`, its latest: `None` before the
+    /// first.
+    fn set_event_properties(
+        line_obj: &JsObject,
+        visit: Option<&EventVisit>,
+        clock: &Clock,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let completed = visit.and_then(EventVisit::completed);
+        line_obj.set(js_string!("completed"), completed.is_some(), true, context)?;
+        let Some(visit) = visit else {
+            return Ok(());
+        };
+
+        let args = Self::params_object(visit.args(), context)?;
+        line_obj.set(js_string!("args"), args, true, context)?;
+
+        let Some(completed) = completed else {
+            // `undefined` could go unnoticed: say that there is no result yet instead.
+            let message = format!(
+                "result of event '{}' is not available before the event is completed: \
+                 send it with `await`, or check `completed` first",
+                visit.event()
+            );
+            line_obj.define_property_or_throw(
+                js_string!("result"),
+                PropertyDescriptor::builder()
+                    .get(Self::throwing_getter(message).to_js_function(context.realm()))
+                    .enumerable(true)
+                    .configurable(false)
+                    .build(),
+                context,
+            )?;
+            return Ok(());
+        };
+
+        let completed_at =
+            Self::create_instant(clock.epoch_millis(completed.completed_at), context)?;
+        line_obj.set(js_string!("completed_at"), completed_at, true, context)?;
+        if let Some(result) = &completed.result {
+            let result = result.to_js(context)?;
+            line_obj.set(js_string!("result"), result, true, context)?;
+        }
+        Ok(())
+    }
+
+    /// With `with_entered_count`, the current line gets `entered_count` and
+    /// `entered_count_in_call`, for `self`.
     fn lines_getter(data: Rc<RefCell<Data>>, with_entered_count: bool) -> NativeFunction {
         unsafe {
             NativeFunction::from_closure(
@@ -565,6 +616,12 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
+                            LineVisits::Event(state) => Self::set_event_properties(
+                                &line_obj,
+                                state.latest(frame),
+                                &data.clock,
+                                context,
+                            )?,
                             LineVisits::Return(_state) => {}
                             LineVisits::Exit => {}
                         }

@@ -5,7 +5,7 @@
 //!
 //! Change detection is pull-based: JS only runs synchronously inside `Runner` calls, so the
 //! setter just records the change, and the host collects it afterwards with
-//! [`ArgsState::take_changes`] (exposed as `Runner::take_arg_changes`).
+//! [`ArgsState::take_changes`] (exposed through `Runner::take_outputs`).
 
 use super::arg_proxy::arg_proxy;
 use super::arg_value::{ArgValue, PathError, Step, path_string, type_at};
@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A change of a single `mut` arg, coalesced since the last
-/// [`Runner::take_arg_changes`](crate::Runner::take_arg_changes).
+/// [`Output::ArgsChanged`](crate::Output::ArgsChanged).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArgChange {
     pub key: String,

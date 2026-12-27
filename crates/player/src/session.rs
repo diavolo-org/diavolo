@@ -1,5 +1,5 @@
-use diavolo::ArgChange;
-use diavolo::dialogue::ItemKey;
+use diavolo::dialogue::{EventName, ItemKey, ParamType};
+use diavolo::{ArgChange, ArgValue};
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, TryRecvError};
@@ -9,9 +9,59 @@ use std::sync::mpsc::{self, TryRecvError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PlayId(pub(crate) u64);
 
+/// Identifies one event sent by a dialogue's `emit` or `await` line, for
+/// [`Player::complete_event`](crate::Player::complete_event). No other event of the same player
+/// has it, of another played dialogue included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventId {
+    pub(crate) play: PlayId,
+    pub(crate) event: diavolo::EventId,
+}
+
+/// An event a dialogue's `emit` or `await` line sent to the host, which completes it with
+/// [`Player::complete_event`](crate::Player::complete_event) once it has done what was asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentEvent {
+    pub id: EventId,
+    pub name: EventName,
+    /// The value each param of the event got, in the order it declares them.
+    pub args: Vec<(String, ArgValue)>,
+    /// Whether the dialogue waits until the event is completed (sent by an `await` line).
+    pub awaited: bool,
+    /// The type of the result the event is completed with, `None` for one without a result.
+    pub result: Option<ParamType>,
+}
+
+impl SentEvent {
+    pub(crate) fn new(play: PlayId, event: diavolo::SentEvent) -> Self {
+        let diavolo::SentEvent {
+            id,
+            name,
+            args,
+            awaited,
+            result,
+        } = event;
+        Self {
+            id: EventId { play, event: id },
+            name,
+            args,
+            awaited,
+            result,
+        }
+    }
+
+    /// The value of the param named `name`.
+    pub fn arg(&self, name: &str) -> Option<&ArgValue> {
+        self.args
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+}
+
 /// An event of the [`Player`](crate::Player), delivered through its [`Session`].
 ///
-/// The events of each played dialogue come as `Started`, then any `ArgsChanged`,
+/// The events of each played dialogue come as `Started`, then any `ArgsChanged`, `Event`,
 /// `ChoiceTimedOut` and `ViewChanged`, then `Ended`. Only one dialogue plays at a time, so these
 /// runs never interleave: when a dialogue is replaced, its `Ended` comes right before the
 /// next `Started`. The events between them therefore belong to the dialogue of the last
@@ -35,13 +85,24 @@ pub enum PlayerEvent {
     /// The dialogue changed `mut` args.
     ///
     /// One event carries every change made while the player loaded the dialogue or handled
-    /// one input, so the receiver sees them as a single transition. It is never empty, holds
-    /// at most one change per key, and lists the keys in the order they were first changed.
+    /// one input, so the receiver sees them as a single transition; only an [`Event`] splits
+    /// them, into those made before and after it. It is never empty, holds at most one change
+    /// per key, and lists the keys in the order they were first changed.
+    ///
+    /// [`Event`]: PlayerEvent::Event
     ArgsChanged(Vec<ArgChange>),
+    /// The dialogue sent an event, with an `emit` or an `await` line.
+    ///
+    /// Complete each with [`Player::complete_event`] once what it asks is done, awaited or not:
+    /// the dialogue may look at whether an emitted one is completed. Comes after the
+    /// `ArgsChanged` of the lines before it.
+    ///
+    /// [`Player::complete_event`]: crate::Player::complete_event
+    Event(SentEvent),
     /// What the host renders changed: [`Player::view`] or the selection of
     /// [`Player::selectable_list`]. Read them again to redraw.
     ///
-    /// Sent at most once per input, after `ArgsChanged`. A newly played dialogue has no view
+    /// Sent at most once per input, after `ArgsChanged` and `Event`. A newly played dialogue has no view
     /// until its first [`Input::Tick`], which reports it. While a message is being typed,
     /// every tick that reveals more characters reports a change.
     ///

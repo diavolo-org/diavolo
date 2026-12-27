@@ -6,21 +6,23 @@ mod session;
 // The types of `diavolo` that appear in the player's API (or that a host needs to use the
 // dialogues it plays, e.g. `Dialogue` to check a dialogue file), so that a host can depend on
 // this crate alone.
-pub use diavolo::dialogue::ItemKey;
 pub use diavolo::dialogue::ParseDialogueError;
+pub use diavolo::dialogue::{EventName, ItemKey, ParamType};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
 /// The crate of [`Config::language`]'s type.
 pub use diavolo::language_tags;
+/// The crate of the type of an event's result ([`Player::complete_event`]).
+pub use diavolo::serde_json;
 pub use diavolo::{
-    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, InvalidConfigValue, RunError,
-    SelectionView, StartError, TotalRange, TypingConfig, View,
+    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, EventResultError,
+    InvalidConfigValue, RunError, SelectionView, StartError, TotalRange, TypingConfig, View,
 };
 
-use diavolo::{DialogueCtx, Runner};
+use diavolo::{DialogueCtx, Dispatched, Output, Rejection, Runner};
 pub use selectable_list::{ListType, SelectableList};
-pub use session::{EndReason, PlayId, PlayerEvent, Session};
+pub use session::{EndReason, EventId, PlayId, PlayerEvent, SentEvent, Session};
 
 use session::EventSender;
 use std::time::Duration;
@@ -35,6 +37,8 @@ pub enum Error {
     Instantiate(#[source] StartError),
     #[error("invalid args: {0}")]
     Args(String),
+    #[error("cannot complete the event: {0}")]
+    EventResult(#[from] EventResultError),
     #[error("no dialogue is playing")]
     NotPlaying,
 }
@@ -46,7 +50,7 @@ pub enum Error {
 /// the time since the last frame, every frame), and read [`Player::view`] and
 /// [`Player::selectable_list`] to render it.
 ///
-/// Every dialogue the player plays reports when it starts, its arg and view changes, and
+/// Every dialogue the player plays reports when it starts, its events, arg and view changes, and
 /// how it ended through the player's one [`Session`], given by [`Player::new`]. The host
 /// can keep that session across dialogues, and redraw only on
 /// [`PlayerEvent::ViewChanged`].
@@ -185,6 +189,40 @@ impl Player {
             .map_err(|e| Error::Args(e.to_string()))
     }
 
+    /// Tells the dialogue that the event `id`, from [`PlayerEvent::Event`], is done, and gives
+    /// its result. The dialogue goes on if it waits for the event (an `await` line).
+    ///
+    /// Returns whether the event was still to be completed. `false` is part of normal play, and
+    /// changes nothing: the dialogue has ended since, or the line has sent another event.
+    ///
+    /// `result` is the event's, of the type it declares ([`SentEvent::result`]), and `None` for
+    /// an event that declares none. Fails if it does not fit, and the event stays to be
+    /// completed: an awaited one keeps the dialogue waiting.
+    pub fn complete_event(
+        &mut self,
+        id: EventId,
+        result: Option<serde_json::Value>,
+    ) -> Result<bool, Error> {
+        if self.current != Some(id.play) {
+            return Ok(false);
+        }
+        let moves_on = self.view().is_some_and(View::is_await);
+        let action = diavolo::Action::Complete {
+            id: id.event,
+            result,
+        };
+        let completed = match self.run_action(action, moves_on) {
+            Some(Dispatched::Rejected(Rejection::EventResult(error))) => return Err(error.into()),
+            Some(dispatched) => dispatched.is_accepted(),
+            // It was completed, but the dialogue failed to run on.
+            None => return Ok(true),
+        };
+        if completed {
+            self.dispatch(Input::Tick(Duration::ZERO));
+        }
+        Ok(completed)
+    }
+
     /// Handles a user input.
     pub fn dispatch(&mut self, input: Input) {
         if !self.has_dialogue() {
@@ -231,7 +269,7 @@ impl Player {
         id
     }
 
-    /// Sends the arg changes, choice timeout, view change and finish of the current dialogue.
+    /// Sends the events and arg changes, choice timeout, view change and finish of the current dialogue.
     /// Nothing is sent once it has ended.
     fn emit_events(&mut self) {
         let view_changed = std::mem::take(&mut self.view_changed);
@@ -242,7 +280,6 @@ impl Player {
             return;
         };
 
-        let changes = runner.take_arg_changes();
         let exit_code = runner.exit_code();
         // The player never moves past an expired choice by itself, so it is still the view when
         // the input that expired it ends. It stays on screen until `Advance`; report it once.
@@ -262,9 +299,7 @@ impl Player {
             }
         };
 
-        if !changes.is_empty() {
-            self.send(PlayerEvent::ArgsChanged(changes));
-        }
+        self.emit_outputs();
         if let Some(key) = timed_out {
             self.send(PlayerEvent::ChoiceTimedOut { key });
         }
@@ -273,6 +308,19 @@ impl Player {
         }
         if let Some(exit_code) = exit_code {
             self.end_current(EndReason::Finished { exit_code });
+        }
+    }
+
+    /// Sends the events and the arg changes of the current dialogue, in the order they happened.
+    fn emit_outputs(&mut self) {
+        let (Some(play), Some(runner)) = (self.current, self.runner.as_mut()) else {
+            return;
+        };
+        for output in runner.take_outputs() {
+            self.send(match output {
+                Output::ArgsChanged(changes) => PlayerEvent::ArgsChanged(changes),
+                Output::Event(event) => PlayerEvent::Event(SentEvent::new(play, event)),
+            });
         }
     }
 
@@ -424,25 +472,37 @@ impl Player {
                 | RunnerAction::SetQuantity(..)
                 | RunnerAction::SetSelected(..)
         );
+        let accepted = self
+            .run_action(ra, moves_on)
+            .is_some_and(|dispatched| dispatched.is_accepted());
+        // Show the action's effect without letting time pass.
+        accepted.then_some(Input::Tick(Duration::ZERO))
+    }
+
+    /// Dispatches `ra` to the runner, which leaves the current line if `moves_on` and it is
+    /// accepted. `None` if the dialogue failed, which has ended it.
+    fn run_action(&mut self, ra: diavolo::Action, moves_on: bool) -> Option<Dispatched> {
         let dispatched = self
             .runner
             .as_mut()
             .expect("runner must be present when dispatching action")
             .dispatch(ra);
-        let accepted = match dispatched {
-            Ok(dispatched) => dispatched.is_accepted(),
-            Err(error) => {
-                self.end_current(EndReason::Failed(error));
-                return None;
+        match dispatched {
+            Ok(dispatched) => {
+                // The next line may be another choice that has already expired (e.g. with a
+                // zero timeout), which never shows a view that has not; report it again.
+                if dispatched.is_accepted() && moves_on {
+                    self.timeout_reported = false;
+                }
+                Some(dispatched)
             }
-        };
-        // The next line may be another choice that has already expired (e.g. with a
-        // zero timeout), which never shows a view that has not; report it again.
-        if accepted && moves_on {
-            self.timeout_reported = false;
+            Err(error) => {
+                // What the lines before the failing one told the host has happened.
+                self.emit_outputs();
+                self.end_current(EndReason::Failed(error));
+                None
+            }
         }
-        // Show the action's effect without letting time pass.
-        accepted.then_some(Input::Tick(Duration::ZERO))
     }
 }
 
@@ -1479,6 +1539,144 @@ nodes:
         assert!(matches!(
             player.restart(RestartArgs::Original),
             Err(Error::NotPlaying)
+        ));
+    }
+
+    const BATTLE: &str = r#"
+params:
+  gold: mut integer
+events:
+  fade: {}
+  battle:
+    params: { enemy: string }
+    result: string
+nodes:
+  main:
+  - eval: gold = 1
+  - id: faded
+    emit: fade
+  - eval: gold = 2
+  - id: fight
+    await: battle
+    args: { enemy: '"slime"' }
+  - message: ${lines.fight.result} ${lines.faded.completed}
+"#;
+
+    fn battle() -> RawDialogueData {
+        RawDialogueData::new(BATTLE).args(r#"{"gold": 0}"#)
+    }
+
+    fn sent(events: &[PlayerEvent]) -> Vec<SentEvent> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlayerEvent::Event(event) => Some(event.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn events_are_sent_in_order_and_completed() {
+        let (mut player, session) = Player::new();
+        let id = player.play(battle()).unwrap();
+        let received = events(&session);
+        let [fade, fight] = <[_; 2]>::try_from(sent(&received)).unwrap();
+        let change = |old: i64, new: i64| {
+            PlayerEvent::ArgsChanged(vec![ArgChange {
+                key: "gold".into(),
+                old: old.into(),
+                new: new.into(),
+            }])
+        };
+        assert_eq!(
+            received,
+            [
+                started(id),
+                change(0, 1),
+                PlayerEvent::Event(fade.clone()),
+                change(1, 2),
+                PlayerEvent::Event(fight.clone()),
+            ]
+        );
+        assert!(!fade.awaited && fight.awaited);
+        assert_eq!(fight.result, Some(ParamType::String));
+        assert_eq!(fight.arg("enemy"), Some(&ArgValue::from("slime")));
+
+        // The user has nothing to do while it waits.
+        player.dispatch(Input::Tick(FRAME));
+        assert!(view(&player).is_await());
+        assert!(player.selectable_list().is_none());
+        events(&session);
+        player.dispatch(Input::Advance);
+        player.dispatch(Input::Skip);
+        assert!(events(&session).is_empty());
+
+        assert!(player.complete_event(fade.id, None).unwrap());
+        assert!(view(&player).is_await());
+
+        // A result that does not fit is told to the host, and the dialogue waits on.
+        let error = player.complete_event(fight.id, None).unwrap_err();
+        assert!(matches!(error, Error::EventResult(_)), "{error}");
+        assert!(view(&player).is_await());
+
+        // The view shows the next line at once.
+        assert!(player.complete_event(fight.id, Some("win".into())).unwrap());
+        assert_eq!(events(&session), [PlayerEvent::ViewChanged]);
+        player.dispatch(Input::Skip);
+        assert_eq!(view(&player).message(), Some("win true"));
+        assert!(!player.complete_event(fight.id, Some("win".into())).unwrap());
+    }
+
+    /// A late completion must not end the wait of another dialogue.
+    #[test]
+    fn completing_an_event_of_another_dialogue_changes_nothing() {
+        let (mut player, session) = Player::new();
+        player.play(battle()).unwrap();
+        let old = sent(&events(&session)).pop().unwrap();
+        player.restart(RestartArgs::Original).unwrap();
+        let new = sent(&events(&session)).pop().unwrap();
+        assert_ne!(old.id, new.id);
+
+        assert!(!player.complete_event(old.id, Some("win".into())).unwrap());
+        assert!(player.complete_event(new.id, Some("win".into())).unwrap());
+        player.stop();
+        assert!(!player.complete_event(new.id, Some("win".into())).unwrap());
+    }
+
+    /// An emitted event completed while an expired choice is shown does not report the choice
+    /// again.
+    #[test]
+    fn completing_an_emitted_event_leaves_the_line_shown() {
+        let (mut player, session) = Player::new();
+        player
+            .play(RawDialogueData::new(
+                "events:\n  fade: {}\nnodes:\n  main:\n  - emit: fade\n  - choice: [a]\n    options:\n      timeout: 1\n",
+            ))
+            .unwrap();
+        let fade = sent(&events(&session)).pop().unwrap();
+        player.dispatch(Input::Tick(Duration::from_secs(2)));
+        assert_eq!(events_except_view(&session), [timed_out("0")]);
+        assert!(player.complete_event(fade.id, None).unwrap());
+        assert!(events(&session).is_empty());
+    }
+
+    /// What was sent before a line that fails has happened.
+    #[test]
+    fn events_before_a_failure_are_sent() {
+        let (mut player, session) = Player::new();
+        let id = player
+            .play(RawDialogueData::new(
+                "events:\n  wait: {}\n  fade: {}\nnodes:\n  main:\n  - await: wait\n  - emit: fade\n  - eval: nothing.here\n",
+            ))
+            .unwrap();
+        let wait = sent(&events(&session)).pop().unwrap();
+        assert!(player.complete_event(wait.id, None).unwrap());
+        let received = events(&session);
+        assert_eq!(sent(&received)[0].name, "fade");
+        assert!(matches!(
+            received.last(),
+            Some(PlayerEvent::Ended { id: ended, reason: EndReason::Failed(_) }) if *ended == id
         ));
     }
 }

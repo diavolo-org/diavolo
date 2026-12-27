@@ -72,8 +72,9 @@ cargo run -p bevy-diavolo --example ui --features examples
 
 ## How it works
 
-- **Control** the dialogue by writing `DialogueCommand` messages: `Play`, `PlayAsset`, `Restart`, `Stop`, `SetArgs` and `Input`.
+- **Control** the dialogue by writing `DialogueCommand` messages: `Play`, `PlayAsset`, `Restart`, `Stop`, `SetArgs`, `CompleteEvent` and `Input`.
 - **Draw** what the `DialogueView` resource holds, whenever `DialogueViewChanged` comes.
+- **Do** what the dialogue asks for with its `emit` and `await` lines: each sends a `DialogueEvent`, such as `start_battle` with its args. Write `DialogueCommand::CompleteEvent` with its id, and its result if it has one, once it is done.
 - **React** to the other messages: `DialogueStarted`, `DialogueArgsChanged` (the dialogue changed values of the game's), `DialogueChoiceTimedOut`, `DialogueEnded` and `DialogueError`.
 - **Pause** with `Time<Virtual>`: the dialogue follows the game's time.
 

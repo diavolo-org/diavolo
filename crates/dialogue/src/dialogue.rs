@@ -1,6 +1,7 @@
 pub(crate) mod actor_info;
 mod de;
 pub(crate) mod dialogue_name;
+pub(crate) mod events;
 pub(crate) mod format_version;
 pub(crate) mod hidden_char;
 pub(crate) mod ident;
@@ -21,6 +22,7 @@ pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, Va
 use actor_info::{ActorCount, ActorInfo};
 use de::strict;
 use dialogue_name::DialogueName;
+use events::Events;
 use format_version::{FormatVersion, UnsupportedVersionError};
 use line_location::DialogueLocation;
 use nodes::Nodes;
@@ -74,6 +76,12 @@ pub struct Dialogue {
         skip_serializing_if = "Params::is_empty"
     )]
     params: Params,
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Events::is_empty"
+    )]
+    events: Events,
     nodes: Nodes,
 }
 
@@ -108,6 +116,8 @@ pub struct DialogueParts {
     pub types: Types,
     /// The params the host gives values for (`params`), in the order they are written.
     pub params: Params,
+    /// The events the lines send to the host (`events`), in the order they are written.
+    pub events: Events,
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
     pub nodes: Nodes,
 }
@@ -143,6 +153,7 @@ impl Dialogue {
             actor,
             types,
             params,
+            events,
             nodes,
         } = parts;
         Dialogue {
@@ -152,6 +163,7 @@ impl Dialogue {
             actor,
             types,
             params,
+            events,
             nodes,
         }
         .checked(|_| None)
@@ -167,6 +179,7 @@ impl Dialogue {
             actor,
             types,
             params,
+            events,
             nodes,
         } = self;
         DialogueParts {
@@ -176,6 +189,7 @@ impl Dialogue {
             actor,
             types,
             params,
+            events,
             nodes,
         }
     }
@@ -225,6 +239,11 @@ impl Dialogue {
     /// The params the host gives values for (`params`), in the order they are written.
     pub fn params(&self) -> &Params {
         &self.params
+    }
+
+    /// The events the lines send to the host (`events`), in the order they are written.
+    pub fn events(&self) -> &Events {
+        &self.events
     }
 
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
@@ -783,6 +802,66 @@ nodes:
                  (line 4, column 5)",
                 "call of 'greet' gives no arg for its param 'times' at main[0] (line 4, column 5)",
             ]
+        );
+    }
+
+    #[test]
+    fn events_sent_must_fit_their_declarations() {
+        let result = Dialogue::from_yaml(
+            "events:
+  start_battle:
+    params:
+      enemy: string
+    result: Outcome
+nodes:
+  main:
+  - emit: walk_to
+  - await: start_battle
+    args:
+      foe: 1
+",
+        );
+        let errors: Vec<String> = match result {
+            Err(ParseDialogueError::Validation(errors)) => {
+                errors.iter().map(ToString::to_string).collect()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            errors,
+            [
+                "the result has type 'Outcome', which is not declared under `types` \
+                 at events.start_battle (line 3, column 5)",
+                "event 'walk_to' is not declared under `events` at main[0] (line 8, column 5)",
+                "line sending event 'start_battle' gives arg 'foe', which is not one of its \
+                 params at main[1] (line 9, column 5)",
+                "line sending event 'start_battle' gives no arg for its param 'enemy' \
+                 at main[1] (line 9, column 5)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dialogue_with_events_round_trips() {
+        let raw_dialogue = "events:
+  start_battle:
+    params:
+      enemy: string
+    result: string
+  fade_out: {}
+nodes:
+  main:
+  - emit: fade_out
+  - id: battle
+    await: start_battle
+    args:
+      enemy: '\"slime\"'
+";
+        let dialogue: Dialogue = raw_dialogue.parse().unwrap();
+        assert_eq!(serde_yaml::to_string(&dialogue).unwrap(), raw_dialogue);
+        assert_eq!(
+            Dialogue::from_parts(dialogue.clone().into_parts()).unwrap(),
+            dialogue
         );
     }
 

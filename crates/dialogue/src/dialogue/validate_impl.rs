@@ -1,9 +1,10 @@
 use super::Dialogue;
 use super::actor_info::ActorCount;
+use super::events::EventName;
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
 use super::line_location::{DialogueLocation, LineLocation};
 use super::node_key::NodeKey;
-use super::params::Params;
+use super::params::{ParamType, Params};
 use super::types::TypeName;
 
 use std::collections::HashMap;
@@ -46,6 +47,12 @@ pub enum ValidationErrorKind {
     UnknownCallArg { arg: String, node: NodeKey },
     #[error("call of '{node}' gives no arg for its param '{param}'")]
     MissingCallArg { param: String, node: NodeKey },
+    #[error("event '{event}' is not declared under `events`")]
+    UndeclaredEvent { event: EventName },
+    #[error("line sending event '{event}' gives arg '{arg}', which is not one of its params")]
+    UnknownEventArg { arg: String, event: EventName },
+    #[error("line sending event '{event}' gives no arg for its param '{param}'")]
+    MissingEventArg { param: String, event: EventName },
     #[error("{used_by} has type '{name}', which is not declared under `types`")]
     UndeclaredType { name: TypeName, used_by: String },
     #[error("type '{name}' contains itself: {cycle}")]
@@ -109,7 +116,7 @@ impl ValidationError {
         &self.kind
     }
 
-    /// Where the contradiction was found: a line, or the declarations of params or types.
+    /// Where the contradiction was found: a line, or the declarations of params, types or events.
     pub fn location(&self) -> &DialogueLocation {
         &self.location
     }
@@ -209,7 +216,8 @@ impl Dialogue {
     /// line's keys, selection
     /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
-    /// and fixed `call`s that give the called node's params their args.
+    /// fixed `call`s that give the called node's params their args, and `emit`s and `await`s
+    /// that name a declared event and give its params theirs.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
         let actor_count = self.actor.count();
         let mut errors = self.validate_types();
@@ -352,6 +360,32 @@ impl Dialogue {
                             }
                         }
                     },
+                    // The event an `emit` or an `await` sends must be declared, and get an arg
+                    // for each of its params and for nothing else.
+                    LineType::Emit(call) | LineType::Await(call) => {
+                        let Some(event) = self.events.get(&call.event) else {
+                            report(ValidationErrorKind::UndeclaredEvent {
+                                event: call.event.clone(),
+                            });
+                            continue;
+                        };
+                        for arg in call.args.keys() {
+                            if !event.params().contains_key(arg) {
+                                report(ValidationErrorKind::UnknownEventArg {
+                                    arg: arg.to_string(),
+                                    event: call.event.clone(),
+                                });
+                            }
+                        }
+                        for param in event.params().keys() {
+                            if call.args.get(param).is_none() {
+                                report(ValidationErrorKind::MissingEventArg {
+                                    param: param.to_string(),
+                                    event: call.event.clone(),
+                                });
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -359,7 +393,7 @@ impl Dialogue {
         ValidationErrors::new(errors).map_or(Ok(()), Err)
     }
 
-    /// Checks that every record type a param or a field names is declared under `types`, and
+    /// Checks that every record type a param, a field or an event's result names is declared under `types`, and
     /// that no record type contains itself, through its fields or theirs.
     fn validate_types(&self) -> Vec<ValidationError> {
         let mut errors = Vec::new();
@@ -384,6 +418,22 @@ impl Dialogue {
                 node.params(),
                 DialogueLocation::NodeParams(node_key.clone()),
             );
+        }
+        for (event_name, event) in self.events.iter() {
+            check_params(event.params(), DialogueLocation::Event(event_name.clone()));
+        }
+        for (event_name, event) in self.events.iter() {
+            if let Some(record) = event.result().and_then(ParamType::record_name)
+                && self.types.get(record).is_none()
+            {
+                errors.push(ValidationError::new(
+                    ValidationErrorKind::UndeclaredType {
+                        name: record.clone(),
+                        used_by: "the result".to_owned(),
+                    },
+                    DialogueLocation::Event(event_name.clone()),
+                ));
+            }
         }
 
         for (type_name, record) in self.types.iter() {

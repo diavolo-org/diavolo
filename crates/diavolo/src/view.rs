@@ -16,7 +16,7 @@ use super::engine::Engine;
 use super::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit, ShownMessage, Visit};
 use super::visit_log::ShownVisit;
 
-use dialogue::{Choice, Confirm, LineType, Message, MessageKind, Nodes, Selection};
+use dialogue::{Choice, Confirm, EventName, LineType, Message, MessageKind, Nodes, Selection};
 
 /// What the dialogue shows now, as the host should present it. Made by the runner from the
 /// line it has stopped on; see [`Runner::update_view`](crate::Runner::update_view).
@@ -31,6 +31,11 @@ pub enum View {
     Confirm(ConfirmView),
     Choice(ChoiceView),
     Selection(SelectionView),
+    /// Waits for the host to complete an event (an `await` line). The message shown before is
+    /// not in it: a host that wants to keep that on screen does so itself.
+    Await {
+        event: EventName,
+    },
 }
 
 /// What the player can pick from now, for a host that shows it as a list.
@@ -67,8 +72,11 @@ impl View {
             (LineType::Selection(selection), Some(ShownVisit::Selection(state))) => {
                 View::Selection(Self::selection_view(engine, data, selection, state))
             }
+            (LineType::Await(call), _) => View::Await {
+                event: call.event.clone(),
+            },
             (line_type, state) => unreachable!(
-                "the runner only stops on a line it shows, after visiting it: a {:?} line with {:?}",
+                "the runner only stops on a line it shows or an await, after visiting it: a {:?} line with {:?}",
                 line_type.kind(),
                 state
             ),
@@ -228,6 +236,11 @@ impl View {
         matches!(self, View::Selection(_))
     }
 
+    /// Whether the dialogue waits for the host to complete an event.
+    pub fn is_await(&self) -> bool {
+        matches!(self, View::Await { .. })
+    }
+
     /// Whether the dialogue has ended.
     pub fn is_terminated(&self) -> bool {
         matches!(self, View::Terminated(_))
@@ -241,7 +254,7 @@ impl View {
             View::Confirm(confirm_view) => Some(confirm_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
-            View::None | View::Terminated(_) => None,
+            View::None | View::Terminated(_) | View::Await { .. } => None,
         }
     }
 

@@ -20,14 +20,15 @@ pub struct Call {
 }
 
 /// The `args` of a `call` line: for each param of the called node, the expression whose value
-/// it gets, in the order written. Each name is given once.
+/// it gets, in the order written. Those of an `emit` or an `await` line are for the params of
+/// the event it sends. Each name is given once.
 ///
 /// An expression is written as the value of `return` is: a string to evaluate, or a number, a
 /// boolean or `null` (`undefined`).
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct CallArgs(IndexMap<ParamName, JsExpression>);
 
-/// Two values for the same param in one `call`.
+/// Two values for the same param in one line's `args`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("arg '{0}' is given twice")]
 pub struct DuplicateCallArgError(pub ParamName);

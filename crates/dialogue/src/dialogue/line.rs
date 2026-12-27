@@ -83,6 +83,12 @@ impl Serialize for Line {
                     map.serialize_entry("args", &call.args)?;
                 }
             }
+            LineType::Emit(call) | LineType::Await(call) => {
+                map.serialize_entry(key, &call.event)?;
+                if !call.args.is_empty() {
+                    map.serialize_entry("args", &call.args)?;
+                }
+            }
             LineType::Return(r#return) => map.serialize_entry(key, r#return)?,
             LineType::Exit(exit) => map.serialize_entry(key, exit)?,
         }
@@ -137,8 +143,7 @@ impl<'de> de::Visitor<'de> for LineVisitor {
                     next_string_value(map, "if")
                 })?,
                 "owner" => read_once(&mut map, &mut raw.owner, "owner", |map| map.next_value())?,
-                // Only a `call` takes `args`, whatever kind of line it turns out to be: that is
-                // checked once the kind is known.
+                // Whether the line takes `args` is checked once its kind is known.
                 "args" => read_once(&mut map, &mut raw.args, "args", |map| {
                     map.next_value_seed(strict::NotNull::new())
                 })?,
@@ -238,6 +243,14 @@ where
             target: map.next_value()?,
             args: CallArgs::default(),
         }),
+        LineKind::Emit => LineType::Emit(EventCall {
+            event: next_string_value(map, kind.key())?,
+            args: CallArgs::default(),
+        }),
+        LineKind::Await => LineType::Await(EventCall {
+            event: next_string_value(map, kind.key())?,
+            args: CallArgs::default(),
+        }),
         LineKind::Return => LineType::Return(map.next_value()?),
         LineKind::Exit => LineType::Exit(map.next_value()?),
     })
@@ -252,7 +265,7 @@ struct RawLine {
     /// after it.
     r#type: Option<LineType>,
     owner: Option<Owner>,
-    /// `args`, which only a `call` takes.
+    /// `args`, for the kinds that take them.
     args: Option<CallArgs>,
     /// Whether `options` was written, wherever its value went.
     options_written: bool,
@@ -284,10 +297,10 @@ impl RawLine {
                 "'owner' can only be used with {kinds}, not with '{kind}'"
             )));
         }
-        if args.is_some() && kind != LineKind::Call {
-            let call = LineKind::Call;
+        if args.is_some() && !kind.allows_args() {
+            let kinds = quoted_kinds(LineKind::allows_args);
             return Err(E::custom(format!(
-                "'args' can only be used with '{call}', not with '{kind}'"
+                "'args' can only be used with {kinds}, not with '{kind}'"
             )));
         }
         if let Some(buffered) = buffered_options {
@@ -298,6 +311,9 @@ impl RawLine {
             LineType::Message(message) => message.owner = owner,
             LineType::Confirm(confirm) => confirm.message.owner = owner,
             LineType::Call(call) => call.args = args.unwrap_or_default(),
+            LineType::Emit(call) | LineType::Await(call) => {
+                call.args = args.unwrap_or_default();
+            }
             _ => {}
         }
         Ok(Line { id, r#if, r#type })
@@ -582,7 +598,7 @@ mod tests {
         for (yaml, expected) in [
             (
                 "id: a\n",
-                "one of 'message', 'confirm', 'choice', 'selection', 'eval', 'goto', 'call', 'return' or 'exit' must be present",
+                "one of 'message', 'confirm', 'choice', 'selection', 'eval', 'goto', 'call', 'emit', 'await', 'return' or 'exit' must be present",
             ),
             (
                 "eval: x\ngoto: 0\n",

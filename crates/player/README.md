@@ -79,8 +79,22 @@ An input that does not apply now does nothing.
 | `Started` | A dialogue started: the first event of each. |
 | `ViewChanged` | There is something to redraw. |
 | `ArgsChanged` | The dialogue changed values of the host's (its `mut` params). |
+| `Event` | The dialogue sent an event, for the host to do something. See [below](#events-of-the-dialogue). |
 | `ChoiceTimedOut` | A choice's time ran out. The player waits for `Advance` before it goes on. |
 | `Ended` | The dialogue ended, and why: the last event of each, sent exactly once. |
+
+### Events of the dialogue
+
+An `emit` or an `await` line of a dialogue sends an event, such as `start_battle`, which comes as `PlayerEvent::Event` with its name and args. Once the host has done what it asks, it calls `Player::complete_event` with the event's `id`, and with its result if it declares one:
+
+```rust,ignore
+PlayerEvent::Event(event) if event.name == "start_battle" => {
+    let result = fight(event.arg("enemy"));
+    player.complete_event(event.id, Some(result.into()))?;
+}
+```
+
+After an `await`, the dialogue goes on only then (`View::Await` is the view until it does). Complete the events of `emit` lines too: a dialogue may look at whether they are. An event of a dialogue that has ended since, or that its line has sent again, is not one to complete any more: `complete_event` then returns `false`, and nothing changes.
 
 ## Notes
 

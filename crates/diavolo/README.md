@@ -61,16 +61,18 @@ nodes:
 | `DialogueCtx` | What the host gives one run of a dialogue: its actors and its args, as JSON, and whether it may show system messages (`DialogueCtx::builder()`). |
 | `Actor` | One of the actors the host gives, as `{"name": "Alice"}` or with a name per language, `{"name": {"en": "Guide", "ja": "ガイド"}}`. The first is actor 0. A name per language is picked as a message's text is (`en-US` finds `en`); failing that it is the English one (`en`, or English of any region), and without English the first by language tag. A name must not be blank, have whitespace around it, or hold a character that cannot be seen. `data` holds the host's own data about the actor (any JSON, e.g. `{"portrait": "guide.png"}`), which `Actor::data` and `ViewActor::data` give back and the dialogue's JavaScript reads as `actors[id].data`; any other key is an error. `DialogueCtxBuilder::actors` fails with an `ActorsError`: `InvalidJson`, `NotAnArray`, `TooMany`, or `Actor { id, source }`, which says which actor is wrong and why. `DialogueCtx::actors` gives them back: `Actors::get(owner)`, `Actors::iter` and `Actors::count` (an `ActorCount`, as the dialogue's `actor.count`). |
 | `Runner` | Runs one dialogue: made by `Runner::new` from an engine, a dialogue and a context, it owns the state of the run and its JS context, so it is `!Send`. |
-| `View` | What to show now: `Message`, `Confirm`, `Choice`, `Terminated(exit_code)` or `None`. |
-| `Action` | The player's input: `Advance`, `Select(key)`, `Confirm(bool)`, `Skip` and `ToggleFastForward`. |
+| `View` | What to show now: `Message`, `Confirm`, `Choice`, `Selection`, `Await` (the dialogue waits for the host to complete an event), `Terminated(exit_code)` or `None`. |
+| `Action` | The player's input, such as `Advance`, `Select(key)`, `Confirm(bool)`, `Skip` and `ToggleFastForward`, or the host's `Complete` of an event. |
+| `Output` | What the dialogue tells the host: `ArgsChanged(changes)` or `Event(event)`. |
 
 ## Running a dialogue
 
-1. **Start.** `Runner::new` checks the context against the dialogue (actor count, args, and system messages if the context refuses them), then runs from the start of `main` until the first line that waits for the player.
+1. **Start.** `Runner::new` checks the context against the dialogue (actor count, args, and system messages if the context refuses them), then runs from the start of `main` until the first line that waits for the player or the host.
 2. **Advance time.** The dialogue never reads the wall clock: typing, fast-forward and choice timeouts only progress by `Runner::advance_time`, e.g. by each frame's delta. Stop calling it to pause, and tests are deterministic. Its JavaScript reads the same time: `Date.now()`, `new Date()` and `Temporal.Now` give the dialogue's time as a date (the real time it started at, plus the time advanced since), on the same time as the instants the runner gives, such as `lines.<id>.selected_at`. The time does not move while a script runs, so a loop waiting for `Date.now()` to pass a time never ends: wait with a choice's `timeout` instead.
 3. **Update the view.** `Runner::update_view` applies the elapsed time and returns the new `View` if it changed, or `None` if not. `Runner::view` returns the current one.
 4. **Dispatch actions.** `Runner::dispatch` returns `Ok(Dispatched::Accepted)` when it carries the action out, and `Ok(Dispatched::Rejected(rejection))` when the action does not apply now, e.g. `Select` on a message, or `Advance` while the message is typing: a `Rejection` says why, and changes nothing, so a host may ignore it. It returns `Err(RunError)` when the dialogue fails to run on from the action, e.g. its JavaScript throws or a `goto` names no line: the dialogue cannot go on, `Runner::failure` keeps the error, and every later action is rejected with `Rejection::Failed`. `Runner::new` fails with a `StartError`: the context does not fit the dialogue (`ActorCount`, `SystemMessagesRefused`, `Args`), or a `RunError` before the first line that waits.
-5. **Finish.** `Runner::exit_code` is `Some(code)` once the dialogue ends, by `exit:` or by reaching the end of `main` (`0`).
+5. **Take the outputs.** `Runner::take_outputs`, after `Runner::new` and each dispatch, returns the [events](#events) the dialogue sent and the changes it made to its [args](#args), in the order they happened.
+6. **Finish.** `Runner::exit_code` is `Some(code)` once the dialogue ends, by `exit:` or by reaching the end of `main` (`0`).
 
 ### Messages
 
@@ -82,6 +84,50 @@ A message types its text over time; `MessageView::visible_str` is the part shown
 
 `ChoiceView::items` lists the items (`ChoiceItem::key` and `ChoiceItem::text`), and `Action::Select(key)` picks one and moves on. A choice with a timeout picks its default when `ChoiceView::remaining_time` runs out, and then waits for `Advance`: `ChoiceView::can_select` turns false, and `View::selectable` offers nothing to select from it. The time counts from when the choice's message is completed (typed out or skipped), or from when the line is reached if it has no message; it does not run while the message is typing. `ConfirmView::responses` gives the yes and no texts (`ConfirmResponses::yes` and `ConfirmResponses::no`), or `None` when the confirm does not write them and the host shows its own, and `Action::Confirm(approved)` answers and moves on. Both accept the action only once their message is completed (`is_available`); a confirm also only until it is answered (`ConfirmView::can_answer`).
 
+## Events
+
+A dialogue's `emit` and `await` lines send events for the host to do something: a `SentEvent`, with the event's `name` and `args`. Once it is done, the host completes it with `Action::Complete`, by its `id` and with its result, if it declares one (`SentEvent::result` is its type):
+
+```rust
+use diavolo::{Action, Dialogue, DialogueCtx, Engine, Output, Runner};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dialogue: Dialogue = r#"
+events:
+  start_battle:
+    params:
+      enemy: string
+    result: string
+nodes:
+  main:
+  - await: start_battle
+    args:
+      enemy: '"slime"'
+  - exit: 'prev.result === "win" ? 0 : 1'
+"#
+    .parse()?;
+    let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default())?;
+    for output in runner.take_outputs() {
+        if let Output::Event(event) = output {
+            assert_eq!(event.name, "start_battle");
+            assert_eq!(event.arg("enemy").unwrap().as_str(), Some("slime"));
+            // The host fights here, for as long as it takes.
+            runner.dispatch(Action::Complete {
+                id: event.id,
+                result: Some("win".into()),
+            })?;
+        }
+    }
+    assert_eq!(runner.exit_code(), Some(0));
+    Ok(())
+}
+```
+
+- `SentEvent::awaited` tells an `await` from an `emit`. While an `await` waits, the view is `View::Await`, and the player's actions are rejected with `Rejection::Awaiting` or as they are without what they need; only `ToggleFastForward` is accepted, so that a host does not miss its release.
+- Complete emitted events too: the dialogue may look at whether they are (`lines.<id>.completed`). Nothing else changes when one is.
+- A completion is rejected, and changes nothing, when the event is not one to complete any more (`Rejection::UnknownEvent`: it is completed already, or its line has sent another one), or when the result does not fit the declaration (`Rejection::EventResult`). In the latter case the event can still be completed.
+- `Dialogue::events` lists the events a dialogue may send, e.g. to check that the host handles them all.
+
 ## Args
 
 The values of the params a dialogue declares (`params`), its args, are given as a JSON object when it starts. The dialogue can change the args of `mut` params from JavaScript, and the host can change any arg:
@@ -90,7 +136,7 @@ The values of the params a dialogue declares (`params`), its args, are given as 
 |---|---|
 | `Runner::args` | Current values, in declaration order, as `ArgValue`s. |
 | `Runner::args_json` | Current values as a JSON object, e.g. to start the dialogue again with them. |
-| `Runner::take_arg_changes` | `ArgChange`s made by the dialogue since the last call, one per arg (`old` → `new`). |
+| `Runner::take_outputs` | `Output::ArgsChanged` has the `ArgChange`s made by the dialogue since the last one, one per arg (`old` → `new`). |
 | `Runner::set_args` | Sets some args from a JSON object (`{"gold": 70}`). Type-checked; all or nothing. |
 
 Args that do not match the declaration are rejected with an `ArgsError`, by `Runner::new` (where `DialogueCtx` giving no args is the same as `{}`) and by `Runner::set_args`. It lists every rejected arg as an `ArgError`: not defined, not given, or not of the declared type.

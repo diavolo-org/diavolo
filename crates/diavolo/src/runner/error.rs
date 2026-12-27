@@ -12,8 +12,9 @@ use super::MAX_LINES_WITHOUT_WAITING;
 use crate::arg_value::PathError;
 use crate::args_state::ArgsError;
 use crate::call_stack::CallStackOverflow;
+use crate::events::EventResultError;
 use crate::visit::selection::SelectionError;
-use dialogue::{ActorCount, GotoTarget, ItemKey, NodeKey, NodesError};
+use dialogue::{ActorCount, EventName, GotoTarget, ItemKey, NodeKey, NodesError};
 
 /// Why [`Runner::new`](super::Runner::new) could not start a dialogue.
 #[derive(Debug, thiserror::Error)]
@@ -71,6 +72,13 @@ pub enum RunError {
     #[error("arg '{arg}' of the call of '{node}' {error}")]
     CallArgType {
         node: NodeKey,
+        arg: String,
+        error: Box<PathError>,
+    },
+    /// An arg of an `emit` or an `await` is not of its param's type.
+    #[error("arg '{arg}' of event '{event}' {error}")]
+    EventArgType {
+        event: EventName,
         arg: String,
         error: Box<PathError>,
     },
@@ -173,6 +181,16 @@ pub enum Rejection {
     /// The selection refused the change or the commit.
     #[error(transparent)]
     Selection(#[from] SelectionError),
+    /// The dialogue waits for the host to complete an event (an `await` line), not for the
+    /// player.
+    #[error("the dialogue is waiting for an event to be completed")]
+    Awaiting,
+    /// The event has already been completed, or its line has sent another one since.
+    #[error("the event is not one to complete any more")]
+    UnknownEvent,
+    /// The result an event is completed with is not the one it declares.
+    #[error(transparent)]
+    EventResult(#[from] EventResultError),
 }
 
 /// How an action handler ends without being carried out.
@@ -190,6 +208,12 @@ impl From<Rejection> for ActionError {
 
 impl From<SelectionError> for ActionError {
     fn from(error: SelectionError) -> Self {
+        Self::Rejected(error.into())
+    }
+}
+
+impl From<EventResultError> for ActionError {
+    fn from(error: EventResultError) -> Self {
         Self::Rejected(error.into())
     }
 }
