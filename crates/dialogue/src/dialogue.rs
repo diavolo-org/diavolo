@@ -3,7 +3,6 @@ mod de;
 pub(crate) mod declarations;
 pub(crate) mod dialogue_name;
 pub(crate) mod events;
-pub(crate) mod face_tag;
 pub(crate) mod format_version;
 pub(crate) mod hidden_char;
 pub(crate) mod ident;

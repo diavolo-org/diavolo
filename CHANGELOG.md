@@ -34,10 +34,6 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `bevy-diavolo`: the `DialogueEvent` message and `DialogueCommand::CompleteEvent`.
 - `diavolo-cli`: `diavolo play` shows events in its log, and lets you complete the ones a
   dialogue waits for. `Esc` quits, as `q` does.
-- `diavolo-dialogue`: `FaceTag`, an enum of facial expressions named as Danbooru's tags, which a
-  host can parse a message's `emotion` as, and `FaceCategory`, which groups them. Sexual ones
-  are included: `FaceTag::is_sexual` tells them apart. `FaceTag::fallbacks` gives the
-  closest expressions, for when there is no picture for one. `emotion` itself stays free-form.
 
 ### Changed
 

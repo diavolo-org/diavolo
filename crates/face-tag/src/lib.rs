@@ -1,8 +1,15 @@
-use super::de::strict;
+#![doc = include_str!("../README.md")]
+#![no_std]
 
-use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::str::FromStr;
+extern crate alloc;
+
+#[cfg(feature = "serde")]
+mod serde_impl;
+
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use core::fmt;
+use core::str::FromStr;
 
 /// Defines [`FaceTag`] and [`FaceCategory`] from one list, so that their variants, names, `ALL`
 /// and which tag is in which category cannot differ.
@@ -14,9 +21,7 @@ macro_rules! face_tags {
     )+) => {
         /// A facial expression a character's picture can show, by the names of Danbooru's tags.
         ///
-        /// It is a vocabulary for hosts, which can parse a message's free-form
-        /// [`emotion`](crate::MessageOptions::emotion) as one; a dialogue is not limited to
-        /// these names. It is a selection from Danbooru's [face tags], mostly those that name a
+        /// It is a selection from Danbooru's [face tags], mostly those that name a
         /// feeling or a kind of smile: most tags for a single part of the face, emoticons and
         /// memes are left out. Sexual expressions are included, and told apart by
         /// [`is_sexual`](FaceTag::is_sexual); tags for sexual acts are not. Danbooru has no tag
@@ -60,8 +65,8 @@ macro_rules! face_tags {
         /// What kind of expression a [`FaceTag`] is, for example to group a list of them. To
         /// find a similar expression, use [`FaceTag::fallbacks`].
         ///
-        /// Each tag is in one category, the one it fits best. The categories are diavolo's own,
-        /// not Danbooru's.
+        /// Each tag is in one category, the one it fits best. The categories are this
+        /// crate's own, not Danbooru's.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[non_exhaustive]
         pub enum FaceCategory {
@@ -255,11 +260,11 @@ impl FaceTag {
     ///
     /// They can be of another category. Those of a tag that is not
     /// [sexual](FaceTag::is_sexual) never are. When there is a picture for none of them either,
-    /// show the character's usual face: anything else would say something the dialogue does not.
+    /// show the character's usual face: anything else would say something that was not meant.
     /// Do not go on to the fallbacks of a fallback, which lead further and further away.
     ///
     /// ```
-    /// use diavolo_dialogue::FaceTag;
+    /// use face_tag::FaceTag;
     ///
     /// /// The expression to show for `tag`, of those there are pictures for.
     /// fn choose(tag: FaceTag, pictures: &[FaceTag]) -> Option<FaceTag> {
@@ -358,9 +363,16 @@ impl FaceTag {
 }
 
 /// The string is not the name of a [`FaceTag`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown face tag {0:?}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseFaceTagError(String);
+
+impl fmt::Display for ParseFaceTagError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown face tag {:?}", self.0)
+    }
+}
+
+impl core::error::Error for ParseFaceTagError {}
 
 impl FromStr for FaceTag {
     type Err = ParseFaceTagError;
@@ -370,8 +382,33 @@ impl FromStr for FaceTag {
         Self::ALL
             .iter()
             .copied()
-            .find(|tag| tag.as_str() == s)
+            .find(|value| value.as_str() == s)
             .ok_or_else(|| ParseFaceTagError(s.to_owned()))
+    }
+}
+
+/// The string is not the name of a [`FaceCategory`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseFaceCategoryError(String);
+
+impl fmt::Display for ParseFaceCategoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown face category {:?}", self.0)
+    }
+}
+
+impl core::error::Error for ParseFaceCategoryError {}
+
+impl FromStr for FaceCategory {
+    type Err = ParseFaceCategoryError;
+
+    /// Reads a name exactly as [`FaceCategory::as_str`] gives it.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|value| value.as_str() == s)
+            .ok_or_else(|| ParseFaceCategoryError(s.to_owned()))
     }
 }
 
@@ -387,39 +424,22 @@ impl fmt::Display for FaceCategory {
     }
 }
 
-impl Serialize for FaceTag {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for FaceTag {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        strict::string(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::collections::BTreeSet;
+    use alloc::collections::BTreeSet;
+    use alloc::format;
+    use alloc::string::ToString;
+    use alloc::vec::Vec;
 
     #[test]
-    fn every_tag_reads_back_from_its_name() {
+    fn names_read_back() {
         for &tag in FaceTag::ALL {
             assert_eq!(tag.as_str().parse(), Ok(tag));
-            let yaml = serde_yaml::to_string(&tag).unwrap();
-            assert_eq!(yaml.trim_end(), tag.as_str());
-            assert_eq!(serde_yaml::from_str::<FaceTag>(&yaml).unwrap(), tag);
+        }
+        for &category in FaceCategory::ALL {
+            assert_eq!(category.as_str().parse(), Ok(category));
         }
     }
 
@@ -472,6 +492,7 @@ mod tests {
             let error = name.parse::<FaceTag>().unwrap_err();
             assert_eq!(error.to_string(), format!("unknown face tag {name:?}"));
         }
-        assert!(serde_yaml::from_str::<FaceTag>("1").is_err());
+        let error = "smug".parse::<FaceCategory>().unwrap_err();
+        assert_eq!(error.to_string(), "unknown face category \"smug\"");
     }
 }
