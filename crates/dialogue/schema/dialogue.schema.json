@@ -127,13 +127,14 @@
     },
 
     "line": {
-      "description": "A line has exactly one of: message, choice, selection, confirm, eval, goto, call, emit, await, return, exit.",
+      "description": "A line has exactly one of: message, choice, selection, confirm, input, eval, goto, call, emit, await, return, exit.",
       "type": "object",
       "oneOf": [
         { "$ref": "#/$defs/messageLine" },
         { "$ref": "#/$defs/confirmLine" },
         { "$ref": "#/$defs/choiceLine" },
         { "$ref": "#/$defs/selectionLine" },
+        { "$ref": "#/$defs/inputLine" },
         { "$ref": "#/$defs/evalLine" },
         { "$ref": "#/$defs/gotoLine" },
         { "$ref": "#/$defs/callLine" },
@@ -242,6 +243,19 @@
         "confirm": { "$ref": "#/$defs/texts" },
         "owner": { "$ref": "#/$defs/owner" },
         "options": { "$ref": "#/$defs/confirmOptions" }
+      }
+    },
+    "inputLine": {
+      "description": "Asks the player for a text, read as `lines.<id>.value`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input"],
+      "properties": {
+        "id": { "$ref": "#/$defs/lineId" },
+        "if": { "$ref": "#/$defs/lineIf" },
+        "input": { "$ref": "#/$defs/texts" },
+        "owner": { "$ref": "#/$defs/owner" },
+        "options": { "$ref": "#/$defs/inputOptions" }
       }
     },
     "choiceLine": {
@@ -500,6 +514,58 @@
             "yes": { "$ref": "#/$defs/texts" },
             "no": { "$ref": "#/$defs/texts" }
           }
+        },
+        "message": { "$ref": "#/$defs/messageOptions" }
+      }
+    },
+    "inputOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initial": {
+          "description": "What the field starts with. It is not checked until it is submitted.",
+          "$ref": "#/$defs/texts"
+        },
+        "hint": {
+          "description": "What is expected, to show by the field.",
+          "$ref": "#/$defs/texts"
+        },
+        "suggestions": {
+          "description": "Answers the host may offer. Any other is taken too.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/texts" }
+        },
+        "keyboard": {
+          "description": "The on-screen keyboard to offer (default `text`), by the names of HTML's `inputmode`. It checks nothing: use `pattern` for that.",
+          "enum": ["text", "numeric", "decimal", "tel", "email", "url"]
+        },
+        "trim": {
+          "description": "Whether whitespace around the answer is removed (default `true`).",
+          "type": "boolean"
+        },
+        "normalize": {
+          "description": "The Unicode form the answer is brought into (default `nfc`). `nfkc` also makes full-width letters and digits half-width: use it for codes and numbers, not for names.",
+          "enum": ["nfc", "nfkc"]
+        },
+        "min_length": {
+          "description": "How many characters the answer must have (default 1). With 0, the question may be left unanswered.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_length": {
+          "description": "How many characters the answer may have. Must not be below `min_length`.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "description": "A JavaScript regular expression with the `v` flag, which the whole answer has to match. It must not hold a bidirectional control (U+202A to U+202E, U+2066 to U+2069) as written.",
+          "type": "string",
+          "pattern": "^[^\\u202A-\\u202E\\u2066-\\u2069]+$"
+        },
+        "valid": {
+          "description": "JavaScript expression evaluated when the player submits, with the answer as `self.value`: `false` refuses it, `true` takes it.",
+          "$ref": "#/$defs/jsCode"
         },
         "message": { "$ref": "#/$defs/messageOptions" }
       }

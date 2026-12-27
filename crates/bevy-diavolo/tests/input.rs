@@ -77,6 +77,8 @@ fn keys(app: &mut App) -> Mut<'_, ButtonInput<KeyCode>> {
 /// The commands the plugin sent, and the exit codes of the dialogues that ended.
 #[derive(Resource, Default)]
 struct Sent {
+    /// Every command, of any kind.
+    commands: usize,
     fast_forward_toggles: usize,
     exit_codes: Vec<u8>,
 }
@@ -86,7 +88,9 @@ fn record(
     mut commands: MessageReader<DialogueCommand>,
     mut ended: MessageReader<DialogueEnded>,
 ) {
-    sent.fast_forward_toggles += (commands.read())
+    let commands: Vec<_> = commands.read().collect();
+    sent.commands += commands.len();
+    sent.fast_forward_toggles += (commands.iter())
         .filter(|c| matches!(c, DialogueCommand::Input(Input::ToggleFastForward)))
         .count();
     for ended in ended.read() {
@@ -228,4 +232,41 @@ fn nothing_is_sent_when_disabled_or_without_dialogue() {
     assert_eq!(exit_code(&mut app), None);
     let view = app.world().resource::<DialogueView>();
     assert_eq!(view.selectable_list.as_ref().unwrap().selected(), Some(0));
+}
+
+/// The keys are for the game's text field while the dialogue asks for a text.
+#[test]
+fn keys_are_left_to_the_field_while_a_text_is_asked_for() {
+    let mut app = app();
+    play(
+        &mut app,
+        "nodes:\n  main:\n  - input: Name?\n  - exit: prev.value.length\n",
+    );
+    // Fast-forward is held from before the field is shown.
+    keys(&mut app).press(KeyCode::ControlLeft);
+    frame(&mut app);
+    tap(&mut app, KeyCode::Space);
+    assert!(app.world().resource::<DialogueView>().takes_text());
+    let sent = |app: &App| app.world().resource::<Sent>().commands;
+
+    keys(&mut app).release(KeyCode::ControlLeft);
+    frame(&mut app);
+    assert_eq!(fast_forward_toggles(&mut app), 2);
+
+    let before = sent(&app);
+    for key in [
+        KeyCode::Space,
+        KeyCode::Enter,
+        KeyCode::ArrowLeft,
+        KeyCode::ControlLeft,
+        KeyCode::Tab,
+    ] {
+        tap(&mut app, key);
+    }
+    assert_eq!(sent(&app), before);
+
+    app.world_mut()
+        .write_message(DialogueCommand::Input(Input::Submit("Ann".into())));
+    frame(&mut app);
+    assert_eq!(exit_code(&mut app), Some(3));
 }

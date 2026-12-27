@@ -151,6 +151,9 @@ pub enum Rejection {
     /// The action needs a selection, but another line is shown.
     #[error("no selection is shown")]
     NoSelection,
+    /// The action needs an input, but another line is shown.
+    #[error("no input is shown")]
+    NoInput,
     /// The line's message is still typing.
     #[error("the message is still typing")]
     Typing,
@@ -178,6 +181,9 @@ pub enum Rejection {
     /// The selection has not been committed, so the dialogue cannot advance.
     #[error("the selection is not committed yet")]
     NotCommitted,
+    /// The input has not been answered, so the dialogue cannot advance.
+    #[error("the input is not answered yet")]
+    NotSubmitted,
     /// The selection refused the change or the commit.
     #[error(transparent)]
     Selection(#[from] SelectionError),

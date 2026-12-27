@@ -20,6 +20,9 @@ thiserror.workspace = true
 serde_path_to_error = "0.1.20"
 indexmap.workspace = true
 language-tags.workspace = true
+# For the answers to `input` lines: their Unicode form, and their length as the player sees it.
+icu_normalizer.workspace = true
+unicode-segmentation.workspace = true
 # The system's time on the web too, where std's `SystemTime::now` panics.
 web-time = "1.1.0"
 

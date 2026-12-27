@@ -7,7 +7,7 @@ use color_eyre::eyre::Result;
 use crossterm::event::KeyCode;
 use diavolo_player::{
     Direction, EndReason, Input, ParamType, Player, PlayerEvent, RestartArgs, SentEvent, Session,
-    serde_json,
+    View, serde_json,
 };
 use ratatui::Frame;
 use ratatui::widgets::ListState;
@@ -29,6 +29,8 @@ pub struct App {
     paused: bool,
     /// The event the dialogue waits for, which the user completes for the game.
     awaited: Option<AwaitedEvent>,
+    /// The answer typed so far, while the dialogue asks for a text.
+    answer: Option<String>,
     should_quit: bool,
 }
 
@@ -77,6 +79,7 @@ impl App {
             last_render: None,
             paused: false,
             awaited: None,
+            answer: None,
 
             should_quit: false,
         }
@@ -85,7 +88,10 @@ impl App {
     fn handle_session_events(&mut self) {
         while let Some(event) = self.session.try_recv() {
             match event {
-                PlayerEvent::Started { id } => tracing::info!("Dialogue {id:?} started"),
+                PlayerEvent::Started { id } => {
+                    tracing::info!("Dialogue {id:?} started");
+                    self.answer = None;
+                }
                 PlayerEvent::ChoiceTimedOut { key } => {
                     tracing::info!("Choice timed out, selected '{key}'")
                 }
@@ -122,6 +128,77 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Starts an answer when the dialogue asks for a text, and drops it once it does not.
+    fn update_answer(&mut self) {
+        let input = self
+            .player
+            .view()
+            .and_then(View::as_input)
+            .filter(|input| input.is_available());
+        match input {
+            None => self.answer = None,
+            Some(input) if self.answer.is_none() => {
+                self.answer = Some(input.initial().to_owned());
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Submits the answer typed. One that is refused can be corrected.
+    fn submit_answer(&mut self) {
+        let Some(answer) = self.answer.take() else {
+            return;
+        };
+        self.player.dispatch(Input::Submit(answer.clone()));
+        // Without a refusal it was taken, and an input shown now is another question.
+        let refusal = self
+            .player
+            .view()
+            .and_then(View::as_input)
+            .and_then(|input| input.refusal());
+        if refusal.is_some() {
+            self.answer = Some(answer);
+        }
+    }
+
+    /// Puts the suggestion after (or before) the one that is the answer now in its place.
+    fn pick_suggestion(&mut self, direction: Direction) {
+        let input = self.player.view().and_then(View::as_input);
+        let (Some(input), Some(answer)) = (input, &mut self.answer) else {
+            return;
+        };
+        let suggestions = input.suggestions();
+        let current = suggestions.iter().position(|s| s == answer);
+        let next = match (direction, current) {
+            (Direction::Next, None) => 0,
+            (Direction::Next, Some(index)) => index + 1,
+            (Direction::Previous, None) => suggestions.len().wrapping_sub(1),
+            (Direction::Previous, Some(index)) => index.wrapping_sub(1),
+        };
+        if let Some(suggestion) = suggestions.get(next) {
+            answer.clone_from(suggestion);
+        }
+    }
+
+    /// Handles a key while an answer is typed: every character goes into it. Returns whether the
+    /// key was taken.
+    fn type_answer(&mut self, code: KeyCode) -> bool {
+        let Some(answer) = &mut self.answer else {
+            return false;
+        };
+        match code {
+            KeyCode::Char(c) => answer.push(c),
+            KeyCode::Backspace => {
+                answer.pop();
+            }
+            KeyCode::Enter => self.submit_answer(),
+            KeyCode::Up => self.pick_suggestion(Direction::Previous),
+            KeyCode::Down => self.pick_suggestion(Direction::Next),
+            _ => return false,
+        }
+        true
     }
 
     fn update_log_scroll(&mut self) {
@@ -185,7 +262,10 @@ impl App {
                 }
                 Input::Tick(delta)
             }
-            tui::Event::Key(key_event) if !self.paused && self.type_result(key_event.code) => {
+            tui::Event::Key(key_event)
+                if !self.paused
+                    && (self.type_result(key_event.code) || self.type_answer(key_event.code)) =>
+            {
                 return None;
             }
             tui::Event::Key(key_event) => match key_event.code {
@@ -238,6 +318,7 @@ impl App {
             };
 
             self.handle_session_events();
+            self.update_answer();
 
             if self.should_quit {
                 break;

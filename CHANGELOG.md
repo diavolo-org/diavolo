@@ -12,6 +12,13 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   wait until it is done and gives its result. The events are declared under the new top-level
   key `events`. See
   [Events](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#events).
+- `diavolo-dialogue`: `input` lines, which ask the player for a text and can limit it by
+  length, a regular expression and an expression. See
+  [`input`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#input).
+- `diavolo`: `View::Input` and `Action::Submit`, for these lines.
+- `diavolo-player`: `Input::Submit`.
+- `bevy-diavolo`: `DialogueView::takes_text`. The key bindings do nothing while it is `true`.
+- `diavolo-cli`: `diavolo play` takes the answers to `input` lines.
 - `diavolo`: `Output::Event`, `Action::Complete` and `View::Await`, for these events.
 - `diavolo-player`: `PlayerEvent::Event` and `Player::complete_event`.
 - `bevy-diavolo`: the `DialogueEvent` message and `DialogueCommand::CompleteEvent`.
@@ -23,11 +30,16 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo`: breaking: `Runner::take_outputs` replaces `Runner::take_arg_changes`. It returns
   the changes to args as `Output::ArgsChanged`, in order with the events.
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
-  `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`
-  and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
+  `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
+  `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
   `DialogueParts` has a new field, `events`.
 - `diavolo-player`: a dialogue that fails sends the changes to args made before the failing
   line, before `Ended`.
+
+### Fixed
+
+- `diavolo-dialogue`: a line's `options` may be written before its `message` or `confirm` also
+  when they hold `kind`, which was an error.
 
 ## 0.0.1 - 2026-12-27
 

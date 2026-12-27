@@ -17,11 +17,12 @@ pub use dialogue::js::names::{JS_BUILTIN_GLOBALS, JS_RESERVED_WORDS, RUNTIME_GLO
 pub use dialogue::line::{
     Call, CallArgs, CallTarget, Choice, ChoiceOptions, ChoiceTexts, Confirm, ConfirmOptions,
     ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, Eval, EventCall, Exit,
-    ExitValue, FontProperties, Goto, GotoTarget, GotoValue, ItemKey, ItemQuantity, Items,
-    Listeners, MAX_QUANTITY, Message, MessageKind, MessageOptions, Owner, ParseGotoTargetError,
-    ParseItemKeyError, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange, Return,
-    Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout, TotalQuantity,
-    TypingSpeedFactor,
+    ExitValue, FontProperties, Goto, GotoTarget, GotoValue, Input, InputOptions, InputOptionsError,
+    ItemKey, ItemQuantity, Items, Keyboard, Listeners, MAX_QUANTITY, Message, MessageKind,
+    MessageOptions, Normalization, Owner, ParseGotoTargetError, ParseItemKeyError,
+    ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
+    Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Timeout,
+    TotalQuantity, TypingSpeedFactor,
 };
 pub use dialogue::line::{
     JsExpression, JsScript, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError,

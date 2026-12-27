@@ -28,7 +28,7 @@ nodes:
 
 ### Feature tour
 
-A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, events sent to the game, and `goto`, `call`, `return` and `exit` with templates and expressions.
+A village shop that uses every line type and most options: types and params, node params, choices from a map, a list and an expression, a selection with quantities, a system message, a text the player types, events sent to the game, and `goto`, `call`, `return` and `exit` with templates and expressions.
 
 <!-- allow-non-english: shows multilingual texts -->
 ```yaml
@@ -91,6 +91,16 @@ nodes:
   - call: '${lines.menu.selected === "leave" ? "farewell" : lines.menu.selected}'
   - if: lines.menu.selected !== "leave"
     goto: menu
+  - if: visits === 1
+    id: nickname
+    input:
+      en: What shall I call you next time?
+      ja: 次からはなんと呼べばいい？
+    owner: 1
+    options:
+      initial: ${player_name}
+      hint: { en: Up to 12 characters, ja: 12文字まで }
+      max_length: 12
   - id: save
     confirm:
       en: Save the game?
@@ -350,6 +360,7 @@ Every line has exactly one of these keys, which decides its type:
 | `choice` | Shows choices and waits for a selection. | `options` |
 | `selection` | Shows items to select any number of, and waits for them to be committed. | `options` |
 | `confirm` | Asks a yes/no question. | `owner`, `options` |
+| `input` | Asks the player for a text, and waits for the answer. | `owner`, `options` |
 | `eval` | Runs a JavaScript statement. | |
 | `goto` | Jumps to a line in the current node. | |
 | `call` | Calls another node. | `args` |
@@ -367,7 +378,7 @@ Any other key is rejected.
 
 ### Texts
 
-Wherever text is expected (`message`, `confirm`, choice items, `options.message.texts`, `options.response.yes/no`), either form is accepted:
+Wherever text is expected (`message`, `confirm`, choice items, `input`, `options.message.texts`, `options.response.yes/no`, and `options.initial`, `hint` and `suggestions` of an `input`), either form is accepted:
 
 ```yaml
 message: Hello            # one text, shown whatever the language
@@ -632,6 +643,94 @@ Without `options.max`, every item given may be selected.
 
 The answer is available as `lines.<id>.approved` / `lines.<id>.rejected`.
 
+### `input`
+
+Asks the player for a text.
+
+<!-- allow-non-english: shows multilingual texts -->
+```yaml
+- id: code
+  input:
+    en: Enter the four digits on the door.
+    ja: 扉に書かれた4桁の数字を入力してください。
+  owner: 1
+  options:
+    pattern: '[0-9]{4}'
+    normalize: nfkc
+    keyboard: numeric
+    hint:
+      en: Four digits, such as 0123
+      ja: 0123のような4桁の数字
+- if: lines.code.value === "4096"
+  message: { en: The door opens., ja: 扉が開いた。 }
+```
+
+- **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`. The answer is given once it has been shown in full.
+- **The answer** is a string, read as `lines.<id>.value`. Numbers are for `selection`, which knows their range; others can be converted (`Number(lines.age.value)`).
+- **The host edits the text**, with its own text field and input method, and submits the whole. The dialogue does not see it before that.
+
+| Option | Default | Description |
+|---|---|---|
+| `initial` | empty | A text: what the field starts with. It is not checked until it is submitted. |
+| `hint` | none | A text: what is expected, to show by the field. When to show it is up to the host: always, or once an answer is refused. |
+| `suggestions` | none | A list of texts: answers the host may offer. Any other is taken too. |
+| `keyboard` | `text` | The keyboard to offer (see [Keyboard](#keyboard)). |
+| `trim` | `true` | Whether whitespace around the answer is removed. |
+| `normalize` | `nfc` | The Unicode form the answer is brought into: `nfc` or `nfkc`. |
+| `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
+| `pattern` | none | A regular expression the whole answer has to match. |
+| `valid` | none | A JavaScript expression, as a [selection's](#selection). |
+| `message` | none | The same options as a [`message`](#message) line (`kind`, `emotion`, `speed`, `font`, `listeners`). |
+
+`initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`, evaluated when the line is reached.
+
+<!-- allow-non-english: shows multilingual texts -->
+```yaml
+- id: name
+  input: { en: What is your name?, ja: お名前は？ }
+  options:
+    max_length: 12
+    suggestions:
+    - { en: Alex, ja: アレックス }
+    - { en: Robin, ja: ロビン }
+```
+
+A suggestion the player picks is an answer as if typed: it is checked in the same way, and `lines.<id>.value` is its text in the language shown. When later lines have to tell which one was picked, use a `choice`, whose keys are the same in every language.
+
+#### Checking an answer
+
+A submitted answer goes through these steps, and the first that fails refuses it:
+
+1. **Characters**: line breaks, other control characters, bidirectional controls and U+FEFF are refused.
+2. **Clean up**: it is normalized, then trimmed. All later steps, and `lines.<id>.value`, see the result.
+   - `nfc` makes characters that look the same be the same, however they were typed.
+   - `nfkc` also makes full-width letters and digits half-width, as Japanese input methods type them, and half-width kana full-width. It changes other characters too (a circled 1 becomes `1`), so it is for codes and numbers, not for names.
+3. **Length**: `min_length`, then `max_length`. As `min_length` is 1, an empty answer is refused, and with `trim` a blank one. With `min_length: 0` the question may be left unanswered: an empty answer then skips the next step.
+4. **`pattern`**: a JavaScript regular expression with the `v` flag, matched against the whole answer as HTML's `pattern` is, and written without `/`: `'[0-9]{4}'` takes four digits and nothing around them. `\p{L}` is a letter of any language, and `(?i:yes|no)` ignores case.
+5. **`valid`**, for what the others cannot say, such as a comparison with a param. `self.value` is the answer. `false` refuses it, `true` takes it, and any other value is an error.
+
+A refused answer changes nothing in the dialogue, and the question stays open. The host is told which step refused it, until the next submission, and words that itself or shows `hint`.
+
+These limit what can be answered at all. They are not for telling a right answer from a wrong one: to let the player get a riddle wrong, take any text and look at it in a later line's `if`. And when the player is to see the answers and pick one, that is a `choice`.
+
+#### Keyboard
+
+`keyboard` says which on-screen keyboard suits the answer. The names are those of HTML's [`inputmode`](https://developer.mozilla.org/docs/Web/HTML/Global_attributes/inputmode), so that a web host can pass them on, and each has a counterpart on iOS and Android:
+
+| `keyboard` | For |
+|---|---|
+| `text` | Anything: the usual keyboard of the player's language |
+| `numeric` | Digits, such as a code |
+| `decimal` | Numbers with a decimal separator, which is `,` in some languages |
+| `tel` | Digits, `*` and `#` |
+| `email` | Text with `@` at hand |
+| `url` | Text with `/` and `.` at hand |
+
+- **It is a hint, and checks nothing**: the player may have a real keyboard, or paste. What is taken is up to `pattern`. Neither is the keyboard guessed from `pattern`.
+- **A host may ignore it**, as a terminal does.
+- `numeric` often has no minus sign: use `text` when an answer may be negative.
+- `inputmode`'s `search` and `none` are left out: one is about the key that submits, the other about a host that draws its own keyboard.
+
 ### `eval`
 
 Runs the value as a JavaScript script (not a template). It may hold several statements.
@@ -784,6 +883,7 @@ Each line object has:
 | `quantities` | `selection` | Committed quantities, an object of key to quantity holding only the selected items (each `1` without `options.quantity`). |
 | `selected_at` | `selection` | `Temporal.Instant` of the commit. |
 | `approved` / `rejected` | `confirm` | The answer. |
+| `value` | `input` | The answer, a string. |
 | `value` | `eval` | Value of the script on the last visit: that of its last statement. |
 | `target` | `goto` | Line jumped to on the last visit, after evaluating a template: a number for an index, a string for an id, so `lines[target]` is that line. |
 | `target` | `call` | Node called on the last visit, after evaluating a template: a string. |
@@ -811,13 +911,14 @@ Parsing fails when:
 - A node name, line id, item key, param name or event name does not follow the rule for [names](#names).
 - A node written as a map has no `lines`, a key other than `params` and `lines`, or a `mut` param.
 - A line has none of, or more than one of, the line type keys.
-- `owner` is used with a line other than `message` / `confirm`, or `options` with a line other than `message` / `choice` / `selection` / `confirm`.
+- `owner` is used with a line other than `message` / `confirm` / `input`, or `options` with a line other than `message` / `choice` / `selection` / `confirm` / `input`.
 - A choice or selection list or map is empty, or a map has the same key twice.
 - A type is unknown, or names a record type not declared under `types`.
 - A record type name does not start with an uppercase letter, a field name does not follow the rule for [names](#names), a field is `mut`, a field is declared twice (`due` and `due?`), or a record type contains itself.
 - A selection's options contradict themselves or its items: `max` is 0, `min` is above `max` or above the number of items, `initial` names a key that is not an item, names one twice or selects more than `max`, `initial` is a map without `quantity` or a list with it, a quantity range leaves out 0, a quantity in `initial` is outside its range, `quantity.items` names a key that is not an item, or `quantity.total.min` is above `quantity.total.max`.
 - A selection whose items come from an expression has `options.initial` or `options.quantity.items`.
-- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities) is written with a decimal point (`1.0`).
+- An input's `max_length` is 0, its `min_length` is above its `max_length`, its `suggestions` is empty, or its `pattern` is empty, holds a bidirectional control as written, or is not a valid regular expression.
+- A number that must be an integer (`owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, an input's `min_length` and `max_length`) is written with a decimal point (`1.0`).
 - `args` is used with a line other than `call` / `emit` / `await`.
 - An event has a key other than `params` and `result`, or a `mut` param.
 - An `emit` or an `await` names an event not declared under `events`, gives an arg that is not a param of the event, or gives no arg for one of them.
@@ -857,6 +958,7 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its item keys.
 - A selection's `options.initial` or `options.quantity.items` names a key that is not an item, `options.min` is above `options.max` or above the number of items, `options.initial` selects more than `options.max`, a quantity in `options.initial` is outside its item's range, or `quantity.total.min` is above `quantity.total.max`.
+- An input's `options.min_length` is above its `options.max_length`, or its `options.pattern` is not a valid regular expression.
 - Two lines in the same node have the same `id`.
 - A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a field is declared twice (`due` and `due?`), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
@@ -864,7 +966,7 @@ The schema checks structure only. Whatever the schema rejects, the parser reject
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`).
 - JavaScript code has a syntax error, or is not one expression where one belongs.
-- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, and a selection's `min`, `max` and quantities.
+- A number that must be an integer is written with a decimal point (`1.0`): JSON does not tell `1.0` from `1`. This applies to `owner`, `actor.count`, `font.weight`, `listeners`, `goto`, `exit`, a selection's `min`, `max` and quantities, and an input's `min_length` and `max_length`.
 - An `options.timeout` too large to be held as seconds (from `2^64`, which a number such as `18446744073709551615` rounds to).
 - A param, a field or an event's `result` names a record type not declared under `types`, a record type contains itself, or the `<` and `>` of a type do not pair up.
 

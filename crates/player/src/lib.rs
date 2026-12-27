@@ -7,7 +7,7 @@ mod session;
 // dialogues it plays, e.g. `Dialogue` to check a dialogue file), so that a host can depend on
 // this crate alone.
 pub use diavolo::dialogue::ParseDialogueError;
-pub use diavolo::dialogue::{EventName, ItemKey, ParamType};
+pub use diavolo::dialogue::{EventName, ItemKey, Keyboard, ParamType};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
@@ -16,8 +16,9 @@ pub use diavolo::language_tags;
 /// The crate of the type of an event's result ([`Player::complete_event`]).
 pub use diavolo::serde_json;
 pub use diavolo::{
-    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, EventResultError,
-    InvalidConfigValue, RunError, SelectionView, StartError, TotalRange, TypingConfig, View,
+    ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, EventResultError, InputRefusal,
+    InputView, InvalidConfigValue, RunError, SelectionView, StartError, TotalRange, TypingConfig,
+    View,
 };
 
 use diavolo::{DialogueCtx, Dispatched, Output, Rejection, Runner};
@@ -389,6 +390,7 @@ impl Player {
                 self.view_changed |= selectable_list.selected() != before;
                 matches!(input, Input::Select(_)).then_some(Input::Confirm)
             }
+            Input::Submit(text) => self.dispatch_action(RunnerAction::Submit(text)),
             Input::Confirm if self.selectable_list.is_none() => {
                 tracing::trace!("Ignoring {input:?} without a choice/confirm list");
                 None
@@ -558,6 +560,12 @@ pub enum Input {
     /// the total are not met. Where `options.valid` refuses it, the selection stays and
     /// [`SelectionView::is_rejected`](diavolo::SelectionView::is_rejected) says so.
     Commit,
+    /// Submits the whole text the user answers an input ([`View::Input`]) with, which moves on.
+    /// Ignored without one, or while its message is typing. Where the line's options refuse the
+    /// answer, the question stays and [`InputView::refusal`] says why.
+    ///
+    /// The host keeps the text while it is typed, and may check it with [`InputView::check`].
+    Submit(String),
 }
 
 /// Direction of [`Input::MoveCursor`], in the order of the list's items.
@@ -1678,5 +1686,35 @@ nodes:
             received.last(),
             Some(PlayerEvent::Ended { id: ended, reason: EndReason::Failed(_) }) if *ended == id
         ));
+    }
+
+    #[test]
+    fn an_input_is_answered_with_a_text() {
+        let (mut player, session) = Player::new();
+        player
+            .play(RawDialogueData::new(
+                "nodes:\n  main:\n  - input: Name?\n    options:\n      max_length: 5\n  - message: 'Hi ${prev.value}'\n",
+            ))
+            .unwrap();
+        player.dispatch(Input::Tick(Duration::ZERO));
+        // Ignored while the question is typing.
+        player.dispatch(Input::Submit("Ann".into()));
+        player.dispatch(Input::Skip);
+        assert!(player.selectable_list().is_none());
+        events(&session);
+
+        for input in [Input::Confirm, Input::Advance, Input::Commit] {
+            player.dispatch(input);
+        }
+        assert!(events(&session).is_empty());
+
+        player.dispatch(Input::Submit("Annabel".into()));
+        assert_eq!(events(&session), [PlayerEvent::ViewChanged]);
+        let input = view(&player).as_input().unwrap();
+        assert_eq!(input.refusal(), Some(InputRefusal::TooLong));
+
+        player.dispatch(Input::Submit("Ann".into()));
+        player.dispatch(Input::Skip);
+        assert_eq!(view(&player).message(), Some("Hi Ann"));
     }
 }

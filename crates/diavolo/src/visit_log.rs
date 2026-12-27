@@ -82,6 +82,14 @@ impl VisitLog {
                     SelectionVisit::new(initial_fast_forward, item_texts, texts, bounds, now),
                 )
             }
+            LineVisits::Input(visits) => visits.push(
+                frame,
+                InputVisit::new(
+                    initial_fast_forward,
+                    evaluated_line.into_input_or_panic(),
+                    now,
+                ),
+            ),
             LineVisits::Eval(visits) => visits.push(
                 frame,
                 EvalVisit::new(evaluated_line.into_eval_or_panic(), now),
@@ -189,6 +197,7 @@ pub(crate) enum LineVisits {
     Message(VisitsOf<MessageVisit>),
     Choice(VisitsOf<ChoiceVisit>),
     Selection(VisitsOf<SelectionVisit>),
+    Input(VisitsOf<InputVisit>),
     Confirm(VisitsOf<ConfirmVisit>),
     Eval(VisitsOf<EvalVisit>),
     Goto(VisitsOf<GotoVisit>),
@@ -206,6 +215,7 @@ pub(crate) enum ShownVisit<'a> {
     Confirm(&'a ConfirmVisit),
     Choice(&'a ChoiceVisit),
     Selection(&'a SelectionVisit),
+    Input(&'a InputVisit),
 }
 
 impl LineVisits {
@@ -216,6 +226,7 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.latest(frame).map(ShownVisit::Confirm),
             LineVisits::Choice(s) => s.latest(frame).map(ShownVisit::Choice),
             LineVisits::Selection(s) => s.latest(frame).map(ShownVisit::Selection),
+            LineVisits::Input(s) => s.latest(frame).map(ShownVisit::Input),
             LineVisits::Eval(_)
             | LineVisits::Goto(_)
             | LineVisits::Call(_)
@@ -231,6 +242,7 @@ impl LineVisits {
             LineVisits::Confirm(s) => !s.is_empty(),
             LineVisits::Choice(s) => !s.is_empty(),
             LineVisits::Selection(s) => !s.is_empty(),
+            LineVisits::Input(s) => !s.is_empty(),
             LineVisits::Eval(s) => !s.is_empty(),
             LineVisits::Goto(s) => !s.is_empty(),
             LineVisits::Call(s) => !s.is_empty(),
@@ -246,6 +258,7 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.len(),
             LineVisits::Choice(s) => s.len(),
             LineVisits::Selection(s) => s.len(),
+            LineVisits::Input(s) => s.len(),
             LineVisits::Eval(s) => s.len(),
             LineVisits::Goto(s) => s.len(),
             LineVisits::Call(s) => s.len(),
@@ -263,6 +276,7 @@ impl LineVisits {
             LineVisits::Confirm(s) => s.count_in(frame),
             LineVisits::Choice(s) => s.count_in(frame),
             LineVisits::Selection(s) => s.count_in(frame),
+            LineVisits::Input(s) => s.count_in(frame),
             LineVisits::Eval(s) => s.count_in(frame),
             LineVisits::Goto(s) => s.count_in(frame),
             LineVisits::Call(s) => s.count_in(frame),
@@ -280,6 +294,7 @@ impl From<&LineType> for LineVisits {
             LineType::Confirm(_) => LineVisits::Confirm(ConfirmVisits::default()),
             LineType::Choice(_) => LineVisits::Choice(ChoiceVisits::default()),
             LineType::Selection(_) => LineVisits::Selection(SelectionVisits::default()),
+            LineType::Input(_) => LineVisits::Input(InputVisits::default()),
             LineType::Eval(_) => LineVisits::Eval(EvalVisits::default()),
             LineType::Goto(_) => LineVisits::Goto(GotoVisits::default()),
             LineType::Call(_) => LineVisits::Call(CallVisits::default()),
@@ -361,6 +376,7 @@ type MessageVisits = VisitsOf<MessageVisit>;
 type ConfirmVisits = VisitsOf<ConfirmVisit>;
 type ChoiceVisits = VisitsOf<ChoiceVisit>;
 type SelectionVisits = VisitsOf<SelectionVisit>;
+type InputVisits = VisitsOf<InputVisit>;
 type EvalVisits = VisitsOf<EvalVisit>;
 type GotoVisits = VisitsOf<GotoVisit>;
 type CallVisits = VisitsOf<CallVisit>;
@@ -384,6 +400,12 @@ impl ChoiceVisits {
 impl SelectionVisits {
     pub(crate) fn committed(&self, frame: FrameId) -> Option<&Committed> {
         self.latest(frame).and_then(|s| s.committed())
+    }
+}
+
+impl InputVisits {
+    pub(crate) fn answer(&self, frame: FrameId) -> Option<&str> {
+        self.latest(frame).and_then(|s| s.answer())
     }
 }
 

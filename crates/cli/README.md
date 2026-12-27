@@ -84,6 +84,8 @@ diavolo play intro.dialogue.yml --actors actors.json --args args.json
 | `r`       | Restart the dialogue from the beginning with its original args. |
 | `q` / `Esc` | Quit.                                                       |
 
+At an `input` line, what you type is the answer: `Enter` submits it, and `↑` / `↓` pick one of its suggestions. Only `Enter`, `Backspace`, `Tab`, `Esc` and the arrows keep their meaning meanwhile.
+
 Events the dialogue sends (`emit` and `await`) are shown in the log. You complete the ones it waits for, in place of the game: with `Enter`, after typing the result if the event has one. A `string` is typed as it is, and any other type as JSON (`true`, `[1, 2]`). While you type, only `Enter`, `Backspace` and `Esc` keep their meaning. Events of `emit` lines are not completed, so `completed` stays `false` for them.
 
 Logs are shown inside the terminal UI rather than printed to the terminal.

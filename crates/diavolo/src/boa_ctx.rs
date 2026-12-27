@@ -570,6 +570,12 @@ impl BoaCtx {
                                     line_obj.set(key, value, true, context)?;
                                 }
                             }
+                            LineVisits::Input(state) => {
+                                if let Some(answer) = state.answer(frame) {
+                                    let value = js_string!(answer);
+                                    line_obj.set(js_string!("value"), value, true, context)?;
+                                }
+                            }
                             LineVisits::Eval(state) => {
                                 if let Some(value) = state.value(frame) {
                                     let key = js_string!("value");

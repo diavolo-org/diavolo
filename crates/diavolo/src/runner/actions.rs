@@ -1,12 +1,14 @@
-//! The player's actions, and the host's completions of events: each checks that it applies to what is shown now, rejecting it with
-//! nothing changed if not, then changes the current line's visit and runs on if it moves on.
+//! The player's actions, and the host's completions of events: each checks that it applies to
+//! what is shown now, rejecting it with nothing changed if not, then changes the current line's
+//! visit and runs on if it moves on.
 
 use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
 use crate::data::Data;
 use crate::events::EventId;
+use crate::input_rules::InputRefusal;
 use crate::view::View;
-use crate::visit::{ChoiceVisit, ConfirmVisit, EventVisit, SelectionVisit};
+use crate::visit::{ChoiceVisit, ConfirmVisit, EventVisit, InputVisit, SelectionVisit};
 
 use dialogue::{ItemKey, JsExpression, LineType};
 use std::cell::RefMut;
@@ -51,6 +53,7 @@ impl Runner {
                         return Err(Rejection::NotCommitted.into());
                     }
                 }
+                View::Input(_) => return Err(Rejection::NotSubmitted.into()),
                 View::Await { .. } => return Err(Rejection::Awaiting.into()),
             }
         }
@@ -172,7 +175,7 @@ impl Runner {
         };
 
         if let Some(valid) = valid {
-            let verdict = self.eval_valid(&valid);
+            let verdict = self.eval_valid(&valid, "selection");
             if !matches!(verdict, Ok(true)) {
                 let refused = verdict.is_ok();
                 self.store
@@ -194,6 +197,62 @@ impl Runner {
         }
 
         // Committed, so the line moves on.
+        Ok(self.advance()?)
+    }
+
+    /// Takes `text` as the answer, and moves on, unless the line's options refuse it.
+    ///
+    /// As a selection is committed, the answer is recorded before `valid` runs, for it to read
+    /// as `self.value`, and undone if it does not accept.
+    pub(super) fn handle_submit(&mut self, text: &str) -> Handled {
+        let valid = {
+            let mut data = self.store.data.borrow_mut();
+            let View::Input(input) = View::new(&self.store.engine, &data, self.dialogue.nodes())
+            else {
+                return Err(Rejection::NoInput.into());
+            };
+            if !input.is_available() {
+                return Err(Rejection::Typing.into());
+            }
+            let checked = input.check(text);
+            let visit = data.latest_visit_mut_or_panic::<InputVisit>();
+            match checked {
+                Ok(answer) => visit.take(answer),
+                Err(refusal) => {
+                    tracing::debug!("Answer refused: {refusal}");
+                    visit.refuse(Some(refusal));
+                    return Ok(());
+                }
+            }
+            match data.current_line_type(self.dialogue.nodes()) {
+                Some(LineType::Input(input)) => {
+                    input.options.as_ref().and_then(|o| o.valid.clone())
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(valid) = valid {
+            let verdict = self.eval_valid(&valid, "input");
+            if !matches!(verdict, Ok(true)) {
+                let refusal = verdict.is_ok().then_some(InputRefusal::Valid);
+                self.store
+                    .data
+                    .borrow_mut()
+                    .latest_visit_mut_or_panic::<InputVisit>()
+                    .refuse(refusal);
+            }
+            match verdict {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::debug!("Answer refused by valid: {valid}");
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        // Answered, so the line moves on.
         Ok(self.advance()?)
     }
 
@@ -230,11 +289,11 @@ impl Runner {
         Ok(())
     }
 
-    /// Evaluates a selection's `valid`, which must give a boolean.
-    fn eval_valid(&mut self, valid: &JsExpression) -> Result<bool, RunError> {
+    /// Evaluates the `valid` of `line`, a selection or an input, which must give a boolean.
+    fn eval_valid(&mut self, valid: &JsExpression, line: &str) -> Result<bool, RunError> {
         self.boa_ctx.eval_boolean(valid)?.map_err(|value| {
             RunError::InvalidValue(format!(
-                "selection valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
+                "{line} valid must evaluate to a boolean, but '{valid}' evaluated to {} ({})",
                 value.display(),
                 value.type_of()
             ))

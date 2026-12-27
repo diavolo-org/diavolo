@@ -1,22 +1,29 @@
 mod choice;
 mod confirm;
+mod input;
 pub(crate) mod message;
 mod selection;
 
 pub use choice::{ChoiceItem, ChoiceView};
 pub use confirm::{ConfirmResponses, ConfirmView};
+pub use input::InputView;
 pub use selection::{SelectionItem, SelectionView};
 
 use message::{MessageLifecycle, MessageView};
 use selection::SelectionStatus;
 
+use super::boa_ctx::EvaluatedTexts;
 use super::data::Data;
 use super::dialogue_ctx::ViewActor;
 use super::engine::Engine;
-use super::visit::{ChoiceVisit, ConfirmVisit, SelectionVisit, ShownMessage, Visit};
+use super::input_rules::InputRules;
+use super::visit::{ChoiceVisit, ConfirmVisit, InputVisit, SelectionVisit, ShownMessage, Visit};
 use super::visit_log::ShownVisit;
 
-use dialogue::{Choice, Confirm, EventName, LineType, Message, MessageKind, Nodes, Selection};
+use dialogue::{
+    Choice, Confirm, EventName, Input, InputOptions, LineType, Message, MessageKind, Nodes,
+    Selection,
+};
 
 /// What the dialogue shows now, as the host should present it. Made by the runner from the
 /// line it has stopped on; see [`Runner::update_view`](crate::Runner::update_view).
@@ -31,6 +38,7 @@ pub enum View {
     Confirm(ConfirmView),
     Choice(ChoiceView),
     Selection(SelectionView),
+    Input(InputView),
     /// Waits for the host to complete an event (an `await` line). The message shown before is
     /// not in it: a host that wants to keep that on screen does so itself.
     Await {
@@ -71,6 +79,9 @@ impl View {
             }
             (LineType::Selection(selection), Some(ShownVisit::Selection(state))) => {
                 View::Selection(Self::selection_view(engine, data, selection, state))
+            }
+            (LineType::Input(input), Some(ShownVisit::Input(state))) => {
+                View::Input(Self::input_view(engine, data, input, state))
             }
             (LineType::Await(call), _) => View::Await {
                 event: call.event.clone(),
@@ -220,6 +231,23 @@ impl View {
         SelectionView::new(items, ss.limits(), status, message)
     }
 
+    fn input_view(engine: &Engine, data: &Data, input: &Input, visit: &InputVisit) -> InputView {
+        let language = engine.config().language();
+        let text = |texts: &EvaluatedTexts| texts.get(language).to_owned();
+        let default = InputOptions::default();
+        let options = input.options.as_ref().unwrap_or(&default);
+
+        InputView {
+            initial: visit.initial.as_ref().map(text).unwrap_or_default(),
+            hint: visit.hint.as_ref().map(text),
+            suggestions: visit.suggestions.iter().map(text).collect(),
+            keyboard: options.keyboard.unwrap_or_default(),
+            rules: InputRules::new(options),
+            refusal: visit.refusal(),
+            message_view: Self::message_view(engine, data, &input.message, &visit.message),
+        }
+    }
+
     pub fn is_message(&self) -> bool {
         matches!(self, View::Message(_))
     }
@@ -236,6 +264,10 @@ impl View {
         matches!(self, View::Selection(_))
     }
 
+    pub fn is_input(&self) -> bool {
+        matches!(self, View::Input(_))
+    }
+
     /// Whether the dialogue waits for the host to complete an event.
     pub fn is_await(&self) -> bool {
         matches!(self, View::Await { .. })
@@ -246,12 +278,13 @@ impl View {
         matches!(self, View::Terminated(_))
     }
 
-    /// The message shown, if any: a message's, a confirm's, or a choice's or a selection's
+    /// The message shown, if any: a message's, a confirm's, an input's, or a choice's or a selection's
     /// `options.message`. Every other method about the message shown goes through this.
     pub fn as_message(&self) -> Option<&MessageView> {
         match self {
             View::Message(message_view) => Some(message_view),
             View::Confirm(confirm_view) => Some(confirm_view.message_view()),
+            View::Input(input_view) => Some(input_view.message_view()),
             View::Choice(choice_view) => choice_view.message_view(),
             View::Selection(selection_view) => selection_view.message_view(),
             View::None | View::Terminated(_) | View::Await { .. } => None,
@@ -275,6 +308,13 @@ impl View {
     pub fn as_selection(&self) -> Option<&SelectionView> {
         match self {
             View::Selection(selection_view) => Some(selection_view),
+            _ => None,
+        }
+    }
+
+    pub fn as_input(&self) -> Option<&InputView> {
+        match self {
+            View::Input(input_view) => Some(input_view),
             _ => None,
         }
     }
@@ -355,6 +395,11 @@ impl View {
     /// Whether a choice's item can be selected now (see [`ChoiceView::can_select`]).
     pub fn has_available_choice(&self) -> bool {
         self.as_choice().is_some_and(ChoiceView::can_select)
+    }
+
+    /// Whether an answer can be submitted now (see [`InputView::is_available`]).
+    pub fn has_available_input(&self) -> bool {
+        self.as_input().is_some_and(InputView::is_available)
     }
 
     /// Whether a selection's items can be changed now (see [`SelectionView::can_edit`]).

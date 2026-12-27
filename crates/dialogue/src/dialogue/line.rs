@@ -13,7 +13,7 @@ pub use line_type::*;
 
 use crate::dialogue::de::strict::{self, StringOf};
 use buffered::Buffered;
-use line_type::ConfirmLineOptions;
+use line_type::{ConfirmLineOptions, InputLineOptions};
 
 use serde::de::{DeserializeSeed, IntoDeserializer};
 use serde::{Deserialize, Serialize, de, ser::SerializeMap};
@@ -73,6 +73,15 @@ impl Serialize for Line {
                 map.serialize_entry(key, &selection.items)?;
                 if let Some(options) = &selection.options {
                     map.serialize_entry("options", options)?;
+                }
+            }
+            LineType::Input(input) => {
+                map.serialize_entry(key, &input.message.texts)?;
+                if let Some(owner) = &input.message.owner {
+                    map.serialize_entry("owner", owner)?;
+                }
+                if let Some(options) = input.options_to_write() {
+                    map.serialize_entry("options", &options)?;
                 }
             }
             LineType::Eval(eval) => map.serialize_entry(key, eval)?,
@@ -229,6 +238,14 @@ where
             items: map.next_value()?,
             options: None,
         })),
+        LineKind::Input => LineType::Input(Box::new(Input {
+            message: Message {
+                texts: map.next_value()?,
+                owner: None,
+                options: None,
+            },
+            options: None,
+        })),
         // A script is only a string: `eval: true` is most likely a mistake for a quoted
         // string, so say so rather than give serde's bare "invalid type".
         LineKind::Eval => {
@@ -310,6 +327,7 @@ impl RawLine {
         match &mut r#type {
             LineType::Message(message) => message.owner = owner,
             LineType::Confirm(confirm) => confirm.message.owner = owner,
+            LineType::Input(input) => input.message.owner = owner,
             LineType::Call(call) => call.args = args.unwrap_or_default(),
             LineType::Emit(call) | LineType::Await(call) => {
                 call.args = args.unwrap_or_default();
@@ -367,6 +385,9 @@ impl<'de> DeserializeSeed<'de> for OptionsSeed<'_> {
             }
             LineType::Selection(selection) => {
                 selection.options = Some(strict::not_null(deserializer)?);
+            }
+            LineType::Input(input) => {
+                input.set_options(strict::not_null::<_, InputLineOptions>(deserializer)?);
             }
             other => check_options_allowed(other.kind())?,
         }
@@ -521,6 +542,10 @@ mod tests {
         let after = parse("message: hi\nowner: 0\noptions:\n  speed: 2.0\n");
         assert_eq!(before, after);
 
+        let before = parse("options:\n  kind: system\nmessage: hi\n");
+        let after = parse("message: hi\noptions:\n  kind: system\n");
+        assert_eq!(before, after);
+
         let before = parse("options:\n  message:\n    speed: 2.0\nconfirm: OK?\n");
         let after = parse("confirm: OK?\noptions:\n  message:\n    speed: 2.0\n");
         assert_eq!(before, after);
@@ -598,7 +623,7 @@ mod tests {
         for (yaml, expected) in [
             (
                 "id: a\n",
-                "one of 'message', 'confirm', 'choice', 'selection', 'eval', 'goto', 'call', 'emit', 'await', 'return' or 'exit' must be present",
+                "one of 'message', 'confirm', 'choice', 'selection', 'input', 'eval', 'goto', 'call', 'emit', 'await', 'return' or 'exit' must be present",
             ),
             (
                 "eval: x\ngoto: 0\n",
@@ -608,19 +633,19 @@ mod tests {
             // same.
             (
                 "eval: x\nowner: 0\n",
-                "'owner' can only be used with 'message' or 'confirm', not with 'eval'",
+                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'eval'",
             ),
             (
                 "owner: 0\neval: x\n",
-                "'owner' can only be used with 'message' or 'confirm', not with 'eval'",
+                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'eval'",
             ),
             (
                 "eval: x\noptions: {}\n",
-                "'options' can only be used with 'message', 'confirm', 'choice' or 'selection', not with 'eval'",
+                "'options' can only be used with 'message', 'confirm', 'choice', 'selection' or 'input', not with 'eval'",
             ),
             (
                 "options: {}\ngoto: 0\n",
-                "'options' can only be used with 'message', 'confirm', 'choice' or 'selection', not with 'goto'",
+                "'options' can only be used with 'message', 'confirm', 'choice', 'selection' or 'input', not with 'goto'",
             ),
             ("eval: x\nwhen: y\n", "unexpected key: when"),
         ] {

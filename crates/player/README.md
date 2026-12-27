@@ -67,6 +67,7 @@ nodes:
 | `MoveCursor(direction)`, `Hover(index)` | Move the cursor of the list. |
 | `Confirm`, `Select(index)` | Pick the item at the cursor, or at an index. In a selection, they select or unselect it. |
 | `Increase`, `Decrease`, `Commit` | In a selection, change the quantity of the item at the cursor, and commit. |
+| `Submit(text)` | Answers an `input` line with the whole text. See [below](#text-answers). |
 
 An input that does not apply now does nothing.
 
@@ -82,6 +83,10 @@ An input that does not apply now does nothing.
 | `Event` | The dialogue sent an event, for the host to do something. See [below](#events-of-the-dialogue). |
 | `ChoiceTimedOut` | A choice's time ran out. The player waits for `Advance` before it goes on. |
 | `Ended` | The dialogue ended, and why: the last event of each, sent exactly once. |
+
+### Text answers
+
+While `View::Input` is available (`View::has_available_input`), show a text field: `InputView` has its first text, its hint and the keyboard to offer. The host keeps the text while it is typed, may check it with `InputView::check`, and sends the whole with `Input::Submit`. An answer that is refused leaves the question open, and `InputView::refusal` says why.
 
 ### Events of the dialogue
 

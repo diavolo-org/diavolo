@@ -17,10 +17,12 @@ impl Widget for &mut App {
         });
         let message = view.and_then(|v| v.message()).map(str::to_string);
 
-        let [name_area, dialogue_area, log_area, help_area] = Layout::vertical(
+        let answer_lines = self.answer_lines();
+        let [name_area, dialogue_area, answer_area, log_area, help_area] = Layout::vertical(
             [
                 Constraint::Length(if has_message { 3 } else { 0 }),
                 Constraint::Length(5),
+                Constraint::Length(answer_lines.as_ref().map_or(0, |l| l.len() as u16 + 2)),
                 Constraint::Percentage(100),
                 Constraint::Length(3),
             ]
@@ -52,6 +54,10 @@ impl Widget for &mut App {
             self.render_selectable(selectable_area, buf);
         }
 
+        if let Some(lines) = answer_lines {
+            App::render_answer(answer_area, &lines, buf);
+        }
+
         if let Some(awaited) = &self.awaited {
             App::render_awaited(message_area, awaited, buf);
         }
@@ -75,6 +81,32 @@ impl App {
             .title("Message");
         let paragraph = Paragraph::new(message).wrap(Wrap { trim: true });
         Widget::render(paragraph.block(block), area, buf);
+    }
+
+    /// What is shown of the answer being typed, line by line. `None` when there is none.
+    fn answer_lines(&self) -> Option<Vec<String>> {
+        let answer = self.answer.as_ref()?;
+        let input = self.player.view()?.as_input()?;
+        let mut lines = vec![format!("{answer}_")];
+        if let Some(refusal) = input.refusal() {
+            lines.push(format!("Refused: {refusal}"));
+        }
+        if let Some(hint) = input.hint() {
+            lines.push(format!("Hint: {hint}"));
+        }
+        if !input.suggestions().is_empty() {
+            let suggestions = input.suggestions().join(", ");
+            lines.push(format!("Suggestions (Up/Down): {suggestions}"));
+        }
+        Some(lines)
+    }
+
+    fn render_answer(area: Rect, lines: &[String], buf: &mut Buffer) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .title_alignment(Alignment::Left)
+            .title("Answer");
+        Widget::render(Paragraph::new(lines.join("\n")).block(block), area, buf);
     }
 
     fn render_awaited(area: Rect, awaited: &AwaitedEvent, buf: &mut Buffer) {
@@ -193,6 +225,8 @@ impl App {
         let typing_result = |awaited: &AwaitedEvent| awaited.event.result.is_some();
         let text = if !self.paused && self.awaited.as_ref().is_some_and(typing_result) {
             "Esc: quit | Enter: complete the event with the result (JSON, or as it is for a string) | Backspace: delete"
+        } else if self.answer.is_some() {
+            "Esc: quit | Enter: submit the answer | Backspace: delete | Up/Down: pick a suggestion"
         } else {
             "q/Esc: quit | Enter: advance/confirm | Up/Down: select | Tab: skip | f: fast-forward | p: pause/resume | r: restart"
         };

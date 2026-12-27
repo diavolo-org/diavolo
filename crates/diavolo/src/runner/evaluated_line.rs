@@ -1,6 +1,7 @@
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
 use crate::call_stack::CallParams;
 use crate::events::EvaluatedEvent;
+use crate::visit::EvaluatedInput;
 use crate::visit::selection::SelectionBounds;
 use boa_engine::JsValue;
 use dialogue::{GotoTarget, NodeKey};
@@ -15,6 +16,7 @@ pub(crate) enum EvaluatedLine {
         SelectionBounds,
     ),
     Confirm(EvaluatedTexts, Option<EvaluatedResponse>),
+    Input(Box<EvaluatedInput>),
     Eval(JsValue),
     /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
@@ -27,7 +29,7 @@ pub(crate) enum EvaluatedLine {
 
 /// What the runner does after visiting a line.
 pub(crate) enum Next {
-    /// Waits for the player: a message, confirm, choice or selection.
+    /// Waits for the player: a message, confirm, choice, selection or input.
     Wait,
     /// Runs on to the next line: an eval.
     RunOn,
@@ -45,9 +47,11 @@ impl EvaluatedLine {
     /// What the runner does after visiting this line.
     pub(crate) fn next(&self) -> Next {
         match self {
-            Self::Message(_) | Self::Choice(..) | Self::Selection(..) | Self::Confirm(..) => {
-                Next::Wait
-            }
+            Self::Message(_)
+            | Self::Choice(..)
+            | Self::Selection(..)
+            | Self::Confirm(..)
+            | Self::Input(_) => Next::Wait,
             Self::Eval(_) => Next::RunOn,
             Self::Goto(_, line_index) => Next::Goto(*line_index),
             // The visit keeps the params as `args`, so the call gets its own copy.
@@ -89,6 +93,13 @@ impl EvaluatedLine {
         match self {
             EvaluatedLine::Confirm(texts, response_texts) => (texts, response_texts),
             _ => panic!("Called into_confirm on non-Confirm EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_input_or_panic(self) -> EvaluatedInput {
+        match self {
+            EvaluatedLine::Input(input) => *input,
+            _ => panic!("Called into_input on non-Input EvaluatedLine"),
         }
     }
 

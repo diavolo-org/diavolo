@@ -1,6 +1,6 @@
 # Design: input, events, and nodes of other files
 
-Status: `emit` and `await` are implemented, the rest is a draft. Once all of it is, the
+Status: `emit`, `await` and `input` are implemented, `imports` is a draft. Once it is too, the
 [format's description](../../crates/dialogue/README.md) has taken over and this file is removed.
 
 | Addition | For | Written as |
@@ -20,130 +20,8 @@ of each crate. The reasons are below, under [Decided](#decided).
 
 ## `input`
 
-<!-- allow-non-english: shows multilingual texts -->
-```yaml
-- id: code
-  input:
-    en: Enter the four digits on the door.
-    ja: 扉に書かれた4桁の数字を入力してください。
-  owner: 1
-  options:
-    pattern: '[0-9]{4}'
-    normalize: nfkc
-    keyboard: numeric
-    hint:
-      en: Four digits, such as 0123
-      ja: 0123のような4桁の数字
-- if: lines.code.value === "4096"
-  message: { en: The door opens., ja: 扉が開いた。 }
-```
-
-- **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`. It
-  may be written per language, as any text.
-- **The answer** is a string, read as `lines.<id>.value`. Numbers are for `selection`, which knows
-  their range; others can be converted (`Number(lines.age.value)`).
-- **The host edits the text**, with its own text field and input method, and submits the whole.
-  The runner does not see it before that.
-
-| Option | Default | Description |
-|---|---|---|
-| `initial` | empty | A text: what the field starts with. It is not checked until it is submitted. |
-| `hint` | none | A text: what is expected, to show by the field. When to show it is up to the host: always, or once an answer is refused. |
-| `suggestions` | none | A list of texts: answers the host may offer. Any other is taken too. |
-| `keyboard` | `text` | The keyboard to offer (see [Keyboard](#keyboard)). |
-| `trim` | `true` | Whether whitespace around the answer is removed. |
-| `normalize` | `nfc` | The Unicode form the answer is brought into: `nfc` or `nfkc`. |
-| `min_length`, `max_length` | 1, none | How many characters are taken, as the player sees them (grapheme clusters). |
-| `pattern` | none | A regular expression the whole answer has to match. |
-| `valid` | none | A JavaScript expression, as a selection's. |
-
-`initial`, `hint` and each of `suggestions` are texts as any other: per language, and with `${...}`,
-evaluated when the line is reached.
-
-<!-- allow-non-english: shows multilingual texts -->
-```yaml
-- id: name
-  input: { en: What is your name?, ja: お名前は？ }
-  options:
-    max_length: 12
-    suggestions:
-    - { en: Alex, ja: アレックス }
-    - { en: Robin, ja: ロビン }
-```
-
-A suggestion the player picks is an answer as if typed: it is checked in the same way, and
-`lines.<id>.value` is its text in the language shown. When later lines have to tell which one was
-picked, use a `choice`, whose keys are the same in every language.
-
-### Checking an answer
-
-A submitted answer goes through these steps, and the first that fails refuses it:
-
-1. **Characters**: line breaks, other control characters and bidirectional controls are refused.
-2. **Clean up**: it is normalized, then trimmed. All later steps, and `lines.<id>.value`, see the
-   result.
-   - `nfc` makes characters that look the same be the same, however they were typed.
-   - `nfkc` also makes full-width letters and digits half-width, as Japanese input methods
-     type them, and half-width kana full-width. It changes other characters too (a circled 1
-     becomes `1`), so it is for codes and numbers, not for names.
-3. **Length**: `min_length`, then `max_length`. As `min_length` is 1, an empty answer is refused,
-   and with `trim` a blank one. With `min_length: 0` the question may be left unanswered: an empty
-   answer then skips the next step.
-4. **`pattern`**: a JavaScript regular expression with the `v` flag, matched against the whole
-   answer as HTML's `pattern` is: `'[0-9]{4}'` takes four digits and nothing around them. `\p{L}`
-   is a letter of any language, and `(?i:yes|no)` ignores case.
-5. **`valid`**, for what the others cannot say, such as a comparison with a param. `self.value` is
-   the answer. `false` refuses it, `true` takes it, and any other value is an error.
-
-A refused answer changes nothing in the dialogue, and the question stays open. The view says why it
-was refused (`TooShort`, `TooLong`, `Pattern`, `Valid` or `Characters`) until the next
-submission. The host words that itself, or shows `hint`.
-
-Steps 1 to 4 run no script of the dialogue. The host can ask for them at any time, without
-submitting (`Runner::check_input`), e.g. to disable a button while the player types. It should not
-stop the player from typing what fails: an input method's unfinished text often does.
-
-These limit what can be answered at all. They are not for telling a right answer from a wrong one:
-to let the player get a riddle wrong, take any text and look at it in a later line's `if`. And when
-the player is to see the answers and pick one, that is a `choice`.
-
-When the file is read, these are errors:
-
-- a `pattern` with a syntax error, by itself and not only once it is made to match the whole
-- an empty `suggestions`
-- `min_length` above `max_length`, or a `max_length` of 0
-
-### Keyboard
-
-`keyboard` says which on-screen keyboard suits the answer. The names are those of HTML's
-[`inputmode`](https://developer.mozilla.org/docs/Web/HTML/Global_attributes/inputmode), so that a
-web host can pass them on, and each has a counterpart on iOS and Android:
-
-| `keyboard` | For |
-|---|---|
-| `text` | Anything: the usual keyboard of the player's language |
-| `numeric` | Digits, such as a code |
-| `decimal` | Numbers with a decimal separator, which is `,` in some languages |
-| `tel` | Digits, `*` and `#` |
-| `email` | Text with `@` at hand |
-| `url` | Text with `/` and `.` at hand |
-
-- **It is a hint, and checks nothing**: the player may have a real keyboard, or paste. What is
-  taken is up to `pattern`. Neither is the keyboard guessed from `pattern`.
-- **A host may ignore it**, as a terminal does.
-- `numeric` often has no minus sign: use `text` when an answer may be negative.
-- `inputmode`'s `search` and `none` are left out: one is about the key that submits, the other
-  about a host that draws its own keyboard.
-
-### Host
-
-- `diavolo`: `View::Input`, which has the options a host needs, `Action::Submit(text)`, and
-  `Runner::check_input(text)`.
-- `diavolo-player`: `Input::Submit(text)`.
-- `bevy-diavolo`: `accept_input` gives nothing for it, since only the host has the text. Its
-  keyboard bindings must not take Space and Enter from the field meanwhile.
-- A field's own limit, such as HTML's `maxlength`, often counts in another unit than
-  `max_length`, so a host should use `check_input` rather than hand the number on.
+Implemented: see [the line](../../crates/dialogue/README.md#input) in the format's description, and
+what the host does in the README of each crate.
 
 ### Left out for now
 
@@ -257,7 +135,7 @@ The crates do not read files themselves, and still do not:
 ## Order of work
 
 1. `emit` and `await` (done): the most use, and `await` settles how a dialogue waits for the host.
-2. `input`: waits in the same way, for the player.
+2. `input` (done): waits in the same way, for the player.
 3. `imports`: needs nothing of the others but the rule for `events`, and changes loading in every
    crate.
 

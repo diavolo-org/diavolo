@@ -175,6 +175,11 @@ fn valid_cases_are_accepted() {
             "confirm options",
             in_main_2actors("- confirm: OK?\n  owner: 0\n  options:\n    response:\n      yes: Y\n      no:\n        en: N\n    message:\n      speed: 0.5"),
         ),
+        ("input", in_main("- input: Name?")),
+        (
+            "input options",
+            in_main_2actors("- id: code\n  input: {en: Code?}\n  owner: 1\n  options:\n    initial: '${1}'\n    hint: {en: Digits}\n    suggestions: ['0000', {en: a}]\n    keyboard: numeric\n    trim: false\n    normalize: nfkc\n    min_length: 0\n    max_length: 4\n    pattern: '[0-9]{4}|a'\n    valid: self.value !== '1234'\n    message:\n      speed: 0.5"),
+        ),
         ("choice list", in_main("- choice: [a, b]")),
         ("choice map", in_main("- choice:\n    foo: Foo\n    bar:\n      en: Bar")),
         (
@@ -624,6 +629,58 @@ fn invalid_cases_are_rejected() {
         (
             "confirm response not map",
             in_main("- confirm: OK?\n  options:\n    response: Y"),
+        ),
+        (
+            "input empty suggestions",
+            in_main("- input: a\n  options:\n    suggestions: []"),
+        ),
+        (
+            "input suggestion not text",
+            in_main("- input: a\n  options:\n    suggestions: [1]"),
+        ),
+        (
+            "input unknown keyboard",
+            in_main("- input: a\n  options:\n    keyboard: phone"),
+        ),
+        (
+            "input unknown form",
+            in_main("- input: a\n  options:\n    normalize: NFC"),
+        ),
+        (
+            "input trim not boolean",
+            in_main("- input: a\n  options:\n    trim: 1"),
+        ),
+        (
+            "input max_length 0",
+            in_main("- input: a\n  options:\n    max_length: 0"),
+        ),
+        (
+            "input min_length negative",
+            in_main("- input: a\n  options:\n    min_length: -1"),
+        ),
+        (
+            "input empty pattern",
+            in_main("- input: a\n  options:\n    pattern: ''"),
+        ),
+        (
+            "input pattern not string",
+            in_main("- input: a\n  options:\n    pattern: 1"),
+        ),
+        (
+            "input pattern bidi control",
+            in_main("- input: a\n  options:\n    pattern: \"y\\u202D\""),
+        ),
+        (
+            "input blank valid",
+            in_main("- input: a\n  options:\n    valid: ' '"),
+        ),
+        (
+            "input unknown option",
+            in_main("- input: a\n  options:\n    maxlength: 1"),
+        ),
+        (
+            "input hint null",
+            in_main("- input: a\n  options:\n    hint: null"),
         ),
         ("choice empty list", in_main("- choice: []")),
         ("selection empty list", in_main("- selection: []")),
@@ -1112,6 +1169,15 @@ fn semantic_rules_are_parser_only() {
         (
             "choice default not a key",
             in_main("- choice: [a, b]\n  options:\n    default: c"),
+        ),
+        (
+            "input min_length above max_length",
+            in_main("- input: a\n  options:\n    min_length: 2\n    max_length: 1"),
+        ),
+        ("input pattern syntax", in_main("- input: a\n  options:\n    pattern: (a")),
+        (
+            "input owner out of range",
+            in_main("- input: a\n  owner: 1"),
         ),
         (
             "selection initial not a key",

@@ -15,7 +15,9 @@ use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
 use super::store::Store;
 use super::view::View;
-use super::visit::{ChoiceVisit, ConfirmVisit, MessageVisit, SelectionVisit};
+use super::visit::{
+    ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
+};
 use dialogue::{
     CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey,
 };
@@ -187,6 +189,7 @@ impl Runner {
             Action::SetSelected(ref key, selected) => self.handle_set_selected(key, selected),
             Action::SetQuantity(ref key, quantity) => self.handle_set_quantity(key, quantity),
             Action::Commit => self.handle_commit(),
+            Action::Submit(ref text) => self.handle_submit(text),
             Action::Complete { id, ref result } => self.handle_complete(id, result.as_ref()),
         };
 
@@ -408,6 +411,23 @@ impl Runner {
                 let (items, bounds) = eval_selection::eval_selection(ctx, selection)?;
                 EvaluatedLine::Selection(items, texts, bounds)
             }
+            LineType::Input(input) => {
+                let message = ctx.eval_texts(&input.message.texts)?;
+                let options = input.options.as_ref();
+                let mut eval = |texts: Option<&dialogue::Texts>| {
+                    texts.map(|texts| ctx.eval_texts(texts)).transpose()
+                };
+                EvaluatedLine::Input(Box::new(EvaluatedInput {
+                    message,
+                    initial: eval(options.and_then(|o| o.initial.as_ref()))?,
+                    hint: eval(options.and_then(|o| o.hint.as_ref()))?,
+                    suggestions: options
+                        .into_iter()
+                        .flat_map(|o| &o.suggestions)
+                        .map(|texts| ctx.eval_texts(texts))
+                        .collect::<Result<_, _>>()?,
+                }))
+            }
             LineType::Eval(eval) => {
                 tracing::debug!("Evaluating Eval line: {}", eval.script);
                 EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
@@ -606,6 +626,9 @@ impl Runner {
             Some(LineType::Confirm(_)) => data
                 .latest_visit_mut::<ConfirmVisit>()
                 .map(|visit| visit.message.commit_fast_forward(elapsed)),
+            Some(LineType::Input(_)) => data
+                .latest_visit_mut::<InputVisit>()
+                .map(|visit| visit.message.commit_fast_forward(elapsed)),
             Some(LineType::Choice(_)) => data
                 .latest_visit_mut::<ChoiceVisit>()
                 .map(|visit| visit.message_mut().commit_fast_forward(elapsed)),
@@ -660,6 +683,11 @@ pub enum Action {
     SetQuantity(ItemKey, i64),
     /// Commits a selection's selected items, and advances.
     Commit,
+    /// Submits the whole text the player answers an input with, and advances if it is taken.
+    ///
+    /// An answer that is refused is not a rejected action: the question stays open, and
+    /// [`InputView::refusal`](crate::InputView::refusal) says why.
+    Submit(String),
     /// The host has done what the event `id` asked. The dialogue goes on if it waits for the
     /// event (an `await` line).
     ///
@@ -3197,6 +3225,135 @@ nodes:
             realtime.now = () => 0;
             assert_eq(typeof realtime.now(), "object", "realtime is frozen");
             "#,
+        );
+    }
+
+    /// Submits `text` to the input shown, which must refuse it, and returns why.
+    #[track_caller]
+    fn refused(runner: &mut Runner, text: &str) -> crate::InputRefusal {
+        let dispatched = runner.dispatch(Action::Submit(text.into())).unwrap();
+        assert!(dispatched.is_accepted(), "{dispatched:?}");
+        runner.update_view();
+        let input = runner.view().as_input().expect("the question stays open");
+        input.refusal().expect("the answer is refused")
+    }
+
+    #[test]
+    fn an_input_takes_an_answer_that_fits() {
+        use crate::InputRefusal;
+        let mut runner = runner_with_args(
+            r#"
+params:
+  last: string
+nodes:
+  main:
+  - id: code
+    input: The code?
+    options:
+      initial: ${last}
+      hint: { en: Four digits, de: Vier Ziffern }
+      suggestions: ["0000", "${last}"]
+      keyboard: numeric
+      normalize: nfkc
+      max_length: 5
+      pattern: '[0-9]{4}'
+      valid: self.value !== last
+  - message: '${prev.value} ${typeof prev.value}'
+"#,
+            r#"{"last": "1111"}"#,
+        )
+        .unwrap();
+
+        // The field comes once the question has been shown in full.
+        let submit =
+            |runner: &mut Runner, text: &str| runner.dispatch(Action::Submit(text.into())).unwrap();
+        assert_eq!(
+            submit(&mut runner, "1234").rejection(),
+            Some(&Rejection::Typing)
+        );
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        assert!(runner.view().has_available_input());
+        assert!(runner.view().selectable().is_none());
+        assert_eq!(
+            runner.dispatch(Action::Advance).unwrap().rejection(),
+            Some(&Rejection::NotSubmitted)
+        );
+        let view = runner.view().as_input().unwrap().clone();
+        assert_eq!(view.message_view().text(), "The code?");
+        assert_eq!(view.initial(), "1111");
+        assert_eq!(view.hint(), Some("Four digits"));
+        assert_eq!(view.suggestions(), ["0000", "1111"]);
+        assert_eq!(view.keyboard(), dialogue::Keyboard::Numeric);
+        assert_eq!((view.min_length(), view.max_length()), (1, Some(5)));
+        assert_eq!(view.refusal(), None);
+
+        // `check` gives what submitting does, but for `valid`.
+        assert_eq!(view.check("12"), Err(InputRefusal::Pattern));
+        assert_eq!(view.check(" 1111 ").as_deref(), Ok("1111"));
+        for (text, refusal) in [
+            ("12\n34", InputRefusal::Characters),
+            (" ", InputRefusal::TooShort),
+            ("123456", InputRefusal::TooLong),
+            ("12", InputRefusal::Pattern),
+            ("1111", InputRefusal::Valid),
+        ] {
+            assert_eq!(refused(&mut runner, text), refusal, "{text:?}");
+        }
+
+        // Full-width digits, as an input method may give them.
+        let text = " \u{FF11}\u{FF12}\u{FF13}\u{FF14}";
+        assert!(submit(&mut runner, text).is_accepted());
+        runner.update_view();
+        let message = runner.view().as_message().unwrap();
+        assert_eq!(message.text(), "1234 string");
+        assert_eq!(
+            submit(&mut runner, "1234").rejection(),
+            Some(&Rejection::NoInput)
+        );
+    }
+
+    #[test]
+    fn an_input_left_unanswered_gives_an_empty_value() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      min_length: 0\n      pattern: a+\n  - exit: 'prev.value === \"\" ? 0 : 1'\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        runner.dispatch(Action::Submit("  ".into())).unwrap();
+        assert_eq!(runner.exit_code(), Some(0));
+    }
+
+    /// Asked again, the question is new: neither the answer nor the refusal is left.
+    #[test]
+    fn an_input_asked_again_starts_anew() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      initial: '${self.value}'\n      max_length: 9\n  - goto: 0\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        refused(&mut runner, "0123456789");
+        runner.dispatch(Action::Submit("Ann".into())).unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        runner.update_view();
+        let view = runner.view().as_input().unwrap();
+        assert_eq!((view.initial(), view.refusal()), ("Ann", None));
+    }
+
+    #[test]
+    fn an_input_whose_valid_gives_no_boolean_fails() {
+        let mut runner = runner_with_args(
+            "nodes:\n  main:\n  - input: Name?\n    options:\n      valid: self.value\n",
+            "{}",
+        )
+        .unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        let error = runner.dispatch(Action::Submit("Ann".into())).unwrap_err();
+        assert!(
+            (error.to_string()).contains("input valid must evaluate to a boolean"),
+            "{error}"
         );
     }
 }

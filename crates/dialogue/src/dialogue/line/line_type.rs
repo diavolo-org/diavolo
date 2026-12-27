@@ -5,6 +5,7 @@ mod eval;
 mod event_call;
 mod exit;
 mod goto;
+mod input;
 mod item_key;
 mod items;
 mod message;
@@ -19,6 +20,10 @@ pub use eval::Eval;
 pub use event_call::EventCall;
 pub use exit::{Exit, ExitValue};
 pub use goto::{Goto, GotoTarget, GotoValue, ParseGotoTargetError};
+pub(in crate::dialogue::line) use input::InputLineOptions;
+pub use input::{
+    Input, InputOptions, InputOptionsError, Keyboard, Normalization, ParsePatternError, Pattern,
+};
 pub use item_key::{ItemKey, ParseItemKeyError};
 pub use items::Items;
 pub use message::{
@@ -42,7 +47,8 @@ pub enum LineType {
     Choice(Choice),
     /// Boxed, as a selection's options are much larger than any other line's.
     Selection(Box<Selection>),
-    // TODO: Add an `Input` line type (docs/design/input-event-use.md).
+    /// Boxed, as a selection is.
+    Input(Box<Input>),
     Eval(Eval),
     Goto(Goto),
     Call(Call),
@@ -61,6 +67,7 @@ impl LineType {
             LineType::Confirm(_) => LineKind::Confirm,
             LineType::Choice(_) => LineKind::Choice,
             LineType::Selection(_) => LineKind::Selection,
+            LineType::Input(_) => LineKind::Input,
             LineType::Eval(_) => LineKind::Eval,
             LineType::Goto(_) => LineKind::Goto,
             LineType::Call(_) => LineKind::Call,
@@ -71,7 +78,7 @@ impl LineType {
         }
     }
 
-    /// The message the line shows: a `message`'s, a `confirm`'s, or a `choice`'s or a
+    /// The message the line shows: a `message`'s, a `confirm`'s, an `input`'s, or a `choice`'s or a
     /// `selection`'s `options.message`. `None` for a choice or a selection without one and for
     /// the other kinds.
     pub fn message(&self) -> Option<&Message> {
@@ -80,6 +87,7 @@ impl LineType {
             LineType::Confirm(confirm) => Some(&confirm.message),
             LineType::Choice(choice) => choice.message(),
             LineType::Selection(selection) => selection.message(),
+            LineType::Input(input) => Some(&input.message),
             _ => None,
         }
     }
@@ -95,6 +103,7 @@ pub enum LineKind {
     Confirm,
     Choice,
     Selection,
+    Input,
     Eval,
     Goto,
     Call,
@@ -106,11 +115,12 @@ pub enum LineKind {
 
 impl LineKind {
     /// Every kind, in the order error messages list them.
-    pub const ALL: [LineKind; 11] = [
+    pub const ALL: [LineKind; 12] = [
         LineKind::Message,
         LineKind::Confirm,
         LineKind::Choice,
         LineKind::Selection,
+        LineKind::Input,
         LineKind::Eval,
         LineKind::Goto,
         LineKind::Call,
@@ -127,6 +137,7 @@ impl LineKind {
             LineKind::Confirm => "confirm",
             LineKind::Choice => "choice",
             LineKind::Selection => "selection",
+            LineKind::Input => "input",
             LineKind::Eval => "eval",
             LineKind::Goto => "goto",
             LineKind::Call => "call",
@@ -144,7 +155,10 @@ impl LineKind {
 
     /// Whether a line of this kind may have an `owner` key.
     pub const fn allows_owner(self) -> bool {
-        matches!(self, LineKind::Message | LineKind::Confirm)
+        matches!(
+            self,
+            LineKind::Message | LineKind::Confirm | LineKind::Input
+        )
     }
 
     /// Whether a line of this kind may have an `args` key.
@@ -156,7 +170,11 @@ impl LineKind {
     pub const fn allows_options(self) -> bool {
         matches!(
             self,
-            LineKind::Message | LineKind::Confirm | LineKind::Choice | LineKind::Selection
+            LineKind::Message
+                | LineKind::Confirm
+                | LineKind::Choice
+                | LineKind::Selection
+                | LineKind::Input
         )
     }
 }

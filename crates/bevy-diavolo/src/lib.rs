@@ -57,9 +57,9 @@ pub use asset::{AssetDialogueData, DialogueAsset, DialogueLoader, DialogueLoader
 pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
-    ArgChange, ArgValue, Direction, EndReason, EventId, EventName, Input, ItemKey, ListType,
-    ParamType, PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent,
-    TotalRange, View, serde_json,
+    ArgChange, ArgValue, Direction, EndReason, EventId, EventName, Input, InputRefusal, InputView,
+    ItemKey, Keyboard, ListType, ParamType, PlayId, RawDialogueData, RestartArgs, SelectableList,
+    SelectionView, SentEvent, TotalRange, View, serde_json,
 };
 
 pub mod prelude {
@@ -314,9 +314,9 @@ impl DialogueView {
     ///
     /// While a message is typing, showing all of it ([`Input::Skip`]); with a choice or confirm,
     /// deciding on the item at the cursor ([`Input::Confirm`]); otherwise going on
-    /// ([`Input::Advance`]). `None` when there is no dialogue, it has ended, or it waits for the
-    /// game to complete an event. In a selection it
-    /// selects or unselects the item at the cursor ([`Input::Confirm`]); committing the selection
+    /// ([`Input::Advance`]). `None` when there is no dialogue, it has ended, it waits for the
+    /// game to complete an event, or it asks for a text ([`DialogueView::takes_text`]), which only
+    /// the game's text field has. In a selection it selects or unselects the item at the cursor ([`Input::Confirm`]); committing the selection
     /// is a separate [`Input::Commit`].
     pub fn accept_input(&self) -> Option<Input> {
         if self.selectable_list.is_some() {
@@ -326,13 +326,22 @@ impl DialogueView {
         if matches!(view, View::None | View::Terminated(_) | View::Await { .. }) {
             return None;
         }
-        // Choices, confirms and selections also type their message, until their items can be
-        // selected.
+        if self.takes_text() {
+            return None;
+        }
+        // Choices, confirms, inputs and selections also type their message, until their items can be
+        // selected or the text submitted.
         Some(if view.is_typing() {
             Input::Skip
         } else {
             Input::Advance
         })
+    }
+
+    /// Whether the dialogue asks for a text now ([`View::Input`]), to be sent with
+    /// [`Input::Submit`]: the game shows a text field, which has the keyboard meanwhile.
+    pub fn takes_text(&self) -> bool {
+        self.view.as_ref().is_some_and(View::has_available_input)
     }
 
     /// Whether the items of a selection can be changed now. Only then do [`Input::Increase`],
