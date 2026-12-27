@@ -57,9 +57,32 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `bevy-diavolo`: the `DialogueEvent` message and `DialogueCommand::CompleteEvent`.
 - `diavolo-cli`: `diavolo play` shows events in its log, and lets you complete the ones a
   dialogue waits for. `Esc` quits, as `q` does.
+- `face-tag`: a new crate, with the facial expressions of characters as an enum, `FaceTag`, named
+  as Danbooru's tags. It gives the category of each and the closest others to show instead, and
+  can be used without diavolo.
+- `diavolo`: `View::face_tag`, the speaker's facial expression. `diavolo-player` and
+  `bevy-diavolo` have `FaceTag` too.
+- `diavolo-dialogue`: `set` lines, which give `mut` params, or keys and fields in them, new
+  values, all at once or none. See
+  [`set`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#set).
+- `diavolo-dialogue`: `compute` lines, which evaluate an expression once and keep its value as
+  `lines.<id>.value`. See
+  [`compute`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#compute).
+- `diavolo`: `RunError::SetType` and `RunError::SetInMissing`, for a `set` that fails.
 
 ### Changed
 
+- `diavolo-dialogue`: breaking, also for dialogue files: a message's `options.face_tag` replaces
+  `options.emotion`. It takes only the names of
+  [`face-tag`](https://github.com/diavolo-org/diavolo/blob/main/crates/face-tag/README.md#the-names),
+  so rename the key, and choose one of those for each value. `MessageOptions::face_tag` replaces
+  `MessageOptions::emotion`.
+- `diavolo-dialogue`: breaking: JavaScript in a dialogue can only be expressions that change
+  nothing. Assignments, `++`, `--`, `delete`, functions with a body of statements and classes
+  are errors when a dialogue is parsed, in `${...}` too.
+- `diavolo`: breaking: expressions read frozen copies of the values of `mut` params too.
+  An object read from one no longer shows the values the param gets later.
+- `diavolo`: breaking: `eval()` and `Function()` throw in JavaScript.
 - `diavolo`: breaking: `Runner::take_outputs` replaces `Runner::take_arg_changes`. It returns
   the changes to args as `Output::ArgsChanged`, in order with the events.
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
@@ -83,6 +106,12 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   which breaks code that lists them all.
 - `diavolo-player`: a dialogue that fails sends the changes to args made before the failing
   line, before `Ended`.
+
+### Removed
+
+- `diavolo-dialogue`: breaking: `eval` lines, with `LineType::Eval` and `JsScript`. Change
+  params with `set` (`eval: gold -= 30` is `set: { gold: gold - 30 }`), and keep a value with
+  `compute`. A variable a script made becomes a `mut` param or the value of a `compute` line.
 
 ### Fixed
 

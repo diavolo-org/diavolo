@@ -57,10 +57,10 @@ pub use asset::{AssetDialogueData, DialogueAsset, DialogueLoader, DialogueLoader
 pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
-    ArgChange, ArgValue, Direction, EmphasisName, EndReason, EventId, EventName, Input,
-    InputRefusal, InputView, ItemKey, Keyboard, ListType, MarkedText, ParamType, PlayId,
-    RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent, SpanKind, TextSpan,
-    TotalRange, View, serde_json,
+    ArgChange, ArgValue, Direction, EmphasisName, EndReason, EventId, EventName, FaceCategory,
+    FaceTag, Input, InputRefusal, InputView, ItemKey, Keyboard, ListType, MarkedText, ParamType,
+    PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent, SpanKind,
+    TextSpan, TotalRange, View, serde_json,
 };
 
 pub mod prelude {
@@ -589,7 +589,7 @@ params:
 nodes:
   main:
   - confirm: Attack?
-  - eval: hp = hp - 3
+  - set: { hp: hp - 3 }
 "#;
 
     const FRAME: Duration = Duration::from_millis(16);

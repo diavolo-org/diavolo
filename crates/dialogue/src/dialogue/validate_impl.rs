@@ -6,7 +6,7 @@ use super::imports::{ImportName, ImportedContent, Imports};
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
 use super::line_location::{DialogueLocation, LineLocation};
 use super::node_key::NodeKey;
-use super::params::{ParamType, Params};
+use super::params::{ParamPath, ParamPathError, ParamType, Params};
 use super::qualified::Qualified;
 use super::type_scope::{TypeScope, same_event};
 use super::types::{TypeName, Types};
@@ -58,6 +58,13 @@ pub enum ValidationErrorKind {
     },
     #[error("Duplicate line id '{id}' (first defined at {first})")]
     DuplicateLineId { id: String, first: LineLocation },
+    #[error("set of '{target}': {error}")]
+    SetTarget {
+        target: ParamPath,
+        error: ParamPathError,
+    },
+    #[error("compute has no `id`, without which its value cannot be read")]
+    ComputeWithoutId,
     #[error("goto target '{target}' is not a line of node '{node}'")]
     GotoTargetNotFound { target: String, node: NodeKey },
     #[error("call target '{target}' is not a node")]
@@ -298,6 +305,7 @@ impl Dialogue {
     /// line's keys, selection
     /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
+    /// `set`s that change `mut` params and values their types have, `compute`s with an id,
     /// fixed `call`s that give the called node's params their args, and `emit`s and `await`s
     /// that name a declared event and give its params theirs.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
@@ -307,6 +315,7 @@ impl Dialogue {
             events: &self.events,
             imports: &self.imports,
         };
+        let types = self.type_scope();
         let mut errors = declared.validate(Some(self));
         for (node_key, node) in self.nodes.iter() {
             let mut first_ids: HashMap<&str, usize> = HashMap::new();
@@ -443,6 +452,23 @@ impl Dialogue {
                                 min: selection.min(),
                                 count,
                             });
+                        }
+                    }
+                    LineType::Set(set) => {
+                        for (target, _) in set.iter() {
+                            match target.resolve(&self.params, &types) {
+                                // An undeclared type is reported where it is written.
+                                Ok(_) | Err(ParamPathError::UndeclaredType(_)) => {}
+                                Err(error) => report(ValidationErrorKind::SetTarget {
+                                    target: target.clone(),
+                                    error,
+                                }),
+                            }
+                        }
+                    }
+                    LineType::Compute(_) => {
+                        if line.id.is_none() {
+                            report(ValidationErrorKind::ComputeWithoutId);
                         }
                     }
                     // A `goto` with a fixed target (not a template) must name a line of its own

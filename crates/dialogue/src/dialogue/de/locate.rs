@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn finds_a_line_in_yaml() {
         let source =
-            "name: x\nnodes:\n  main:\n  - eval: a\n  other:\n  - eval: b\n  -   eval: c\n";
+            "name: x\nnodes:\n  main:\n  - return: a\n  other:\n  - return: b\n  -   return: c\n";
         assert_eq!(
             in_yaml(source, &at("main", 0)),
             Some(SourcePosition::new(4, 5))
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn finds_a_line_of_a_node_with_params() {
-        let source = "nodes:\n  main: []\n  foo:\n    params:\n      n: integer\n    lines:\n    - eval: a\n";
+        let source = "nodes:\n  main: []\n  foo:\n    params:\n      n: integer\n    lines:\n    - return: a\n";
         assert_eq!(
             in_yaml(source, &at("foo", 0)),
             Some(SourcePosition::new(7, 7))

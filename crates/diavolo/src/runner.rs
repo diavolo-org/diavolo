@@ -14,6 +14,7 @@ use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
 use super::files::{FileId, Files};
+use super::snapshot::snapshot;
 use super::store::Store;
 use super::view::View;
 use super::visit::{
@@ -56,8 +57,8 @@ impl Runner {
         // JavaScript reads the dialogue's time, through a clock sharing it.
         let boa_ctx = BoaCtx::new(store.data.borrow().clock.clone());
         // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
-        // checked for syntax errors too: a `JsExpression`, a `JsScript` and a `Text` are only
-        // made from valid code.
+        // checked for syntax errors too: a `JsExpression` and a `Text` are only made from
+        // valid code.
         Self {
             store,
             files: Files::new(dialogue),
@@ -287,7 +288,7 @@ impl Runner {
     /// ends.
     ///
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
-    /// never wait (such as `eval` and `goto: 0`) would otherwise never give control back.
+    /// never wait (such as `set` and `goto: 0`) would otherwise never give control back.
     fn advance(&mut self) -> Result<(), RunError> {
         let mut skipped = false;
         let mut lines_run = 0;
@@ -463,9 +464,43 @@ impl Runner {
                         .collect::<Result<_, _>>()?,
                 }))
             }
-            LineType::Eval(eval) => {
-                tracing::debug!("Evaluating Eval line: {}", eval.script);
-                EvaluatedLine::Eval(ctx.eval_script(&eval.script)?)
+            LineType::Set(set) => {
+                // Every value is read before any is set, so none depends on the others.
+                let mut changes = Vec::with_capacity(set.iter().len());
+                for (target, expression) in set.iter() {
+                    let (param_type, types) = {
+                        let data = store.data.borrow();
+                        let (param_type, types) = data.args.type_of(target);
+                        (param_type.clone(), types.clone())
+                    };
+                    let value = ctx.eval_expression(expression)?;
+                    let value =
+                        ArgValue::from_js(&value, &param_type, &types, ctx)?.map_err(|error| {
+                            RunError::SetType {
+                                target: target.clone(),
+                                error: Box::new(error),
+                            }
+                        })?;
+                    tracing::debug!("Setting '{target}' to {value}");
+                    changes.push((target, value));
+                }
+                store
+                    .data
+                    .borrow_mut()
+                    .args
+                    .set(changes)
+                    .map_err(|(target, missing)| RunError::SetInMissing { target, missing })?;
+                EvaluatedLine::Set
+            }
+            LineType::Compute(compute) => {
+                let value = ctx.eval_expression(&compute.expression)?;
+                let value = snapshot(&value, ctx)?.map_err(|error| {
+                    RunError::InvalidValue(format!(
+                        "compute must give data, but '{}' gave {error}",
+                        compute.expression
+                    ))
+                })?;
+                EvaluatedLine::Compute(value)
             }
             LineType::Goto(goto) => {
                 let target = match &goto.value {
@@ -746,12 +781,15 @@ mod tests {
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
     use crate::{MarkedText, SpanKind};
     use boa_engine::JsValue;
-    use dialogue::MessageKind;
+    use dialogue::{FaceTag, MessageKind};
+
+    fn with_args(args: &str) -> DialogueCtx {
+        DialogueCtx::builder().args(Some(args)).unwrap().build()
+    }
 
     fn runner_with_args(raw_dialogue: &str, args: &str) -> Result<Runner, StartError> {
         let dialogue: Dialogue = raw_dialogue.parse().unwrap();
-        let ctx = DialogueCtx::builder().args(Some(args)).unwrap().build();
-        Runner::new(Engine::default(), dialogue, ctx)
+        Runner::new(Engine::default(), dialogue, with_args(args))
     }
 
     /// The arg changes of a dialogue that sent no event since the last call.
@@ -772,19 +810,17 @@ params:
   name: string
 nodes:
   main:
-  - eval: count = count + 1
-  - eval: count = count + 1
-  - eval: name = "changed"
+  - set: { count: count + 1 }
+  - set: { count: count + 1 }
   - confirm: OK?
-  - eval: count = 10
-  - eval: count = 10
+  - set: { count: 10 }
+  - set: { count: 10 }
 "#,
             r#"{"count": 1, "name": "a"}"#,
         )
         .unwrap();
 
-        // Instantiating runs up to the confirm. The two assignments are combined into one change,
-        // and the assignment to the immutable `name` (in sloppy mode) is ignored.
+        // Instantiating runs up to the confirm. The two changes are combined into one.
         assert_eq!(
             take_arg_changes(&mut runner),
             vec![ArgChange {
@@ -815,154 +851,174 @@ nodes:
         assert_eq!(runner.args_json(), r#"{"count":10,"name":"a"}"#);
     }
 
-    #[test]
-    fn test_mut_maps_and_records_are_written_into() {
-        let mut runner = runner_with_args(
-            r#"
+    const PLAYER: &str = r#"
 types:
   Quest:
     id: string
     reward: integer
-    due?: integer
   Player:
     name: string
+    note?: string
     bag: map<integer>
     quests: list<Quest>
 params:
   player: mut Player
-  fixed: map<integer>
+  gold: mut integer
 nodes:
   main:
-  - eval: |
-      globalThis.same = player === player && player.bag === player.bag;
-      globalThis.bag = player.bag;
-      player.bag.potion -= 1;
-      player.bag.ether = 3;
-      delete player.bag.herb;
-      player.quests[0].due = 5;
-      player.quests[0].reward = 20;
-      fixed.potion = 0;
-  - call: show
-    args:
-      quest: player.quests[0]
+  - confirm: Set?
+  - set:
+      LINES
   - confirm: OK?
-  show:
-    params:
-      quest: Quest
-    lines:
-    - eval: globalThis.shown = JSON.stringify(params.quest)
-"#,
-            r#"{"player": {"name": "a", "bag": {"potion": 2, "herb": 1}, "quests": [{"id": "q", "reward": 10}]}, "fixed": {"potion": 2}}"#,
+"#;
+    const PLAYER_ARGS: &str =
+        r#"{"player": {"name": "a", "bag": {"potion": 2}, "quests": []}, "gold": 5}"#;
+
+    /// Runs a `set` of `lines`, each `target: value`, in the args of [`PLAYER_ARGS`].
+    fn set_player(lines: &[&str]) -> (Runner, Result<(), RunError>) {
+        let raw_dialogue = PLAYER.replace("LINES", &lines.join("\n      "));
+        let mut runner = runner_with_args(&raw_dialogue, PLAYER_ARGS).unwrap();
+        runner.dispatch(Action::Skip).unwrap();
+        let result = runner.dispatch(Action::Confirm(true));
+        (
+            runner,
+            result.map(|dispatched| assert!(dispatched.is_accepted())),
         )
-        .unwrap();
-
-        runner.boa_ctx.eval_for_assert(
-            r#"
-            function throws(f, text) {
-                try { f(); } catch (e) { return e instanceof TypeError && e.message.includes(text); }
-                return false;
-            }
-            assert(same, "reading a value twice gives the same object");
-            assert_eq(Object.keys(player.bag).join(), "potion,ether", "keys");
-            assert_eq(bag.potion, 1, "a proxy read before shows the current value");
-            assert_eq(JSON.stringify(player.quests), '[{"id":"q","reward":20,"due":5}]', "fields in declared order");
-            assert_eq(shown, '{"id":"q","reward":20,"due":5}', "a proxy given as a call arg");
-            assert(Array.isArray(player.quests), "a list is an array");
-            assert_eq(player.quests.map(q => q.id).join(), "q", "array methods");
-            assert_eq([...player.quests].length, 1, "iterable");
-            assert_eq(Object.getPrototypeOf(player), null, "no prototype");
-            assert_eq("ether" in player.bag, true, "in");
-            assert_eq(fixed.potion, 2, "an immutable map is not written into");
-            assert(Object.isFrozen(fixed), "an immutable map is frozen");
-
-            assert(throws(() => player.quests.push({ id: "x", reward: 1 }),
-                "arg 'player' at .quests cannot be changed by writing into a list"), "push");
-            assert(throws(() => { player.quests[0] = { id: "x", reward: 1 }; }, "writing into a list"), "index");
-            assert(throws(() => { player.quests.length = 0; }, "writing into a list"), "length");
-            assert(throws(() => { player.bag.potion = "1"; },
-                "arg 'player' at .bag.potion expects a safe integer, got string"), "type");
-            assert(throws(() => { player.bag["a b"] = 1; }, "at .bag has a key that is no name"), "key");
-            assert(throws(() => { player.level = 1; },
-                "arg 'player' has field 'level', which type Player does not declare"), "field");
-            assert(throws(() => { delete player.name; }, "lacks field 'name' of type Player"), "delete");
-            assert(throws(() => Object.freeze(player.bag), "cannot be changed by defining"), "freeze");
-            assert_eq(player.bag.potion, 1, "a refused write changes nothing");
-            "#,
-        );
-
-        let player = |json: &str| {
-            let value: serde_json::Value = serde_json::from_str(json).unwrap();
-            let types = runner_types();
-            ArgValue::from_json(&value, &"Player".parse().unwrap(), &types).unwrap()
-        };
-        assert_eq!(
-            take_arg_changes(&mut runner),
-            vec![ArgChange {
-                key: "player".into(),
-                old: player(
-                    r#"{"name": "a", "bag": {"potion": 2, "herb": 1}, "quests": [{"id": "q", "reward": 10}]}"#
-                ),
-                new: player(
-                    r#"{"name": "a", "bag": {"potion": 1, "ether": 3}, "quests": [{"id": "q", "reward": 20, "due": 5}]}"#
-                ),
-            }]
-        );
-
-        // Assigning the whole arg keeps its proxy, which shows the new value.
-        runner.boa_ctx.eval_for_assert(
-            r#"
-            const before = player;
-            player = { ...player, name: "b", quests: [] };
-            assert(before === player, "the same proxy");
-            assert_eq(before.name, "b", "it shows the new value");
-            assert_eq(before.bag.potion, 1, "the map was copied");
-            "#,
-        );
-        assert_eq!(
-            runner.args_json(),
-            r#"{"player":{"name":"b","bag":{"potion":1,"ether":3},"quests":[]},"fixed":{"potion":2}}"#
-        );
-        runner
-            .set_args(r#"{"player": {"name": "c", "bag": {}, "quests": []}}"#)
-            .unwrap();
-        runner
-            .boa_ctx
-            .eval_for_assert(r#"assert_eq(JSON.stringify(player.bag), "{}", "the host's value");"#);
-    }
-
-    /// The types of [`test_mut_maps_and_records_are_written_into`].
-    fn runner_types() -> TypeScope {
-        let dialogue: Dialogue =
-            "types:\n  Quest:\n    id: string\n    reward: integer\n    due?: integer\n  Player:\n    name: string\n    bag: map<integer>\n    quests: list<Quest>\nnodes:\n  main: []\n"
-                .parse()
-                .unwrap();
-        dialogue.type_scope()
     }
 
     #[test]
-    fn test_compound_args_are_checked_when_assigned() {
-        for (script, expected) in [
-            (
-                "quests = [{ id: 1, reward: 1 }]",
-                "arg 'quests' at [0].id expects a string, got number",
-            ),
-            (
-                "quests = [{ id: 'a' }]",
-                "arg 'quests' at [0] lacks field 'reward' of type Quest",
-            ),
-            ("quests = {}", "arg 'quests' expects an array, got object"),
-        ] {
-            let error = runner_with_args(
-                &format!(
-                    "types:\n  Quest:\n    id: string\n    reward: integer\nparams:\n  quests: mut list<Quest>\nnodes:\n  main:\n  - eval: \"{script}\"\n"
-                ),
-                r#"{"quests": []}"#,
-            )
-            .err()
-            .expect("the assignment should fail");
-            assert!(error.to_string().contains(expected), "{script}: {error}");
-        }
+    fn set_gives_params_and_values_in_them_their_values() {
+        let (mut runner, result) = set_player(&[
+            "player.bag.potion: player.bag.potion - 1",
+            "player.bag.ether: 3",
+            "player.quests: '[...player.quests, { id: \"q\", reward: 10 }]'",
+            // Given last, but shown where the type declares it.
+            "player.note: '\"hi\"'",
+            // Read before the potions change.
+            "gold: gold + player.bag.potion",
+        ]);
+        result.unwrap();
+        let args = r#"{"player":{"name":"a","note":"hi","bag":{"potion":1,"ether":3},"quests":[{"id":"q","reward":10}]},"gold":7}"#;
+        assert_eq!(runner.args_json(), args);
+        // One change for each param, whatever is set in it.
+        let changes = take_arg_changes(&mut runner);
+        assert_eq!(changes.len(), 2);
+        assert_eq!((&*changes[0].key, &*changes[1].key), ("player", "gold"));
+        assert_eq!(
+            changes[0].old.to_string(),
+            r#"{"name":"a","bag":{"potion":2},"quests":[]}"#
+        );
+    }
 
+    #[test]
+    fn set_reads_every_value_before_it_sets_any() {
+        let runner = runner_with_args(
+            "params:\n  a: mut integer\n  b: mut integer\nnodes:\n  main:\n  - set: { a: b, b: a }\n",
+            r#"{"a": 1, "b": 2}"#,
+        )
+        .unwrap();
+        assert_eq!(runner.args_json(), r#"{"a":2,"b":1}"#);
+    }
+
+    #[test]
+    fn a_set_that_fails_sets_nothing() {
+        for (line, expected) in [
+            (
+                "player.bag.potion: '\"1\"'",
+                "set of 'player.bag.potion' expects a safe integer, got string",
+            ),
+            (
+                "player.bag: '({ potion: 1.5 })'",
+                "set of 'player.bag' at .potion expects a safe integer, got number",
+            ),
+            (
+                "player.quests: '[{ id: \"q\" }]'",
+                "set of 'player.quests' at [0] lacks field 'reward' of type Quest",
+            ),
+            ("player.name: nowhere()", "nowhere is not defined"),
+        ] {
+            let (mut runner, result) = set_player(&["gold: 6", line]);
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(expected), "{line}: {error}");
+            assert!(take_arg_changes(&mut runner).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn set_needs_something_to_set_a_value_in() {
+        let error = runner_with_args(
+            "params:\n  bags: mut map<map<integer>>\nnodes:\n  main:\n  - set: { bags.a.potion: 1 }\n",
+            r#"{"bags": {}}"#,
+        )
+        .err()
+        .expect("there is no bag");
+        assert_eq!(
+            error.to_string(),
+            "set of 'bags.a.potion': there is no 'bags.a' to set it in"
+        );
+    }
+
+    /// An expression can call what changes objects, but the args it reads are frozen copies.
+    #[test]
+    fn expressions_cannot_change_args() {
+        let mut runner = runner_with_args(
+            r#"
+params:
+  bag: mut map<integer>
+  gold: mut integer
+nodes:
+  main:
+  - id: before
+    compute: bag
+  - id: written
+    compute: '[Reflect.set(bag, "potion", 9), Reflect.set(globalThis, "gold", 9)].join()'
+  - set: { bag.potion: 1 }
+  - confirm: OK?
+"#,
+            r#"{"bag": {"potion": 2}, "gold": 5}"#,
+        )
+        .unwrap();
+        assert_eq!(runner.args_json(), r#"{"bag":{"potion":1},"gold":5}"#);
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert_eq(lines[1].value, "false,false", "nothing is written");
+            assert(bag === bag, "reading a value twice gives the same object");
+            assert_eq(bag.potion, 1, "the current value");
+            assert_eq(lines.before.value.potion, 2, "the value when it was computed");
+            "#,
+        );
+    }
+
+    #[test]
+    fn code_in_strings_is_not_run() {
+        for code in [
+            "eval(\"1\")",
+            "(0, eval)(\"1\")",
+            "Function(\"return 1\")()",
+            "(x => x).constructor(\"return 1\")()",
+        ] {
+            let error = run_to_exit(&format!("  - id: c\n    compute: '{code}'\n")).unwrap_err();
+            assert!(
+                error.contains("a dialogue cannot run code from a string"),
+                "{code}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_must_give_data() {
+        for (code, expected) in [
+            ("x => x", "'x => x' gave a function"),
+            ("[new Map()]", "gave an object that is neither"),
+            ("Promise.resolve(1)", "gave an object that is neither"),
+        ] {
+            let error = run_to_exit(&format!("  - id: c\n    compute: '{code}'\n")).unwrap_err();
+            assert!(error.contains(expected), "{code}: {error}");
+        }
+    }
+
+    #[test]
+    fn test_compound_args_are_checked() {
         let error = runner_with_args(
             "types:\n  Quest:\n    id: string\nparams:\n  quest: Quest\nnodes:\n  main: []\n",
             r#"{"quest": {"id": "a", "extra": true}}"#,
@@ -1276,9 +1332,9 @@ nodes:
     #[test]
     fn test_selection_total_and_valid_decide_the_commit() {
         let dialogue: Dialogue = r#"
+params: { gold: integer, room: integer }
 nodes:
   main:
-  - eval: 'var gold = 100; var room = 4'
   - selection:
       potion: Potion
       ether: Ether
@@ -1292,7 +1348,12 @@ nodes:
 "#
         .parse()
         .unwrap();
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(
+            Engine::default(),
+            dialogue,
+            with_args(r#"{"gold": 100, "room": 4}"#),
+        )
+        .unwrap();
         let key = |name: &str| -> ItemKey { name.parse().unwrap() };
 
         runner.update_view();
@@ -1407,22 +1468,31 @@ nodes:
     #[expect(clippy::non_ascii_literal, reason = "multilingual texts")]
     fn test_choice_items_come_from_an_expression_each_visit() {
         let dialogue: Dialogue = r#"
+types:
+  Quest: { id: string, en: string, ja: string }
+params:
+  quests: mut list<Quest>
 nodes:
   main:
-  - eval: 'var quests = [{ id: "wolves", title: { en: "Wolves", ja: "狼退治" } }]'
   - id: board
-    choice: '[...quests.map(q => ({ key: q.id, text: q.title })), { key: "later", text: "Later" }]'
+    choice: '[...quests.map(q => ({ key: q.id, text: { en: q.en, ja: q.ja } })), { key: "later", text: "Later" }]'
     options:
       default: later
       timeout: 2.0
   - if: lines.board.selected === "later"
     exit: 1
-  - eval: 'quests.push({ id: "bandits", title: "Bandits" })'
+  - set:
+      quests: '[...quests, { id: "bandits", en: "Bandits", ja: "盗賊退治" }]'
   - goto: board
 "#
         .parse()
         .unwrap();
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(
+            Engine::default(),
+            dialogue,
+            with_args(r#"{"quests": [{"id": "wolves", "en": "Wolves", "ja": "狼退治"}]}"#),
+        )
+        .unwrap();
         let choices = |runner: &mut Runner| {
             runner.update_view();
             let choices = runner.view.choices().expect("a choice is shown");
@@ -1520,24 +1590,26 @@ nodes:
     #[expect(clippy::non_ascii_literal, reason = "multilingual texts")]
     fn test_selection_items_come_from_an_expression_each_visit() {
         let dialogue: Dialogue = r#"
+types:
+  Item: { id: string, en: string, ja: string, count: integer }
+params:
+  bag: mut list<Item>
 nodes:
   main:
-  - eval: |
-      var bag = [
-        { id: 'potion', name: 'Potion', count: 3 },
-        { id: 'ether', name: { en: 'Ether', ja: 'エーテル' }, count: 1 },
-      ]
   - id: sell
-    selection: 'bag.map(item => ({ key: item.id, text: item.name, min: -item.count, initial: item.id === "ether" ? -1 : 0 }))'
+    selection: 'bag.map(item => ({ key: item.id, text: { en: item.en, ja: item.ja }, min: -item.count, initial: item.id === "ether" ? -1 : 0 }))'
     options:
       quantity:
         max: 0
-  - eval: 'var sold = JSON.stringify(lines.sell.quantities); bag.push({ id: "elixir", name: "Elixir", count: 2 })'
+  - id: sold
+    compute: JSON.stringify(lines.sell.quantities)
+  - set:
+      bag: '[...bag, { id: "elixir", en: "Elixir", ja: "エリクサー", count: 2 }]'
   - goto: sell
 "#
         .parse()
         .unwrap();
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, with_args(r#"{"bag": [{"id": "potion", "en": "Potion", "ja": "ポーション", "count": 3}, {"id": "ether", "en": "Ether", "ja": "エーテル", "count": 1}]}"#)).unwrap();
         let key = |name: &str| -> ItemKey { name.parse().unwrap() };
         let items = |runner: &mut Runner| {
             runner.update_view();
@@ -1576,9 +1648,9 @@ nodes:
                 .is_accepted()
         );
         assert!(runner.dispatch(Action::Commit).unwrap().is_accepted());
-        runner
-            .boa_ctx
-            .eval_for_assert(r#"assert_eq(sold, '{"potion":-3,"ether":-1}', "quantities");"#);
+        runner.boa_ctx.eval_for_assert(
+            r#"assert_eq(lines.sold.value, '{"potion":-3,"ether":-1}', "quantities");"#,
+        );
 
         // Reached again, with what the bag holds then.
         let keys: Vec<String> = items(&mut runner).into_iter().map(|item| item.0).collect();
@@ -1691,9 +1763,9 @@ nodes:
     #[test]
     fn test_selection_bounds_are_evaluated_each_visit() {
         let dialogue: Dialogue = r#"
+params: { stock: mut integer, gold: integer }
 nodes:
   main:
-  - eval: 'var stock = 2; var gold = 120'
   - id: shop
     selection:
       potion: Potion
@@ -1705,12 +1777,17 @@ nodes:
         items:
           ether: { min: 0, max: 'Math.floor(gold / 50)' }
       initial: { potion: -3 }
-  - eval: 'stock = 5'
+  - set: { stock: 5 }
   - goto: shop
 "#
         .parse()
         .unwrap();
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(
+            Engine::default(),
+            dialogue,
+            with_args(r#"{"stock": 2, "gold": 120}"#),
+        )
+        .unwrap();
         let key = |name: &str| -> ItemKey { name.parse().unwrap() };
         let range = |runner: &mut Runner, name: &str| {
             runner.update_view();
@@ -1775,18 +1852,6 @@ nodes:
                 .to_string();
             assert!(error.contains(expected), "{bounds}: {error}");
         }
-    }
-
-    #[test]
-    fn test_arg_mutation_type_error() {
-        let result = runner_with_args(
-            "params:\n  count: mut integer\nnodes:\n  main:\n  - eval: count = 'x'\n",
-            r#"{"count": 1}"#,
-        );
-        let err = result
-            .err()
-            .expect("assigning a string to an integer must fail");
-        assert!(err.to_string().contains("expects a safe integer"), "{err}");
     }
 
     #[test]
@@ -1922,7 +1987,8 @@ nodes:
       ja: ${actors[1].name}さん、こんにちは。
   - message: ${actors[1].name} ${actors[1].data.portrait} ${actors.length} ${actors[0].id} ${actors[0].data === undefined}
   - if: actors[1].id === 1
-    eval: actors[1].name = "changed"; actors[1].data.portrait = "changed"
+    id: changed
+    compute: 'Reflect.set(actors[1], "name", "changed") || Reflect.set(actors[1].data, "portrait", "changed")'
   - message: ${actors[1].name} ${actors[1].data.portrait}
 "#;
         // A text of one language gives names in it; a text for every language, in the engine's.
@@ -1938,6 +2004,31 @@ nodes:
             texts_with_actors(raw_dialogue, "en-US"),
             ["Hi, Guide.", "Guide guide.png 2 0 true", "Guide guide.png"]
         );
+    }
+
+    #[test]
+    fn face_tag_is_of_the_message_shown() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - message: Hm.
+    options:
+      face_tag: thinking
+  - message: Well.
+  - confirm: Really?
+    options:
+      message:
+        face_tag: doyagao
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        for expected in [Some(FaceTag::Thinking), None, Some(FaceTag::Doyagao)] {
+            runner.update_view();
+            assert_eq!(runner.view().face_tag(), expected);
+            runner.dispatch(Action::Skip).unwrap();
+            runner.dispatch(Action::Advance).unwrap();
+        }
     }
 
     #[test]
@@ -2299,45 +2390,46 @@ nodes:
     #[test]
     fn skipped_return_does_not_reuse_an_earlier_calls_value() {
         let dialogue: Dialogue = r#"
+params: { n: mut integer }
 nodes:
   main:
-  - eval: 'globalThis.n = 0'
   - call: foo
   - call: foo
   - message: end
   foo:
-  - eval: 'n += 1'
+  - set: { n: n + 1 }
   - if: n === 1
     return: 42
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"n": 0}"#)).unwrap();
         runner.boa_ctx.eval_for_assert(
             r#"
-            assert_eq(lines[1].returned, 42, "The first call ran the return line");
-            assert_eq(lines[2].returned, undefined, "The second call ended without returning");
-            assert(lines[2].returned_at instanceof Temporal.Instant, "The second call has returned");
+            assert_eq(lines[0].returned, 42, "The first call ran the return line");
+            assert_eq(lines[1].returned, undefined, "The second call ended without returning");
+            assert(lines[1].returned_at instanceof Temporal.Instant, "The second call has returned");
             "#,
         );
     }
 
-    /// An `eval` line's `value` is its script's value on the latest visit, and `undefined`
+    /// A `compute` line's `value` is its expression's value on the latest visit, and `undefined`
     /// before the line is visited.
     #[test]
-    fn eval_value_is_visible_to_js() {
+    fn compute_value_is_visible_to_js() {
         let dialogue: Dialogue = r#"
 nodes:
   main:
   - id: count
-    eval: 'globalThis.n = (globalThis.n ?? 0) + 1; n * 10'
-  - if: n < 3
+    compute: (lines.count.value ?? 0) + 10
+  - if: lines.count.value < 30
     goto: count
   - if: lines.count.value === 30
     message: ok
   - id: later
-    eval: '"never yet"'
+    compute: '"never yet"'
 "#
         .parse()
         .unwrap();
@@ -2348,7 +2440,7 @@ nodes:
         runner.boa_ctx.eval_for_assert(
             r#"
             assert_eq(lines.count.value, 30, "The latest visit's value");
-            assert_eq(lines.later.value, undefined, "An eval line not visited yet");
+            assert_eq(lines.later.value, undefined, "A compute line not visited yet");
             assert_eq(lines[1].value, undefined, "A goto has no value");
             "#,
         );
@@ -2357,9 +2449,11 @@ nodes:
     #[test]
     fn a_called_node_reads_its_params() {
         let dialogue: Dialogue = r#"
+params:
+  seen: mut list<string>
+  name: string
 nodes:
   main:
-  - eval: 'globalThis.seen = []; globalThis.name = "Alice"'
   - call: greet
     args:
       times: 2.0
@@ -2373,30 +2467,38 @@ nodes:
       name: string
       times: integer
     lines:
-    - eval: 'params.name = "changed"; seen.push(`${params.name}x${params.times}`)'
+    - id: changed
+      compute: Reflect.set(params, "name", "changed")
+    - set:
+        seen: '[...seen, `${params.name}x${params.times}`]'
     - return: Object.keys(params).join()
   count:
     params:
       n: integer
     lines:
-    - eval: 'seen.push(params.n)'
+    - set: { seen: '[...seen, String(params.n)]' }
     - if: params.n > 1
       call: count
       args:
         n: params.n - 1
-    - eval: 'seen.push(params.n)'
+    - set: { seen: '[...seen, String(params.n)]' }
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(
+            Engine::default(),
+            dialogue,
+            with_args(r#"{"seen": [], "name": "Alice"}"#),
+        )
+        .unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
         // Params are read-only and in declaration order; each call of `count` keeps its own.
         runner.boa_ctx.eval_for_assert(
             r#"
-            assert_eq(JSON.stringify(seen), '["Alicex2",3,2,1,1,2,3]', "seen");
-            assert_eq(lines[1].returned, "name,times", "params in declaration order");
+            assert_eq(JSON.stringify(seen), '["Alicex2","3","2","1","1","2","3"]', "seen");
+            assert_eq(lines[0].returned, "name,times", "params in declaration order");
             assert_eq(Object.keys(params).length, 0, "main has no params");
             "#,
         );
@@ -2405,9 +2507,11 @@ nodes:
     #[test]
     fn a_call_line_keeps_the_args_it_gave() {
         let dialogue: Dialogue = r#"
+params: { seen: mut list<integer> }
 nodes:
   main:
-  - eval: 'globalThis.seen = []; globalThis.before = lines[3].args'
+  - id: before
+    compute: lines[3].args === undefined
   - call: greet
     args:
       times: 2.0
@@ -2431,12 +2535,13 @@ nodes:
       call: count
       args:
         n: params.n - 1
-    - eval: 'seen.push(lines[0].args.n)'
+    - set: { seen: '[...seen, lines[0].args.n]' }
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"seen": []}"#)).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
         // `args` holds the values the params got, coerced and in declaration order, frozen
@@ -2445,7 +2550,7 @@ nodes:
         // innermost `count` (n = 1) skips its `call` line and sees its caller's visit.
         runner.boa_ctx.eval_for_assert(
             r#"
-            assert_eq(before, undefined, "a call line not visited yet has no args");
+            assert_eq(lines.before.value, true, "a call line not visited yet has no args");
             assert_eq(JSON.stringify(lines[1].args), '{"name":"Alice","times":2}', "greet");
             assert(Object.isFrozen(lines[1].args), "args are frozen");
             assert_eq(Object.getPrototypeOf(lines[1].args), null, "args have no prototype");
@@ -2505,7 +2610,7 @@ nodes:
     #[test]
     fn a_loop_that_never_waits_is_an_error() {
         for lines in [
-            "  - eval: x = 1\n  - goto: 0\n",
+            "  - id: x\n    compute: 1\n  - goto: 0\n",
             "  - call: foo\n  - goto: 0\n  foo: []\n",
             "  - if: 'false'\n    message: never\n  - goto: 0\n",
             "  - goto: 0\n",
@@ -2523,13 +2628,13 @@ nodes:
     /// The limit counts the lines run since the dialogue last waited, not in all.
     #[test]
     fn a_loop_that_waits_runs_on() {
-        // 3000 times `eval` and `goto` before each message: 6000 lines each time.
+        // 3000 times `set` and `goto` before each message: 6000 lines each time.
         let dialogue: Dialogue = r#"
+params: { n: mut integer }
 nodes:
   main:
-  - eval: 'globalThis.n = 0'
   - id: loop
-    eval: 'n += 1'
+    set: { n: n + 1 }
   - if: n % 3000 !== 0
     goto: loop
   - message: '${n}'
@@ -2540,7 +2645,8 @@ nodes:
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"n": 0}"#)).unwrap();
         for _ in 0..3 {
             runner.update_view();
             assert!(
@@ -2566,21 +2672,23 @@ nodes:
     #[test]
     fn recursive_calls_return_to_their_own_visit() {
         let dialogue: Dialogue = r#"
+params: { depth: mut integer }
 nodes:
   main:
-  - eval: 'globalThis.depth = 0'
   - call: foo
   - message: done
   foo:
-  - eval: 'depth += 1'
+  - set: { depth: depth + 1 }
   - if: depth < 3
     call: foo
-  - return: (depth -= 1, (depth + 1) * 10)
+  - set: { depth: depth - 1 }
+  - return: (depth + 1) * 10
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"depth": 0}"#)).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
 
@@ -2605,28 +2713,35 @@ nodes:
             returned(foo, 1),
             vec![Some(JsValue::from(20)), Some(JsValue::from(30))]
         );
-        assert_eq!(returned(NodeId::main(), 1), vec![Some(JsValue::from(10))]);
+        assert_eq!(returned(NodeId::main(), 0), vec![Some(JsValue::from(10))]);
     }
 
     #[test]
     fn recursive_calls_see_their_own_visits_in_js() {
         let dialogue: Dialogue = r#"
+params: { depth: mut integer, seen: mut list<string> }
 nodes:
   main:
-  - eval: 'globalThis.depth = 0; globalThis.seen = []'
   - call: foo
   - message: done
   foo:
-  - eval: 'depth += 1'
+  - set: { depth: depth + 1 }
   - if: depth < 3
     call: foo
-  - eval: 'seen.push(`${depth}:${lines[1].returned}:${lines[1].visited_count}:${lines[1].visited_count_in_call}`)'
-  - return: (depth -= 1, (depth + 1) * 10)
+  - set:
+      depth: depth - 1
+      seen: '[...seen, `${depth}:${lines[1].returned}:${lines[1].visited_count}:${lines[1].visited_count_in_call}`]'
+  - return: (depth + 1) * 10
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner = Runner::new(
+            Engine::default(),
+            dialogue,
+            with_args(r#"{"depth": 0, "seen": []}"#),
+        )
+        .unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
         // Depth 3 does not visit line 1, so it sees depth 2's visit, which has not returned
@@ -2641,31 +2756,32 @@ nodes:
     #[test]
     fn visits_in_call_count_only_the_current_call() {
         let dialogue: Dialogue = r#"
+params: { seen: mut list<string> }
 nodes:
   main:
-  - eval: 'globalThis.seen = []'
   - call: foo
   - call: foo
   - message: done
   foo:
-  - eval: 'globalThis.n = 0'
   - id: loop
-    eval: 'n += 1; globalThis.entered = self.entered_count_in_call'
-  - if: n < 3
+    compute: self.entered_count_in_call
+  - if: lines.loop.value < 3
     goto: loop
-  - eval: >-
-      seen.push([lines.loop.visited_count, lines.loop.visited_in_call,
-      lines.loop.visited_count_in_call, entered,
-      lines[3].visited_in_call].join())
+  - set:
+      seen: >-
+        [...seen, [lines.loop.visited_count, lines.loop.visited_in_call,
+        lines.loop.visited_count_in_call, lines.loop.value,
+        lines[2].visited_in_call].join()]
 "#
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"seen": []}"#)).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
         // A goto loop visits `loop` three times in each call; the second call does not count
-        // the first call's visits, and its third entering is the third in the call. Line 3 is
+        // the first call's visits, and its third entering is the third in the call. Line 2 is
         // the one running, not visited yet.
         runner.boa_ctx.eval_for_assert(
             r#"assert_eq(JSON.stringify(seen), '["3,true,3,3,false","6,true,3,3,false"]', "seen");"#,
@@ -2675,14 +2791,14 @@ nodes:
     #[test]
     fn a_later_call_sees_visits_of_an_earlier_call() {
         let dialogue: Dialogue = r#"
+params: { seen: mut list<string> }
 nodes:
   main:
-  - eval: 'globalThis.seen = []'
   - call: foo
   - call: foo
   - message: done
   foo:
-  - eval: 'seen.push(String(lines[1].returned))'
+  - set: { seen: '[...seen, String(lines[1].returned)]' }
   - call: bar
   bar:
   - return: 7
@@ -2690,7 +2806,8 @@ nodes:
         .parse()
         .unwrap();
 
-        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut runner =
+            Runner::new(Engine::default(), dialogue, with_args(r#"{"seen": []}"#)).unwrap();
         runner.update_view();
         assert!(matches!(runner.view(), View::Message(_)));
         runner
@@ -2730,8 +2847,6 @@ nodes:
             ("  - if: '{a: 1}.a === 1'\n    exit: 1\n  - exit: 2\n", 1),
             // A `//` comment at the end does not hide the closing parenthesis.
             ("  - exit: '3 // three'\n", 3),
-            // A script may still hold statements.
-            ("  - eval: 'let a = 4; a'\n  - exit: 'a'\n", 4),
         ] {
             assert_eq!(
                 run_to_exit(lines),
@@ -3094,7 +3209,7 @@ nodes:
         buy: { enabled: gold >= 30 }
         work: {}
       timeout: 1.0
-  - eval: gold += 30
+  - set: { gold: gold + 30 }
   - goto: menu
 "#
         .parse()
@@ -3424,11 +3539,13 @@ nodes:
     /// The lines after a wait run at the time it ended, however the host splits up the time.
     #[test]
     fn waits_do_not_depend_on_the_steps_of_the_time() {
-        let lines = "  - eval: const start = Date.now()
+        let lines = "  - id: start
+    compute: Date.now()
   - wait: 0.5
-  - eval: const first = Date.now() - start
+  - id: first
+    compute: Date.now() - lines.start.value
   - wait: 0.25
-  - message: '${first} ${Date.now() - start} ${lines[1].visited_count}'
+  - message: '${lines.first.value} ${Date.now() - lines.start.value} ${lines[1].visited_count}'
 ";
         for steps in [&[60_000][..], &[750], &[499, 1, 249, 1], &[600, 600]] {
             assert_eq!(text_after(lines, steps), "500 750 1", "{steps:?}");
@@ -3437,7 +3554,7 @@ nodes:
 
     #[test]
     fn fast_forward_shortens_a_wait() {
-        let dialogue: Dialogue = "nodes:\n  main:\n  - eval: const start = Date.now()\n  - wait: 4\n  - wait: 1\n  - message: '${Date.now() - start}'\n"
+        let dialogue: Dialogue = "nodes:\n  main:\n  - id: start\n    compute: Date.now()\n  - wait: 4\n  - wait: 1\n  - message: '${Date.now() - lines.start.value}'\n"
             .parse()
             .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
@@ -3461,13 +3578,11 @@ nodes:
 
     #[test]
     fn a_loop_of_waits_ends_with_the_time() {
-        let lines = "  - eval: var n = 0
-  - id: poll
+        let lines = "  - id: poll
     wait: 0.1
-  - eval: n += 1
-  - if: n < 5
+  - if: lines.poll.visited_count < 5
     goto: poll
-  - message: ${n}
+  - message: ${lines.poll.visited_count}
 ";
         assert_eq!(text_after(lines, &[500]), "5");
 
@@ -3484,9 +3599,10 @@ nodes:
 
     #[test]
     fn a_failure_after_a_wait_is_returned_and_kept() {
-        let dialogue: Dialogue = "nodes:\n  main:\n  - wait: 1\n  - eval: nowhere()\n"
-            .parse()
-            .unwrap();
+        let dialogue: Dialogue =
+            "nodes:\n  main:\n  - wait: 1\n  - id: a\n    compute: nowhere()\n"
+                .parse()
+                .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
         let secs = std::time::Duration::from_secs;
         let error = runner.advance_time(secs(5)).unwrap_err();
@@ -3505,7 +3621,7 @@ nodes:
     #[test]
     fn a_failure_in_dispatch_is_returned_and_kept() {
         let dialogue: Dialogue =
-            "nodes:\n  main:\n  - message: hi\n  - eval: nowhere()\n  - message: never\n"
+            "nodes:\n  main:\n  - message: hi\n  - id: x\n    compute: nowhere()\n  - message: never\n"
                 .parse()
                 .unwrap();
         let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
@@ -3617,7 +3733,8 @@ nodes:
         let dialogue: Dialogue = r#"
 nodes:
   main:
-  - eval: 'globalThis.start = Date.now()'
+  - id: start
+    compute: Date.now()
   - id: pick
     choice:
       a: A
@@ -3632,7 +3749,7 @@ nodes:
             const now = Date.now();
             for (let i = 0; i < 100000; i++) {}
             assert_eq(Date.now(), now, "the time does not move while a script runs");
-            assert_eq(now, start, "nor while no time is advanced");
+            assert_eq(now, lines.start.value, "nor while no time is advanced");
             assert_eq(new Date().getTime(), now, "new Date() is now");
             assert_eq(Temporal.Now.instant().epochMilliseconds, now, "so is Temporal.Now");
             "#,
@@ -3649,10 +3766,10 @@ nodes:
         );
         runner.boa_ctx.eval_for_assert(
             r#"
-            assert_eq(Date.now() - start, 2500, "the time the host advanced");
+            assert_eq(Date.now() - lines.start.value, 2500, "the time the host advanced");
             assert(lines.pick.selected_at.equals(Temporal.Now.instant()), "selected now");
             assert_eq(
-                lines.pick.selected_at.since(Temporal.Instant.fromEpochMilliseconds(start)).total("milliseconds"),
+                lines.pick.selected_at.since(Temporal.Instant.fromEpochMilliseconds(lines.start.value)).total("milliseconds"),
                 2500,
                 "on the time Date.now() gives",
             );

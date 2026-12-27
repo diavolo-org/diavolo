@@ -6,7 +6,7 @@ mod line_type;
 
 // What is public outside the crate is decided in `lib.rs`; these make the items reachable
 // as `line::X` within the crate. `line_type` lists its own items, so it is taken whole.
-pub use js_code::{JsExpression, JsScript, ParseJsCodeError};
+pub use js_code::{JsExpression, ParseJsCodeError};
 pub use line_id::{LineId, ParseLineIdError};
 pub use line_if::{LineIf, ParseLineIfError};
 pub use line_type::*;
@@ -84,7 +84,8 @@ impl Serialize for Line {
                     map.serialize_entry("options", &options)?;
                 }
             }
-            LineType::Eval(eval) => map.serialize_entry(key, eval)?,
+            LineType::Set(set) => map.serialize_entry(key, set)?,
+            LineType::Compute(compute) => map.serialize_entry(key, compute)?,
             LineType::Goto(goto) => map.serialize_entry(key, goto)?,
             LineType::Call(call) => {
                 map.serialize_entry(key, &call.target)?;
@@ -247,15 +248,8 @@ where
             },
             options: None,
         })),
-        // A script is only a string: `eval: true` is most likely a mistake for a quoted
-        // string, so say so rather than give serde's bare "invalid type".
-        LineKind::Eval => {
-            let key = kind.key();
-            let script = map.next_value_seed(StringOf(Some(key)))?;
-            let script = JsScript::try_from(script)
-                .map_err(|error| de::Error::custom(format!("{key}: {error}")))?;
-            LineType::Eval(Eval { script })
-        }
+        LineKind::Set => LineType::Set(map.next_value()?),
+        LineKind::Compute => LineType::Compute(map.next_value()?),
         LineKind::Goto => LineType::Goto(map.next_value()?),
         LineKind::Call => LineType::Call(Call {
             target: map.next_value()?,
@@ -454,47 +448,25 @@ mod tests {
     fn if_and_id_must_be_strings() {
         for (yaml, expected) in [
             (
-                "if: true\neval: x",
+                "if: true\nreturn: x",
                 "'if' must be a string, but it is the boolean true",
             ),
             (
-                "if: 1\neval: x",
+                "if: 1\nreturn: x",
                 "'if' must be a string, but it is the number 1",
             ),
-            ("if: ~\neval: x", "'if' must be a string, but it is null"),
+            ("if: ~\nreturn: x", "'if' must be a string, but it is null"),
             (
-                "id: false\neval: x",
+                "id: false\nreturn: x",
                 "'id' must be a string, but it is the boolean false",
             ),
         ] {
             assert_error(yaml, expected);
         }
 
-        let line = parse("id: 'true'\nif: 'true'\neval: x");
+        let line = parse("id: 'true'\nif: 'true'\nreturn: x");
         assert_eq!(line.id.unwrap().as_str(), "true");
         assert_eq!(line.r#if.unwrap().as_str(), "true");
-    }
-
-    #[test]
-    fn eval_must_be_a_string() {
-        for (yaml, expected) in [
-            (
-                "eval: true",
-                "'eval' must be a string, but it is the boolean true; to use it as a string, quote it",
-            ),
-            ("eval: 1", "'eval' must be a string, but it is the number 1"),
-            ("eval: ~", "'eval' must be a string, but it is null"),
-            ("eval: [x]", "'eval' must be a string, but it is a list"),
-            ("eval: {x: 1}", "'eval' must be a string, but it is a map"),
-            ("eval: ' '", "eval: JavaScript code must not be empty"),
-        ] {
-            assert_error(yaml, expected);
-        }
-
-        let LineType::Eval(eval) = parse("eval: 'true'").r#type else {
-            panic!("not an eval line");
-        };
-        assert_eq!(eval.script.as_str(), "true");
     }
 
     #[test]
@@ -625,31 +597,31 @@ mod tests {
         for (yaml, expected) in [
             (
                 "id: a\n",
-                "one of 'message', 'confirm', 'choice', 'selection', 'input', 'eval', 'goto', 'call', 'emit', 'await', 'wait', 'return' or 'exit' must be present",
+                "one of 'message', 'confirm', 'choice', 'selection', 'input', 'set', 'compute', 'goto', 'call', 'emit', 'await', 'wait', 'return' or 'exit' must be present",
             ),
             (
-                "eval: x\ngoto: 0\n",
-                "mutually exclusive keys present: 'eval' and 'goto'",
+                "return: x\ngoto: 0\n",
+                "mutually exclusive keys present: 'return' and 'goto'",
             ),
             // Whichever comes first, `owner` or `options` and the kind's key, the error is the
             // same.
             (
-                "eval: x\nowner: 0\n",
-                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'eval'",
+                "return: x\nowner: 0\n",
+                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'return'",
             ),
             (
-                "owner: 0\neval: x\n",
-                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'eval'",
+                "owner: 0\nreturn: x\n",
+                "'owner' can only be used with 'message', 'confirm' or 'input', not with 'return'",
             ),
             (
-                "eval: x\noptions: {}\n",
-                "'options' can only be used with 'message', 'confirm', 'choice', 'selection' or 'input', not with 'eval'",
+                "return: x\noptions: {}\n",
+                "'options' can only be used with 'message', 'confirm', 'choice', 'selection' or 'input', not with 'return'",
             ),
             (
                 "options: {}\ngoto: 0\n",
                 "'options' can only be used with 'message', 'confirm', 'choice', 'selection' or 'input', not with 'goto'",
             ),
-            ("eval: x\nwhen: y\n", "unexpected key: when"),
+            ("return: x\nwhen: y\n", "unexpected key: when"),
         ] {
             assert_error(yaml, expected);
         }
@@ -658,8 +630,8 @@ mod tests {
     #[test]
     fn each_key_may_be_written_once() {
         for (yaml, key) in [
-            ("id: a\nid: b\neval: x\n", "id"),
-            ("if: a\nif: b\neval: x\n", "if"),
+            ("id: a\nid: b\nreturn: x\n", "id"),
+            ("if: a\nif: b\nreturn: x\n", "if"),
             ("message: a\nowner: 0\nowner: 1\n", "owner"),
             ("message: a\noptions: {}\noptions: {}\n", "options"),
         ] {
@@ -682,7 +654,8 @@ mod tests {
     fn each_kind_round_trips() {
         for yaml in [
             "message: Hello, world.\n",
-            "eval: some_expression_here\n",
+            "set:\n  gold: gold - 30\n  bag.potion: 1.0\n",
+            "compute: some_expression_here\n",
             "goto: 1\n",
             "goto: line_id_123\n",
             "goto: 3000000000\n",
@@ -714,7 +687,7 @@ message:
   ja: こんにちは、世界。
 owner: 1
 options:
-  emotion: happy
+  face_tag: happy
   speed: 1.0
   listeners:
   - 1

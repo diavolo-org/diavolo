@@ -233,7 +233,7 @@ nodes:
     call: shop.buy
     args:
       gold: gold
-  - eval: gold = lines.bought.returned
+  - set: { gold: lines.bought.returned }
   - if: lines.bought.target !== 'shop.buy'
     exit: 1
   - message: '${gold}'
@@ -251,8 +251,9 @@ nodes:
 imports: { shop: ./shop.yml }
 nodes:
   main:
-  - eval: name = 'buy'
-  - call: 'shop.${name}'
+  - id: name
+    compute: '`buy`'
+  - call: 'shop.${lines.name.value}'
     args: { gold: '50' }
   - exit: prev.returned
 ";
@@ -260,7 +261,7 @@ nodes:
 
         for target in ["shop.nowhere", "nowhere.buy", "nowhere"] {
             let intro = format!(
-                "imports: {{ shop: ./shop.yml }}\nnodes:\n  main:\n  - eval: target = '{target}'\n  - call: '${{target}}'\n"
+                "imports: {{ shop: ./shop.yml }}\nnodes:\n  main:\n  - id: target\n    compute: '\"{target}\"'\n  - call: '${{lines.target.value}}'\n"
             );
             let error = start(&[("intro.yml", &intro), ("shop.yml", SHOP)], "{}")
                 .err()
@@ -293,48 +294,21 @@ imports: { other: ./other.yml }
 params: { gold: mut integer }
 nodes:
   main:
-  - eval: secret = 1
   - id: only_here
     call: other.look
   - exit: 0
 ";
-        for (script, name) in [("gold", "gold"), ("gold = 1", "gold"), ("secret", "secret")] {
-            let other =
-                format!("nodes:\n  main: []\n  look:\n  - eval: '\"use strict\"; {script}'\n");
-            let files = [("intro.yml", intro), ("other.yml", other.as_str())];
-            let error = js_error(&files, r#"{"gold": 1}"#);
-            assert!(
-                error.starts_with("ReferenceError") && error.contains(name),
-                "{script}: {error}"
-            );
-        }
+        let other = "nodes:\n  main: []\n  look:\n  - return: gold\n";
+        let files = [("intro.yml", intro), ("other.yml", other)];
+        let error = js_error(&files, r#"{"gold": 1}"#);
+        assert!(
+            error.starts_with("ReferenceError") && error.contains("gold"),
+            "{error}"
+        );
         let other = "nodes:\n  main: []\n  look:\n  - if: lines.only_here !== undefined || lines.length !== undefined\n    exit: 1\n";
         let files = [("intro.yml", intro), ("other.yml", other)];
         let runner = start(&files, r#"{"gold": 1}"#).unwrap();
         assert_eq!(runner.exit_code(), Some(0));
-    }
-
-    /// The variables of an imported file stay between calls, and the caller does not see them.
-    #[test]
-    fn each_file_has_variables_of_its_own() {
-        let intro = "
-imports: { other: ./other.yml }
-nodes:
-  main:
-  - eval: count = 100
-  - call: other.next
-  - call: other.next
-  - exit: count + prev.returned
-";
-        let other = "
-nodes:
-  main: []
-  next:
-  - eval: globalThis.count = (globalThis.count ?? 0) + 1
-  - return: count
-";
-        let files = [("intro.yml", intro), ("other.yml", other)];
-        assert_eq!(exit_code(&files), 102);
     }
 
     /// Imported by two files, a file is still one: its nodes count every visit.
@@ -406,25 +380,24 @@ params:
   quests: mut map<game.Quest>
 nodes:
   main:
-  - eval: |-
-      SCRIPT
+  - set: { SET }
   - message: '${quests.a.item.id}'
 ";
         let args = r#"{"quests": {"a": {"item": {"id": "x"}}}}"#;
-        let run = |script: &str| {
-            let intro = intro.replace("SCRIPT", script);
+        let run = |set: &str| {
+            let intro = intro.replace("SET", set);
             start(&[("intro.yml", &intro), ("game.d.yml", GAME)], args)
         };
-        let mut runner = run("quests.a.item.id = 'y'").unwrap();
+        let mut runner = run("quests.a.item.id: '\"y\"'").unwrap();
         assert_eq!(text(&mut runner), "y");
-        for script in [
-            "quests.a.item.id = 1",
-            "quests.a.item = { other: true }",
-            "delete quests.a.item",
-            "quests.b = { item: {} }",
+        for set in [
+            "quests.a.item.id: 1",
+            "quests.a.item: '({ other: true })'",
+            "quests.a: '({})'",
+            "quests.b: '({ item: {} })'",
         ] {
-            let error = run(script).err().unwrap().to_string();
-            assert!(error.contains("arg 'quests'"), "{script}: {error}");
+            let error = run(set).err().unwrap().to_string();
+            assert!(error.contains("set of 'quests"), "{set}: {error}");
         }
     }
 
@@ -479,9 +452,10 @@ nodes:
         let ask = "
 nodes:
   main:
-  - eval: allowed = 'Ann'
+  - id: allowed
+    compute: '`Ann`'
   - input: Name?
-    options: { valid: self.value === allowed }
+    options: { valid: self.value === lines.allowed.value }
   - return: prev.value
 ";
         let mut runner = start(&[("intro.yml", intro), ("ask.yml", ask)], "{}").unwrap();
