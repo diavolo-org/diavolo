@@ -5,13 +5,13 @@ Status: draft, nothing here is implemented. Once it is, the
 
 | Addition | For | Written as |
 |---|---|---|
-| [`event`](#event) | Telling the game that something happens, and optionally waiting for its result | a line, and a top-level `events` |
+| [`emit`](#emit) | Telling the game that something happens, and optionally waiting for its result | a line, and a top-level `events` |
 | [`input`](#input) | Asking the player for a text | a line |
 | [`imports`](#imports) | Calling nodes of other files | a top-level key, and `call` |
 
 All three only add to the format: files without them read as before.
 
-## `event`
+## `emit`
 
 ```yaml
 events:
@@ -24,11 +24,11 @@ events:
     returns: string
 nodes:
   main:
-  - event: shake_screen
+  - emit: shake_screen
     args:
       strength: '0.5'
   - id: battle
-    event: start_battle
+    emit: start_battle
     args:
       enemy: '"slime"'
   - if: lines.battle.returned === "win"
@@ -38,7 +38,7 @@ nodes:
 - **Declared**: `events` lists every event a dialogue sends, so that a misspelled name or arg is an
   error when the file is read, and a host can check that it handles them all. Names follow the
   rule for names, and `params` is as a node's: the same types, never `mut`.
-- **The line**: `event` is a declared name, not a template. `args` is as a `call`'s.
+- **The line**: `emit` is a declared name, not a template. `args` is as a `call`'s.
 - **Without `returns`**, the dialogue tells the host and goes on at once.
 - **With `returns`**, it waits until the host gives a result of that type, read as
   `lines.<id>.returned`, as a `call`'s. There is one way to wait, so there is no option for it: an
@@ -250,7 +250,7 @@ The crates do not read files themselves, and still do not:
 
 ## Order of work
 
-1. `event`: the most use, and `returns` settles how a dialogue waits for the host.
+1. `emit`: the most use, and `returns` settles how a dialogue waits for the host.
 2. `input`: waits in the same way, for the player.
 3. `imports`: needs nothing of the others but the rule for `events`, and changes loading in every
    crate.
@@ -258,6 +258,8 @@ The crates do not read files themselves, and still do not:
 ## Decided
 
 - **Events must be declared.** It costs a few lines per file, and finds mistakes early.
+- **The line is `emit`, not `event`**: lines that do something are verbs, as `eval`, `goto` and
+  `call` are, and it is not mistaken for the top-level `events`.
 - **An imported node cannot change the importing file's `mut` params.** A shop returns what the
   caller then subtracts. Letting `imports` map params could be added later without breaking files.
 - **The answer to an `input` is always a string.**
