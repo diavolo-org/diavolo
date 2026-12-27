@@ -99,6 +99,24 @@ impl View {
         }
     }
 
+    /// The choices that nodes are open over, the first opened first: each as it was when its
+    /// item was selected.
+    pub(crate) fn layers(engine: &Engine, data: &Data, files: &Files) -> Vec<ChoiceView> {
+        (data.call_stack.choice_sites())
+            .map(|site| {
+                let line = (site.cursor.line_position.index())
+                    .and_then(|index| files.node(&site.cursor.node)?.get(index));
+                let visit = data.visit_log.choice_visit(&site.cursor, site.visit_index);
+                let (Some(LineType::Choice(choice)), Some(visit)) =
+                    (line.map(|line| &line.r#type), visit)
+                else {
+                    unreachable!("a node is opened by a visit to a choice")
+                };
+                Self::choice_view(engine, data, choice, visit)
+            })
+            .collect()
+    }
+
     pub(crate) fn update(&mut self, engine: &Engine, data: &mut Data, files: &Files) -> bool {
         let view = Self::new(engine, data, files);
 

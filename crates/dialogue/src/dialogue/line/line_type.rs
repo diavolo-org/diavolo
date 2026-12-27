@@ -16,7 +16,7 @@ mod wait;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
 pub use choice::{
-    Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ItemConditions, Timeout,
+    Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ItemCall, ItemOptions, Timeout,
 };
 pub use compute::Compute;
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
@@ -52,7 +52,7 @@ use std::fmt;
 pub enum LineType {
     Message(Message),
     Confirm(Confirm),
-    Choice(Choice),
+    Choice(Box<Choice>),
     /// Boxed, as a selection's options are much larger than any other line's.
     Selection(Box<Selection>),
     /// Boxed, as a selection is.

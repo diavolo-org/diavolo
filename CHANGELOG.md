@@ -42,6 +42,16 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - `diavolo`: `ChoiceItem::is_enabled` and `Rejection::DisabledChoice`, for these items.
 - `diavolo-player`: `SelectableList::is_enabled` and `ChoiceItem::is_enabled`, for a host to
   gray out the items that cannot be selected. The cursor passes over them.
+- `diavolo-dialogue`: `options.call` of a `choice`, and `call` of its items, which call a node
+  over which the choice stays, for menus. The player comes back to it when the node ends or by
+  canceling. See
+  [Menus](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#menus).
+- `diavolo`: `Action::Cancel`, `Runner::layers`, `Runner::can_cancel` and
+  `Rejection::NothingToCancel`, for these choices.
+- `diavolo-player`: `Input::Cancel`, `Player::layers` and `Player::can_cancel`.
+- `bevy-diavolo`: `DialogueView::layers`, `DialogueView::can_cancel` and
+  `DialogueBindings::cancel`, `Esc` and the gamepad's east button by default.
+- `diavolo-cli`: in `diavolo play`, `Backspace` goes back to the last open choice.
 - `diavolo-dialogue`: `Declarations`, a declaration file, `Dialogue::all_events`, the events of
   a dialogue and of all it imports, and `DECLARATIONS_JSON_SCHEMA`.
 - `diavolo-player`: `RawDialogueData::path` and `RawDialogueData::imported_files`.
@@ -89,7 +99,9 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
   `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
   `DialogueParts` has new fields, `events`, `emphases` and `imports`, `ChoiceOptions` has
-  `items`, and `MessageOptions` has `data`.
+  `items` and `call`, and `MessageOptions` has `data`. `DialogueView` of `bevy-diavolo` has
+  `layers` and `can_cancel`, and `DialogueBindings` has `cancel`.
+- `diavolo-dialogue`: breaking: `LineType::Choice` holds a `Box`, as `LineType::Selection` does.
 - `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
   name, which may be of an import, and so do errors about a called node or a record type.
 - `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a

@@ -597,10 +597,12 @@ impl BoaCtx {
                                         context,
                                     )?;
                                 } else {
-                                    // JS runs only while a line is evaluated, before its visit
-                                    // is recorded, so the line being entered counts that visit
-                                    // itself.
-                                    line_obj.set(key, visited_count + 1, true, context)?;
+                                    // The line is evaluated before its visit is recorded, so
+                                    // the line being entered counts that visit itself. Only the
+                                    // args of a choice's call come after it.
+                                    let unrecorded = usize::from(!data.evaluating_choice_args);
+                                    let entered_count = visited_count + unrecorded;
+                                    line_obj.set(key, entered_count, true, context)?;
                                 }
                             }
                         }

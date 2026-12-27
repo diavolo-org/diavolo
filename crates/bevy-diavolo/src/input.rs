@@ -49,6 +49,10 @@ pub struct DialogueBindings {
     pub decrease: Binding,
     /// Commits a selection ([`Input::Commit`]).
     pub commit: Binding,
+    /// Goes back to the choice that what is shown was opened from ([`Input::Cancel`]). Nothing is
+    /// sent when there is none ([`DialogueView::can_cancel`]), so that the game can use the same
+    /// button for its own menu then.
+    pub cancel: Binding,
     /// Fast-forward. [`DialogueBindings::fast_forward_mode`] says whether it is held or toggled.
     pub fast_forward: Binding,
     pub fast_forward_mode: FastForwardMode,
@@ -78,6 +82,9 @@ impl Default for DialogueBindings {
             commit: Binding::default()
                 .keys([KeyCode::Tab])
                 .gamepad_buttons([GamepadButton::Start]),
+            cancel: Binding::default()
+                .keys([KeyCode::Escape])
+                .gamepad_buttons([GamepadButton::East]),
             fast_forward: Binding::default()
                 .keys([KeyCode::ControlLeft, KeyCode::ControlRight])
                 .gamepad_buttons([GamepadButton::RightTrigger]),
@@ -97,6 +104,7 @@ impl DialogueBindings {
             increase: Binding::default(),
             decrease: Binding::default(),
             commit: Binding::default(),
+            cancel: Binding::default(),
             fast_forward: Binding::default(),
             fast_forward_mode: FastForwardMode::Hold,
         }
@@ -241,6 +249,12 @@ fn read_input(
     }
 
     if takes_text {
+        return;
+    }
+
+    // Nothing else pressed in the same frame is meant for the choice gone back to.
+    if view.can_cancel && buttons.just_pressed(&bindings.cancel) {
+        commands.write(Input::Cancel.into());
         return;
     }
 

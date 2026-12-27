@@ -79,6 +79,7 @@ diavolo play intro.dialogue.yml --actors actors.json --args args.json
 | `Enter`   | Advance the message, or confirm the selected choice / answer. |
 | `↑` / `↓` | Move the cursor in a choice or confirm.                       |
 | `Tab`     | Skip.                                                         |
+| `Backspace` | Go back to the last of the open choices, shown at the top.  |
 | `f`       | Toggle fast-forward.                                          |
 | `p`       | Pause / resume.                                               |
 | `r`       | Restart the dialogue from the beginning with its original args. |
