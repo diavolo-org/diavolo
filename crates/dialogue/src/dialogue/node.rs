@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn from_lines() {
-        let lines: Vec<Line> = serde_yaml::from_str("- eval: x\n- exit: 0\n").unwrap();
+        let lines: Vec<Line> = serde_yaml::from_str("- return: x\n- exit: 0\n").unwrap();
         let node = Node::from(lines.clone());
         assert_eq!(node.len(), 2);
         assert_eq!(&*node, lines.as_slice());
@@ -223,7 +223,8 @@ mod tests {
     #[test]
     fn index_of() {
         let node: Node =
-            serde_yaml::from_str("- eval: x\n- id: a\n  eval: x\n- id: b\n  eval: x\n").unwrap();
+            serde_yaml::from_str("- return: x\n- id: a\n  return: x\n- id: b\n  return: x\n")
+                .unwrap();
         assert_eq!(node.index_of(&"a".parse().unwrap()), Some(1));
         assert_eq!(node.index_of(&"b".parse().unwrap()), Some(2));
         assert_eq!(node.index_of(&"c".parse().unwrap()), None);
@@ -231,7 +232,7 @@ mod tests {
 
     #[test]
     fn into_iter_by_ref() {
-        let node: Node = serde_yaml::from_str("- eval: x\n- exit: 0\n").unwrap();
+        let node: Node = serde_yaml::from_str("- return: x\n- exit: 0\n").unwrap();
         let mut count = 0;
         for line in &node {
             assert!(line.id.is_none());
@@ -242,7 +243,7 @@ mod tests {
 
     #[test]
     fn change_lines() {
-        let mut node: Node = serde_yaml::from_str("- eval: x\n- exit: 0\n").unwrap();
+        let mut node: Node = serde_yaml::from_str("- return: x\n- exit: 0\n").unwrap();
         let exit = node[1].clone();
 
         node[0] = exit.clone();
@@ -261,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_node_with_params_is_a_map() {
-        let yaml = "params:\n  name: string\n  times: integer\nlines:\n- eval: x\n";
+        let yaml = "params:\n  name: string\n  times: integer\nlines:\n- return: x\n";
         let node: Node = serde_yaml::from_str(yaml).unwrap();
         let names: Vec<_> = node.params().keys().map(ParamName::as_str).collect();
         assert_eq!(names, ["name", "times"]);
@@ -271,12 +272,12 @@ mod tests {
 
     #[test]
     fn a_node_without_params_is_written_as_a_list() {
-        for yaml in ["lines:\n- eval: x\n", "params: {}\nlines:\n- eval: x\n"] {
+        for yaml in ["lines:\n- return: x\n", "params: {}\nlines:\n- return: x\n"] {
             let node: Node = serde_yaml::from_str(yaml).unwrap();
             assert!(node.params().is_empty());
             assert_eq!(
                 serde_yaml::to_string(&node).unwrap(),
-                "- eval: x\n",
+                "- return: x\n",
                 "{yaml}"
             );
         }

@@ -63,17 +63,6 @@ impl PathError {
         }
     }
 
-    /// The error, inside the value at `path`.
-    pub(crate) fn under(mut self, path: &[Step]) -> Self {
-        self.path.insert_str(0, &path_string(path));
-        self
-    }
-
-    /// The error at the value at `path` itself.
-    pub(crate) fn at_path(path: &[Step], error: ValueError) -> Self {
-        Self::at(error).under(path)
-    }
-
     /// The error, inside the element `index` of a list.
     fn in_element(mut self, index: usize) -> Self {
         self.path.insert_str(0, &format!("[{index}]"));
@@ -97,72 +86,20 @@ impl fmt::Display for PathError {
     }
 }
 
-/// One step from a list, a map or a record to a value in it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Step {
-    /// The value of a key of a map, or of a field of a record.
-    Key(String),
-    /// The element at an index of a list.
-    Index(usize),
-}
-
-/// Written as in a [`PathError`]'s path: `.key`, `[2]`.
-impl fmt::Display for Step {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Step::Key(key) => write!(f, ".{key}"),
-            Step::Index(index) => write!(f, "[{index}]"),
-        }
-    }
-}
-
-/// A path of steps written as in a [`PathError`]: `[2].reward`, empty for none.
-pub(crate) fn path_string(path: &[Step]) -> String {
-    path.iter().map(ToString::to_string).collect()
-}
-
-/// The type of the value at `path` in a value of type `ty`, `None` if the path does not fit
-/// the type (a key into a list, a field a record does not declare). It comes with what the names
-/// in it refer to, as a record's fields may be written in another file.
-pub(crate) fn type_at<'t>(
-    ty: &'t ParamType,
-    path: &[Step],
-    types: &'t TypeScope,
-) -> Option<(&'t ParamType, &'t TypeScope)> {
-    let Some((step, rest)) = path.split_first() else {
-        return Some((ty, types));
-    };
-    match (ty, step) {
-        (ParamType::List(inner), Step::Index(_)) | (ParamType::Map(inner), Step::Key(_)) => {
-            type_at(inner, rest, types)
-        }
-        (ParamType::Record(name), Step::Key(field)) => {
-            let (record, types) = types.record(name)?;
-            type_at(&record.get(field)?.ty, rest, types)
-        }
-        _ => None,
-    }
-}
-
 impl ArgValue {
-    /// The value at `path` in this one, if it has one there.
-    pub(crate) fn at(&self, path: &[Step]) -> Option<&ArgValue> {
+    /// The value of the last key or field of `path`, each in the one before, if this value has
+    /// it.
+    pub(crate) fn at(&self, path: &[Ident]) -> Option<&ArgValue> {
         path.iter()
-            .try_fold(self, |value, step| match (value, step) {
-                (ArgValue::List(values), Step::Index(index)) => values.get(*index),
-                (ArgValue::Object(values), Step::Key(key)) => values.get(key),
-                _ => None,
-            })
+            .try_fold(self, |value, name| value.as_object()?.get(name.as_str()))
     }
 
     /// [`ArgValue::at`], to change it.
-    pub(crate) fn at_mut(&mut self, path: &[Step]) -> Option<&mut ArgValue> {
-        path.iter()
-            .try_fold(self, |value, step| match (value, step) {
-                (ArgValue::List(values), Step::Index(index)) => values.get_mut(*index),
-                (ArgValue::Object(values), Step::Key(key)) => values.get_mut(key),
-                _ => None,
-            })
+    pub(crate) fn at_mut(&mut self, path: &[Ident]) -> Option<&mut ArgValue> {
+        path.iter().try_fold(self, |value, name| match value {
+            ArgValue::Object(values) => values.get_mut(name.as_str()),
+            _ => None,
+        })
     }
 
     pub fn as_str(&self) -> Option<&str> {
@@ -320,7 +257,7 @@ impl ArgValue {
         let object = value.as_object();
         match (ty, object) {
             (ParamType::List(inner), Some(object)) if is_array => {
-                // Read through `get`, not as a `JsArray`: it may be a proxy of a list arg.
+                // Read through `get`, not as a `JsArray`: it may be a proxy.
                 let length = object.get(js_string!("length"), context)?;
                 let length = length.to_length(context)?;
                 let mut values = Vec::with_capacity(length.min(1024) as usize);
@@ -455,7 +392,10 @@ fn check_key(key: &str) -> Result<(), PathError> {
 }
 
 /// The own enumerable string-keyed properties of a JS object, as `Object.entries` gives them.
-fn own_entries(object: &JsObject, context: &mut Context) -> JsResult<Vec<(String, JsValue)>> {
+pub(crate) fn own_entries(
+    object: &JsObject,
+    context: &mut Context,
+) -> JsResult<Vec<(String, JsValue)>> {
     let entries = context
         .intrinsics()
         .constructors()
@@ -527,8 +467,7 @@ fn describe_js(value: &JsValue, is_array: bool) -> String {
     }
 }
 
-/// Whether a JS value is an array, as `Array.isArray` says: a proxy of an array (such as a list
-/// arg's) is one too.
+/// Whether a JS value is an array, as `Array.isArray` says: a proxy of an array is one too.
 pub(crate) fn is_array(value: &JsValue, context: &mut Context) -> JsResult<bool> {
     let Some(object) = value.as_object() else {
         return Ok(false);

@@ -1,7 +1,7 @@
 pub(crate) mod call;
 pub(crate) mod choice;
+pub(crate) mod compute;
 pub(crate) mod confirm;
-pub(crate) mod eval;
 pub(crate) mod event;
 pub(crate) mod goto;
 pub(crate) mod input;
@@ -9,12 +9,13 @@ pub(crate) mod message;
 pub(crate) mod optional_message;
 pub(crate) mod r#return;
 pub(crate) mod selection;
+pub(crate) mod set;
 pub(crate) mod wait;
 
 pub(crate) use call::CallVisit;
 pub(crate) use choice::ChoiceVisit;
+pub(crate) use compute::ComputeVisit;
 pub(crate) use confirm::ConfirmVisit;
-pub(crate) use eval::EvalVisit;
 pub(crate) use event::EventVisit;
 pub(crate) use goto::GotoVisit;
 pub(crate) use input::{EvaluatedInput, InputVisit};
@@ -22,6 +23,7 @@ pub(crate) use message::{MessageVisit, ShownMessage};
 pub(crate) use r#return::ReturnVisit;
 pub(crate) use selection::SelectionVisit;
 pub use selection::{SelectionError, TotalRange};
+pub(crate) use set::SetVisit;
 pub(crate) use wait::WaitVisit;
 
 use crate::visit_log::{LineVisits, VisitsOf};

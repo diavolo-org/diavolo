@@ -21,7 +21,9 @@ pub(crate) enum EvaluatedLine {
     ),
     Confirm(EvaluatedTexts, Option<EvaluatedResponse>),
     Input(Box<EvaluatedInput>),
-    Eval(JsValue),
+    /// The args are set already.
+    Set,
+    Compute(JsValue),
     /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
     /// The node to call, as written and as found, and the value each of its params gets.
@@ -37,7 +39,7 @@ pub(crate) enum Next {
     /// Waits for the player (a message, confirm, choice, selection or input), or for time to
     /// pass (a wait).
     Wait,
-    /// Runs on to the next line: an eval.
+    /// Runs on to the next line: a set or a compute.
     RunOn,
     /// Jumps to this line of the current node, and runs it.
     Goto(usize),
@@ -59,7 +61,7 @@ impl EvaluatedLine {
             | Self::Confirm(..)
             | Self::Input(_)
             | Self::Wait(_) => Next::Wait,
-            Self::Eval(_) => Next::RunOn,
+            Self::Set | Self::Compute(_) => Next::RunOn,
             Self::Goto(_, line_index) => Next::Goto(*line_index),
             // The visit keeps the params as `args`, so the call gets its own copy.
             Self::Call(_, node, params) => Next::Call(node.clone(), params.clone()),
@@ -110,10 +112,17 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_eval_or_panic(self) -> JsValue {
+    pub(crate) fn into_set_or_panic(self) {
         match self {
-            EvaluatedLine::Eval(value) => value,
-            _ => panic!("Called into_eval on non-Eval EvaluatedLine"),
+            EvaluatedLine::Set => {}
+            _ => panic!("Called into_set on non-Set EvaluatedLine"),
+        }
+    }
+
+    pub(crate) fn into_compute_or_panic(self) -> JsValue {
+        match self {
+            EvaluatedLine::Compute(value) => value,
+            _ => panic!("Called into_compute on non-Compute EvaluatedLine"),
         }
     }
 

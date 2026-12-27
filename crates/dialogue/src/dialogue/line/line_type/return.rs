@@ -1,4 +1,5 @@
 use super::super::JsExpression;
+use crate::dialogue::de::strict::not_null;
 
 use serde::{Deserialize, Serialize, de};
 
@@ -38,6 +39,29 @@ where
             Ok(n) => serializer.serialize_f64(n),
             Err(_) => serializer.serialize_str(s),
         },
+    }
+}
+
+/// Reads the expression of a line that has to give a value, such as `compute` or one of `set`:
+/// written as the value of `return` is, but for `null`, which would give none.
+pub(super) fn deserialize_value<'de, D>(deserializer: D) -> Result<JsExpression, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    not_null::<_, Return>(deserializer).map(|value| value.expression)
+}
+
+/// Writes an expression as [`deserialize_value`] reads it.
+pub(super) fn serialize_value<S>(
+    expression: &JsExpression,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match expression.as_str() {
+        source @ ("undefined" | "null") => serializer.serialize_str(source),
+        _ => serialize_expression(expression, serializer),
     }
 }
 

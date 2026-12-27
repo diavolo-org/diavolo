@@ -574,7 +574,7 @@ nodes:
 
     #[test]
     fn parse_duplicate_node_name() {
-        let raw_dialogue = "nodes:\n  main: []\n  foo:\n  - eval: x\n  foo:\n  - eval: y\n";
+        let raw_dialogue = "nodes:\n  main: []\n  foo:\n  - return: x\n  foo:\n  - return: y\n";
         let result = raw_dialogue.parse::<Dialogue>();
         assert!(
             matches!(result, Err(ParseDialogueError::Yaml(_))),
@@ -711,6 +711,17 @@ nodes:
                 .parse()
                 .unwrap();
         assert!(system.has_system_messages());
+    }
+
+    #[test]
+    fn unknown_face_tag_is_rejected() {
+        let error = "nodes:\n  main:\n  - message: hi\n    options:\n      face_tag: hapy\n"
+            .parse::<Dialogue>()
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("unknown face tag \"hapy\""),
+            "{error}"
+        );
     }
 
     #[test]
@@ -888,9 +899,14 @@ nodes:
                 "nodes.main[1].exit: it is not a single expression",
             ),
             (
-                "  - eval: 'x = 1;\n\n      y = = 2'\n",
-                "nodes.main[1]: eval: JavaScript syntax error: unexpected token '=', primary \
-                 expression at line 2, column 5",
+                "  - id: a\n    compute: 'x +\n\n      y z'\n",
+                "nodes.main[1].compute: JavaScript syntax error: ",
+            ),
+            ("  - set: { gold: gold -= 1 }\n", "cannot assign"),
+            (
+                "  - message: 'a ${gold -= 1}'\n",
+                "'a ${gold -= 1}': an expression cannot assign: change a param with a `set` line \
+                 (at line 1, column 5)",
             ),
             (
                 "  - message: 'hi ${name'\n",
@@ -905,7 +921,7 @@ nodes:
 
     #[test]
     fn parse_call_target_not_found() {
-        let raw_dialogue = "nodes:\n  main:\n  - eval: x\n  - call: nowhere\n";
+        let raw_dialogue = "nodes:\n  main:\n  - return: x\n  - call: nowhere\n";
         let error = only_validation_error(raw_dialogue.parse());
         assert!(matches!(
             error.kind(),
@@ -1045,7 +1061,7 @@ nodes:
     #[test]
     fn only_a_call_takes_args() {
         for line in [
-            "eval: x\n    args:\n      a: 1",
+            "return: x\n    args:\n      a: 1",
             "args:\n      a: 1\n    goto: 0",
         ] {
             let raw_dialogue = format!("nodes:\n  main:\n  - {line}\n");
@@ -1060,9 +1076,60 @@ nodes:
     }
 
     #[test]
+    fn a_set_changes_only_what_is_declared_mut() {
+        let with_set = |target: &str| {
+            format!(
+                "types:\n  Item:\n    n: integer\n    tags: list<string>\n\
+                 params:\n  gold: mut integer\n  name: string\n  bag: mut map<Item>\n\
+                 nodes:\n  main:\n  - set:\n      {target}: 1\n"
+            )
+        };
+        for target in [
+            "gold",
+            "bag",
+            "bag.potion",
+            "bag.potion.n",
+            "bag.potion.tags",
+        ] {
+            let result = with_set(target).parse::<Dialogue>();
+            assert!(result.is_ok(), "{target}: {result:?}");
+        }
+        for (target, expected) in [
+            ("glod", "param 'glod' is not declared under `params`"),
+            ("name", "param 'name' is not declared `mut`"),
+            (
+                "gold.a",
+                "'gold' is of type integer, which holds no other values",
+            ),
+            ("bag.potion.m", "type 'Item' has no field 'm'"),
+            (
+                "bag.potion.tags.a",
+                "'bag.potion.tags' is a list, which is changed only as a whole",
+            ),
+        ] {
+            let error = only_validation_error(with_set(target).parse());
+            assert_eq!(
+                error.to_string(),
+                format!("set of '{target}': {expected} at main[0] (line 11, column 5)")
+            );
+        }
+    }
+
+    #[test]
+    fn a_compute_needs_an_id() {
+        let error = only_validation_error("nodes:\n  main:\n  - compute: 1\n".parse());
+        assert_eq!(error.kind(), &ValidationErrorKind::ComputeWithoutId);
+        assert!(
+            "nodes:\n  main:\n  - id: a\n    compute: 1\n"
+                .parse::<Dialogue>()
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn parse_goto_target_not_found() {
         let raw_dialogue =
-            "nodes:\n  main:\n  - eval: x\n  other:\n  - eval: x\n  - goto: nowhere\n";
+            "nodes:\n  main:\n  - return: x\n  other:\n  - return: x\n  - goto: nowhere\n";
         let error = only_validation_error(raw_dialogue.parse());
         assert!(matches!(
             error.kind(),
@@ -1090,7 +1157,7 @@ nodes:
   main:
   - id: a
     message: one
-  - eval: x
+  - return: x
   - id: a
     message: two
   other:
@@ -1207,7 +1274,7 @@ nodes:
     #[test]
     fn deserializing_also_validates() {
         let error = serde_yaml::from_str::<Dialogue>(
-            "nodes:\n  main:\n  - id: a\n    eval: x\n  - id: a\n    eval: y\n",
+            "nodes:\n  main:\n  - id: a\n    return: x\n  - id: a\n    return: y\n",
         )
         .unwrap_err();
         assert!(
@@ -1215,7 +1282,7 @@ nodes:
             "{error}"
         );
 
-        let valid = "nodes:\n  main:\n  - id: a\n    eval: x\n";
+        let valid = "nodes:\n  main:\n  - id: a\n    return: x\n";
         let dialogue: Dialogue = serde_yaml::from_str(valid).unwrap();
         let round_trip: Dialogue =
             serde_yaml::from_str(&serde_yaml::to_string(&dialogue).unwrap()).unwrap();
@@ -1281,7 +1348,7 @@ nodes:
       en: Hello
       ja: こんにちは
     options:
-      emotion: happy
+      face_tag: happy
       speed: 1.0
   - choice:
     - indexed zero

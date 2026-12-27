@@ -1,0 +1,29 @@
+[package]
+name = "face-tag"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Facial expressions of drawn characters, as an enum named after Danbooru's tags"
+keywords = ["emotion", "expression", "character", "gamedev", "danbooru"]
+categories = ["game-development", "no-std"]
+
+[features]
+# Reads and writes tags and categories as their names.
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1.0.228", default-features = false, optional = true }
+
+[dev-dependencies]
+# Itself with `serde`, so that `cargo test` runs tests/serde.rs without being given features.
+face-tag = { path = ".", features = ["serde"] }
+serde_json.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true

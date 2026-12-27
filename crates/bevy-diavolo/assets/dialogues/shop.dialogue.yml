@@ -73,14 +73,15 @@ nodes:
       # Costing more than the gold there is, it cannot be committed: back to the items
       # (`is_rejected` tells).
       valid: gold >= 30 * (self.quantities.potion ?? 0) + 50 * (self.quantities.ether ?? 0)
-  - eval: gold -= 30 * (lines.cart.quantities.potion ?? 0) + 50 * (lines.cart.quantities.ether ?? 0)
+  - set:
+      gold: gold - 30 * (lines.cart.quantities.potion ?? 0) - 50 * (lines.cart.quantities.ether ?? 0)
   - owner: 1
     message: Thank you! You have ${gold} gold left.
   buy_potion:
-  - eval: gold -= 30
+  - set: { gold: gold - 30 }
   - owner: 1
     message: Here's your potion. You have ${gold} gold left.
   buy_sword:
-  - eval: gold -= 80
+  - set: { gold: gold - 80 }
   - owner: 1
     message: A fine blade! You have ${gold} gold left.
