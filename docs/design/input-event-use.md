@@ -59,21 +59,51 @@ Both send any event. What comes after differs:
 
 | Line | Event without `result` | Event with `result` |
 |---|---|---|
-| `emit` | goes on at once | goes on at once: the result is not used |
+| `emit` | goes on at once | goes on at once, whatever the result will be |
 | `await` | waits until it is done | waits for the result |
 
 - **The value** is a declared name, not a template. `args` is as a `call`'s.
-- **`lines.<id>.result`** is the result, on an `await` line. It is `undefined` before it is given,
-  and for an event without one. On an `emit` line, reading it is an error that says to use `await`,
-  rather than an `undefined` that goes unnoticed.
-- **`lines.<id>.completed_at`** is when an `await` was completed, and **`lines.<id>.args`** what was
-  sent, on both lines.
 - **While it waits**, the view is one of its own (`View::Await`), without the message shown before:
   a host that wants to keep that on screen does so itself. The dialogue's time goes on, and the
   player's inputs are rejected.
 - **There is no time limit**: a dialogue cannot know how long a battle takes. A host that never
   completes the event leaves the dialogue waiting, until it is stopped.
 - **Skipping and fast-forward** do not drop events.
+
+#### What later lines can read
+
+Both lines have the same properties, which are those of the event the line sent last:
+
+| Property | Before it is completed | Once it is |
+|---|---|---|
+| `lines.<id>.args` | what was sent | the same |
+| `lines.<id>.completed` | `false` | `true` |
+| `lines.<id>.completed_at` | `undefined` | when, a `Temporal.Instant` |
+| `lines.<id>.result` | an error | the result, or `undefined` for an event without one |
+
+A line that has not sent anything yet has `completed` `false` and the others `undefined`.
+
+So a dialogue can go on while the game does what it was asked, and look at how far it is:
+
+```yaml
+- id: walk
+  emit: walk_to
+  args:
+    place: '"garden"'
+- message: Nice weather today.
+- if: '!lines.walk.completed'
+  message: Hey, wait for me!
+```
+
+- **Reading `result` too early is an error**, which says to use `await` or to look at `completed`
+  first, rather than an `undefined` that goes unnoticed. It can only happen after an `emit`: an
+  `await` is completed before the next line runs.
+- **`completed` is read when a line runs**, like everything else: a message being shown does not
+  change when the event is completed.
+- **It is not a way to wait**: a `goto` that loops until it is `true` never lets the host complete
+  the event, and is stopped as any loop without a line that waits.
+- **It stays `false` when the host never completes the event.** A host that ignores what is only
+  emitted works, but not with dialogues that look at `completed`.
 
 A `mut` param stays the way to share state. An event is for what happens once, or has a result.
 
@@ -89,12 +119,16 @@ screen, an achievement) need no answer, and the line shows which do.
 ### Host
 
 Each event sent has an id, unique for as long as the player lives. The host completes an event by
-its id, and may do so for every event, whether the dialogue waits for it or not: an id that is not
-being waited for is rejected, which changes nothing. Without ids, the late completion of one
+its id once it has done what was asked, whether the dialogue waits for it or not. For an awaited
+event the dialogue goes on; for an emitted one the completion is recorded, for `completed`, and
+nothing else changes.
+
+A completion is rejected, which changes nothing, when its id is not the last a line has sent, is
+completed already, or is of a dialogue that has ended. Without ids, the late completion of one
 `walk_to` would end the wait for the next.
 
-A result that is missing, not declared or of the wrong type is rejected too, and the dialogue keeps
-waiting.
+A result that is missing, not declared or of the wrong type is rejected too, and the event stays
+uncompleted.
 
 | Crate | Sent | Completed |
 |---|---|---|
@@ -314,6 +348,9 @@ The crates do not read files themselves, and still do not:
   without using what it returns: a story may go on whoever wins a game. So `result` is an ordinary
   optional key, and events need not be declared in two lists, of those with a result and those
   without.
+- **An `emit` can be looked at later** (`completed`), and its `result` read once it is there. The
+  host completes every event anyway. The name goes with `returned` and `selected`, pairs with
+  `completed_at`, and is what the host's `Complete` does.
 - **Waiting for an event sent by an earlier `emit`** is left out for now. `await` can get another
   form for it later.
 - **An imported node cannot change the importing file's `mut` params.** A shop returns what the
