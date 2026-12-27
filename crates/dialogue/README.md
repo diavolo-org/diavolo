@@ -502,7 +502,7 @@ An expression containing `: ` (such as a ternary `a ? b : c`) must be quoted in 
 |---|---|
 | `owner` | Actor ID of the speaker. Leave it out for a message no actor speaks; see [Speakers](#speakers). |
 | `options.kind` | `speech` (default) or `system`; see [Speakers](#speakers). |
-| `options.emotion` | Free-form string. |
+| `options.emotion` | Free-form string. In Rust, `FaceTag` lists names to choose from, taken from Danbooru's tags for facial expressions (`smug`, `embarrassed`, `unamused`, ...). |
 | `options.speed` | Typing speed factor (number). |
 | `options.font.weight` | Integer (e.g. `400`, `700`). |
 | `options.font.color` | String. |

@@ -9,6 +9,7 @@ pub use dialogue::dialogue_name::DialogueName;
 pub use dialogue::events::{
     DuplicateEventError, Event, EventName, Events, MutableEventParamError, ParseEventNameError,
 };
+pub use dialogue::face_tag::{FaceTag, ParseFaceTagError};
 pub use dialogue::format_version::{
     FormatVersion, ParseFormatVersionError, UnsupportedVersionError,
 };
