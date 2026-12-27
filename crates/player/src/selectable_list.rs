@@ -6,6 +6,7 @@ pub use choice_list::{ChoiceItem, ChoiceList};
 pub use confirm_list::ConfirmList;
 pub use selection_list::{SelectionItem, SelectionList};
 
+use diavolo::dialogue::ItemKey;
 use diavolo::{MarkedText, Selectable};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +78,16 @@ impl SelectableList {
     /// The first enabled item at `index` or after it.
     fn enabled_from(&self, index: usize) -> Option<usize> {
         (index..self.len()).find(|&index| self.is_enabled(index))
+    }
+
+    /// Moves the cursor to the item `key` of a choice, if it is there and enabled.
+    pub(crate) fn move_to_key(&mut self, key: &ItemKey) {
+        if let ListType::Choice(choice_list) = &self.r#type
+            && let Some(index) = choice_list.items.iter().position(|item| item.key == *key)
+            && self.is_enabled(index)
+        {
+            self.state.select(Some(index));
+        }
     }
 
     /// The last enabled item before `index`.

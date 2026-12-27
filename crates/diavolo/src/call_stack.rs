@@ -16,13 +16,25 @@ impl FrameId {
     pub(crate) const MAX: Self = FrameId(u64::MAX);
 }
 
-/// The `call` line visit that made a [`Frame`], which its return value goes to.
+/// The visit that made a [`Frame`]: to a `call` line, which its return value goes to, or to a
+/// choice, which it is opened over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallSite {
-    /// The caller's cursor at the `call` line.
+    pub caller: Caller,
+    /// The caller's cursor at the line.
     pub cursor: Cursor,
     /// The index of the visit among that line's visits.
     pub visit_index: usize,
+}
+
+/// The kind of line that calls a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Caller {
+    /// A `call` line. The dialogue goes on after it once the node ends.
+    Call,
+    /// A choice, one of whose items was selected. The dialogue goes back to it once the node
+    /// ends.
+    Choice,
 }
 
 /// The value each param of a called node got from the `call`, in the order the node declares
@@ -37,6 +49,13 @@ pub(crate) struct Frame {
     /// The visit that called this node, or `None` for `main` started by the runner.
     pub call_site: Option<CallSite>,
     pub params: CallParams,
+}
+
+impl Frame {
+    /// The visit to the choice it is opened over, if a choice called it.
+    fn choice_site(&self) -> Option<&CallSite> {
+        (self.call_site.as_ref()).filter(|site| site.caller == Caller::Choice)
+    }
 }
 
 /// Calls nested deeper than the maximum depth (1024), e.g. by a node calling itself endlessly.
@@ -89,6 +108,20 @@ impl CallStack {
     /// Removes the current frame, returning it.
     pub(crate) fn pop(&mut self) -> Option<Frame> {
         self.frames.pop()
+    }
+
+    /// Ends the calls down to the latest one a choice made, that one included, so that the choice
+    /// is the current line again. Nothing changes if there is none.
+    pub(crate) fn pop_to_choice(&mut self) {
+        let opened = (self.frames.iter()).rposition(|frame| frame.choice_site().is_some());
+        if let Some(index) = opened {
+            self.frames.truncate(index);
+        }
+    }
+
+    /// The visits to choices that nodes are open over, the first opened first.
+    pub(crate) fn choice_sites(&self) -> impl Iterator<Item = &CallSite> {
+        self.frames.iter().filter_map(Frame::choice_site)
     }
 
     pub(crate) fn clear(&mut self) {

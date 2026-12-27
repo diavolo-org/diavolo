@@ -308,7 +308,7 @@
           "oneOf": [
             { "$ref": "#/$defs/choiceTexts" },
             {
-              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `enabled` (a boolean: whether it can be selected). At least one must be enabled, and `options.default`, if written, must be the key of such a one. `options.items` cannot be written with it.",
+              "description": "JavaScript expression evaluated each time the line is reached, giving a non-empty array of items: objects with `key` (a string, unique), `text` (a string, or an object of language tag to string), and optionally `enabled` (a boolean: whether it can be selected) and, with `options.call`, `call` (a boolean: `false` to go on to the next line instead). At least one must be enabled, and `options.default`, if written, must be the key of such a one. `options.items` cannot be written with it.",
               "$ref": "#/$defs/jsCode"
             }
           ]
@@ -437,6 +437,14 @@
         ]
       }
     },
+    "callTarget": {
+      "description": "Name of the node to call, as a text: of this file, or of an import (`shop.buy`). A value with ${...} is a template evaluated when the node is called; any other value, once its escapes are resolved, must name a node.",
+      "$ref": "#/$defs/text",
+      "anyOf": [
+        { "$ref": "#/$defs/nodeRef" },
+        { "pattern": "\\$\\{|[\\\\`]" }
+      ]
+    },
     "callLine": {
       "type": "object",
       "additionalProperties": false,
@@ -444,14 +452,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
-        "call": {
-          "description": "Name of the node to call, as a text: of this file, or of an import (`shop.buy`). A value with ${...} is a template evaluated when the line is run; any other value, once its escapes are resolved, must name a node.",
-          "$ref": "#/$defs/text",
-          "anyOf": [
-            { "$ref": "#/$defs/nodeRef" },
-            { "pattern": "\\$\\{|[\\\\`]" }
-          ]
-        },
+        "call": { "$ref": "#/$defs/callTarget" },
         "args": {
           "description": "A value for each param of the called node.",
           "$ref": "#/$defs/args"
@@ -708,18 +709,37 @@
     "choiceOptions": {
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": { "args": ["call"] },
+      "dependentSchemas": {
+        "timeout": {
+          "description": "A choice that calls nodes takes no `timeout`: the time would start again each time the player comes back.",
+          "not": { "required": ["call"] },
+          "properties": {
+            "items": {
+              "additionalProperties": { "properties": { "call": { "const": false } } }
+            }
+          }
+        }
+      },
       "properties": {
         "message": {
           "description": "A message shown with the choices. Its text goes under `texts`.",
           "$ref": "#/$defs/optionsMessage"
         },
         "items": {
-          "description": "When some items are shown and can be selected, by key. Each key must be one of the item keys (a string, also for list choices, e.g. '1').",
+          "description": "When some items are shown and can be selected, and what they call, by key. Each key must be one of the item keys (a string, also for list choices, e.g. '1').",
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/itemKey" },
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
+            "dependentSchemas": {
+              "args": {
+                "description": "`args` are for the node of the `call` beside them.",
+                "required": ["call"],
+                "properties": { "call": { "type": "string" } }
+              }
+            },
             "properties": {
               "if": {
                 "description": "JavaScript expression evaluated each time the line is reached. The item is shown if it is `true` and left out if it is `false`; any other value is an error.",
@@ -728,9 +748,25 @@
               "enabled": {
                 "description": "JavaScript expression evaluated each time the line is reached, for an item that is shown. The item can be selected if it is `true` and is only shown if it is `false`; any other value is an error.",
                 "$ref": "#/$defs/jsCode"
+              },
+              "call": {
+                "description": "Node this item calls when it is selected, instead of that of the choice's own `call`. The choice stays, and is shown again when the node ends. `false` calls none: the dialogue goes on to the next line.",
+                "anyOf": [{ "$ref": "#/$defs/callTarget" }, { "const": false }]
+              },
+              "args": {
+                "description": "A value for each param of the node this item calls, evaluated once it is selected.",
+                "$ref": "#/$defs/args"
               }
             }
           }
+        },
+        "call": {
+          "description": "Node every item calls when it is selected, but for those whose own `call` says otherwise. The choice stays, and is shown again when the node ends.",
+          "$ref": "#/$defs/callTarget"
+        },
+        "args": {
+          "description": "A value for each param of the node called, evaluated once an item is selected: `self.selected` is its key.",
+          "$ref": "#/$defs/args"
         },
         "default": {
           "description": "Item key selected when the timeout expires. Must be one of the item keys (a string, also for list choices, e.g. '1'), and have no condition in `items`. Without it, the first item that can be selected is.",

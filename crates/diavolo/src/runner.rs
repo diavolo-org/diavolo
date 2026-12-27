@@ -7,21 +7,21 @@ mod evaluated_line;
 use super::arg_value::{ArgValue, PathError};
 use super::args_state::ArgsError;
 use super::boa_ctx::{BoaCtx, EvaluatedResponse};
-use super::call_stack::CallParams;
+use super::call_stack::{CallParams, Caller};
 use super::clock::{Clock, Timestamp};
 use super::data::Data;
 use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
-use super::files::{FileId, Files};
+use super::files::{FileId, Files, NodeId};
 use super::snapshot::snapshot;
 use super::store::Store;
-use super::view::View;
+use super::view::{ChoiceView, View};
 use super::visit::{
     ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit, WaitVisit,
 };
 use dialogue::{
-    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, Qualified,
+    Call, CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, Qualified,
     TypeScope,
 };
 use error::ActionError;
@@ -38,6 +38,8 @@ pub struct Runner {
     files: Files,
     boa_ctx: BoaCtx,
     view: View,
+    /// The choices under what `view` shows, updated with it.
+    layers: Vec<ChoiceView>,
     /// The error the dialogue failed with while handling an action, if it has.
     failure: Option<RunError>,
 }
@@ -64,6 +66,7 @@ impl Runner {
             files: Files::new(dialogue),
             boa_ctx,
             view: View::default(),
+            layers: Vec::new(),
             failure: None,
         }
         .init()
@@ -88,6 +91,22 @@ impl Runner {
 
     pub fn view(&self) -> &View {
         &self.view
+    }
+
+    /// The choices that stay under what [`Runner::view`] shows, the lowest first: those an item
+    /// was selected of that called a node (`options.call` of a choice), while that node runs.
+    ///
+    /// Each is as it was when its item was selected ([`ChoiceView::selected`]), for a host to
+    /// keep on screen, e.g. as menus over which others open. Only what [`Runner::view`] shows
+    /// can be acted on; [`Action::Cancel`] goes back to the last of these.
+    pub fn layers(&self) -> &[ChoiceView] {
+        &self.layers
+    }
+
+    /// Whether [`Action::Cancel`] applies to what [`Runner::view`] shows, e.g. to show a "back"
+    /// button: there is a choice to go back to, and no event is awaited.
+    pub fn can_cancel(&self) -> bool {
+        self.failure.is_none() && !self.layers.is_empty() && !self.view.is_await()
     }
 
     /// Current values of the args, in declaration order.
@@ -184,7 +203,8 @@ impl Runner {
         self.store.data.borrow().clock.now()
     }
 
-    /// Updates the view to the current time, returning it if it changed.
+    /// Updates the view and the [layers](Runner::layers) under it to the current time, returning
+    /// the view if either changed.
     ///
     /// After the dialogue has failed ([`Runner::failure`]), the view stays as it was.
     pub fn update_view(&mut self) -> Option<&View> {
@@ -193,7 +213,13 @@ impl Runner {
         }
         let mut data = self.store.data.borrow_mut();
 
-        let updated = self.view.update(&self.store.engine, &mut data, &self.files);
+        let mut updated = self.view.update(&self.store.engine, &mut data, &self.files);
+        // The view may be the same over other choices, e.g. of a menu that opens itself.
+        let layers = View::layers(&self.store.engine, &data, &self.files);
+        if self.layers != layers {
+            self.layers = layers;
+            updated = true;
+        }
 
         updated.then_some(&self.view)
     }
@@ -231,6 +257,7 @@ impl Runner {
             Action::SetQuantity(ref key, quantity) => self.handle_set_quantity(key, quantity),
             Action::Commit => self.handle_commit(),
             Action::Submit(ref text) => self.handle_submit(text),
+            Action::Cancel => self.handle_cancel(),
             Action::Complete { id, ref result } => self.handle_complete(id, result.as_ref()),
         };
 
@@ -290,6 +317,12 @@ impl Runner {
     /// Fails if more than [`MAX_LINES_WITHOUT_WAITING`] lines run first: a loop of lines that
     /// never wait (such as `set` and `goto: 0`) would otherwise never give control back.
     fn advance(&mut self) -> Result<(), RunError> {
+        self.run(false)
+    }
+
+    /// [`Runner::advance`], but if `reopen`, starting with the current line again, a choice that
+    /// a node was open over until now, rather than the next one.
+    fn run(&mut self, mut reopen: bool) -> Result<(), RunError> {
         let mut skipped = false;
         let mut lines_run = 0;
 
@@ -304,19 +337,23 @@ impl Runner {
                 Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
             }
 
-            if data.has_no_next_line(&self.files) {
-                tracing::debug!("Cannot advance further, returning to caller");
-                // Ending without a `return` line run in this call returns `undefined`.
-                data.ret(JsValue::undefined());
-                continue;
+            let reopened = std::mem::take(&mut reopen);
+            if !reopened {
+                if data.has_no_next_line(&self.files) {
+                    tracing::debug!("Cannot advance further, returning to caller");
+                    // Ending without a `return` line run in this call returns `undefined`.
+                    reopen = data.ret(JsValue::undefined()) == Some(Caller::Choice);
+                    continue;
+                }
+                data.call_stack.advance();
             }
-            data.call_stack.advance();
             let file = data.call_stack.current_node().file;
             drop(data);
             self.boa_ctx
                 .enter_file(file, &self.store.data, &self.store.engine)?;
 
-            match self.evaluate(&mut lines_run)? {
+            match self.evaluate(&mut lines_run, reopened)? {
+                ControlFlow::Continue(ContinueReason::Reopen) => reopen = true,
                 ControlFlow::Continue(ContinueReason::Skip) => skipped = true,
                 ControlFlow::Continue(ContinueReason::ControlLine) => (),
                 ControlFlow::Break(_) => break Ok(()),
@@ -324,10 +361,13 @@ impl Runner {
         }
     }
 
-    /// Runs the current line, and those `goto` jumps to, counting each in `lines_run`.
+    /// Runs the current line, and those `goto` jumps to, counting each in `lines_run`. If
+    /// `reopened`, the current line is a choice the dialogue comes back to: its message is not
+    /// typed again.
     fn evaluate(
         &mut self,
         lines_run: &mut usize,
+        reopened: bool,
     ) -> Result<ControlFlow<(), ContinueReason>, RunError> {
         loop {
             *lines_run += 1;
@@ -366,6 +406,13 @@ impl Runner {
             let next = evaluated_line.next();
             let mut data = self.store.data.borrow_mut();
             let visit_index = data.visit_line(evaluated_line);
+            // A choice waits, so only the first line run here can be the one reopened.
+            if reopened {
+                let now = data.clock.now();
+                if let Some(message) = data.current_message_mut(&self.files) {
+                    message.skip(now);
+                }
+            }
             match next {
                 Next::Wait => return Ok(ControlFlow::Break(())),
                 Next::RunOn => {}
@@ -375,7 +422,7 @@ impl Runner {
                 }
                 Next::Call(target, params) => {
                     let visit_index = visit_index.expect("A call line keeps its visits");
-                    data.call(target, params, visit_index, &self.files)?;
+                    data.call(Caller::Call, target, params, visit_index, &self.files)?;
                 }
                 Next::Send(event) => {
                     let visit_index = visit_index.expect("An emit or await line keeps its visits");
@@ -385,7 +432,11 @@ impl Runner {
                         return Ok(ControlFlow::Break(()));
                     }
                 }
-                Next::Return(value) => data.ret(value),
+                Next::Return(value) => {
+                    if data.ret(value) == Some(Caller::Choice) {
+                        return Ok(ControlFlow::Continue(ContinueReason::Reopen));
+                    }
+                }
             }
             return Ok(ControlFlow::Continue(ContinueReason::ControlLine));
         }
@@ -521,21 +572,7 @@ impl Runner {
                 EvaluatedLine::Goto(target, line_index)
             }
             LineType::Call(call) => {
-                let target: Qualified<NodeKey> = match &call.target {
-                    CallTarget::Node(target) => target.clone(),
-                    CallTarget::Template(template) => {
-                        ctx.eval_template(template)?.parse().map_err(|e| {
-                            RunError::InvalidValue(format!("call target '{template}': {e}"))
-                        })?
-                    }
-                };
-                let Some(node_id) = files.find_node(&target, file) else {
-                    return Err(RunError::CallTarget(target));
-                };
-                let called = files.node(&node_id).expect("the node was found");
-                // The types of the params are written in the file of the called node.
-                let types = files.file(node_id.file).types();
-                let params = Self::eval_call_args(ctx, types, &target, called, &call.args)?;
+                let (target, node_id, params) = Self::eval_call(ctx, files, file, call)?;
                 EvaluatedLine::Call(target, node_id, params)
             }
             LineType::Emit(call) | LineType::Await(call) => {
@@ -580,6 +617,31 @@ impl Runner {
             }
         };
         Ok(LineOutcome::Visit(Box::new(evaluated_line)))
+    }
+
+    /// Evaluates `call`, written in `file`: the node it calls, as written and as found, and the
+    /// value each of its params gets.
+    fn eval_call(
+        ctx: &mut BoaCtx,
+        files: &Files,
+        file: FileId,
+        call: &Call,
+    ) -> Result<(Qualified<NodeKey>, NodeId, CallParams), RunError> {
+        let target: Qualified<NodeKey> = match &call.target {
+            CallTarget::Node(target) => target.clone(),
+            CallTarget::Template(template) => ctx
+                .eval_template(template)?
+                .parse()
+                .map_err(|e| RunError::InvalidValue(format!("call target '{template}': {e}")))?,
+        };
+        let Some(node_id) = files.find_node(&target, file) else {
+            return Err(RunError::CallTarget(target));
+        };
+        let called = files.node(&node_id).expect("the node was found");
+        // The types of the params are written in the file of the called node.
+        let types = files.file(node_id.file).types();
+        let params = Self::eval_call_args(ctx, types, &target, called, &call.args)?;
+        Ok((target, node_id, params))
     }
 
     /// Evaluates the `args` of a call of `called` (named `target`), and gives each param its
@@ -730,6 +792,8 @@ enum LineOutcome {
 enum ContinueReason {
     Skip,
     ControlLine,
+    /// The node a choice opened has returned, so the choice, now the current line, runs again.
+    Reopen,
 }
 
 /// The exit code `value` names, if it is a number that is an integer from 0 to 255.
@@ -761,6 +825,12 @@ pub enum Action {
     /// An answer that is refused is not a rejected action: the question stays open, and
     /// [`InputView::refusal`](crate::InputView::refusal) says why.
     Submit(String),
+    /// Goes back to the last choice that a node is open over ([`Runner::layers`]): the node ends,
+    /// with those it called, wherever it is, and the choice is reached again. What the node did,
+    /// such as the values it `set`, stays done.
+    ///
+    /// Rejected if there is no such choice, or while an event is awaited.
+    Cancel,
     /// The host has done what the event `id` asked. The dialogue goes on if it waits for the
     /// event (an `await` line).
     ///
@@ -773,9 +843,11 @@ pub enum Action {
 }
 
 #[cfg(test)]
+mod choice_call_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::NodeId;
     use crate::visit::{SelectionError, TotalRange};
     use crate::visit_log::LineVisits;
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};

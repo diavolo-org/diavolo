@@ -39,6 +39,10 @@ pub enum ValidationErrorKind {
         "Choice items come from an expression, so options.items cannot name them: leave out the items not to show, and give the others `enabled` in the expression"
     )]
     ChoiceOptionNamesItemsOfExpression,
+    #[error(
+        "Choice has a timeout, but a node is called from it: the time would start again each time the player comes back"
+    )]
+    ChoiceTimeoutWithCall,
     #[error("emphasis '{kind}' is not declared under `emphases`")]
     UndeclaredEmphasis { kind: Qualified<EmphasisName> },
     #[error("'{text}' has a pause, but only a message is typed, and so can pause")]
@@ -306,7 +310,8 @@ impl Dialogue {
     /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
     /// `set`s that change `mut` params and values their types have, `compute`s with an id,
-    /// fixed `call`s that give the called node's params their args, and `emit`s and `await`s
+    /// fixed `call`s, of lines and of choices, that give the called node's params their args,
+    /// choices that call without a `timeout`, and `emit`s and `await`s
     /// that name a declared event and give its params theirs.
     pub(crate) fn validate(&self) -> Result<(), ValidationErrors> {
         let actor_count = self.actor.count();
@@ -377,14 +382,22 @@ impl Dialogue {
                     // keys of `options.items`, which may not name an expression's items at all.
                     LineType::Choice(choice) => {
                         let options = choice.options.as_ref();
-                        let conditions = options.and_then(|o| o.items.as_ref());
+                        for call in choice.calls() {
+                            self.check_call(call, declared, &mut report);
+                        }
+                        if options.is_some_and(|o| o.timeout.is_some())
+                            && choice.calls().next().is_some()
+                        {
+                            report(ValidationErrorKind::ChoiceTimeoutWithCall);
+                        }
+                        let items = options.and_then(|o| o.items.as_ref());
                         let Some(texts) = choice.items.fixed() else {
-                            if conditions.is_some() {
+                            if items.is_some() {
                                 report(ValidationErrorKind::ChoiceOptionNamesItemsOfExpression);
                             }
                             continue;
                         };
-                        for key in conditions.into_iter().flat_map(|items| items.keys()) {
+                        for key in items.into_iter().flat_map(|items| items.keys()) {
                             if !texts.contains_key(key) {
                                 report(ValidationErrorKind::ChoiceItemNotFound {
                                     key: key.to_string(),
@@ -396,7 +409,10 @@ impl Dialogue {
                                 report(ValidationErrorKind::ChoiceDefaultNotFound {
                                     default: default.to_string(),
                                 });
-                            } else if choice.conditions(default).is_some_and(|c| !c.is_empty()) {
+                            } else if choice
+                                .item_options(default)
+                                .is_some_and(|o| o.has_conditions())
+                            {
                                 report(ValidationErrorKind::ChoiceDefaultConditional {
                                     default: default.to_string(),
                                 });
@@ -483,40 +499,7 @@ impl Dialogue {
                             });
                         }
                     }
-                    // A `call` with a fixed target (not a template) must name a node, and give an
-                    // arg for each of its params and for nothing else. A template target is
-                    // checked by the runner, once it is evaluated.
-                    LineType::Call(Call {
-                        target: CallTarget::Node(target),
-                        args,
-                    }) => match self.node(target) {
-                        None => {
-                            let own = ValidationErrorKind::CallTargetNotFound {
-                                target: target.to_string(),
-                            };
-                            if let Some(kind) = declared.not_found(target, own) {
-                                report(kind);
-                            }
-                        }
-                        Some(called) => {
-                            for arg in args.keys() {
-                                if !called.params().contains_key(arg) {
-                                    report(ValidationErrorKind::UnknownCallArg {
-                                        arg: arg.to_string(),
-                                        node: target.clone(),
-                                    });
-                                }
-                            }
-                            for param in called.params().keys() {
-                                if args.get(param).is_none() {
-                                    report(ValidationErrorKind::MissingCallArg {
-                                        param: param.to_string(),
-                                        node: target.clone(),
-                                    });
-                                }
-                            }
-                        }
-                    },
+                    LineType::Call(call) => self.check_call(call, declared, &mut report),
                     // The event an `emit` or an `await` sends must be declared, and get an arg
                     // for each of its params and for nothing else.
                     LineType::Emit(call) | LineType::Await(call) => {
@@ -551,6 +534,45 @@ impl Dialogue {
             }
         }
         ValidationErrors::new(errors).map_or(Ok(()), Err)
+    }
+
+    /// A `call` with a fixed target (not a template) must name a node, and give an arg for each
+    /// of its params and for nothing else. A template target is checked by the runner, once it is
+    /// evaluated.
+    fn check_call(
+        &self,
+        call: &Call,
+        declared: Declared<'_>,
+        report: &mut impl FnMut(ValidationErrorKind),
+    ) {
+        let CallTarget::Node(target) = &call.target else {
+            return;
+        };
+        let Some(called) = self.node(target) else {
+            let own = ValidationErrorKind::CallTargetNotFound {
+                target: target.to_string(),
+            };
+            if let Some(kind) = declared.not_found(target, own) {
+                report(kind);
+            }
+            return;
+        };
+        for arg in call.args.keys() {
+            if !called.params().contains_key(arg) {
+                report(ValidationErrorKind::UnknownCallArg {
+                    arg: arg.to_string(),
+                    node: target.clone(),
+                });
+            }
+        }
+        for param in called.params().keys() {
+            if call.args.get(param).is_none() {
+                report(ValidationErrorKind::MissingCallArg {
+                    param: param.to_string(),
+                    node: target.clone(),
+                });
+            }
+        }
     }
 }
 

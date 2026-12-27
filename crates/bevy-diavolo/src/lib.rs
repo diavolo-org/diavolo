@@ -57,10 +57,10 @@ pub use asset::{AssetDialogueData, DialogueAsset, DialogueLoader, DialogueLoader
 pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 
 pub use diavolo_player::{
-    ArgChange, ArgValue, Direction, EmphasisName, EndReason, EventId, EventName, FaceCategory,
-    FaceTag, Input, InputRefusal, InputView, ItemKey, Keyboard, ListType, MarkedText, ParamType,
-    PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent, SpanKind,
-    TextSpan, TotalRange, View, serde_json,
+    ArgChange, ArgValue, ChoiceView, Direction, EmphasisName, EndReason, EventId, EventName,
+    FaceCategory, FaceTag, Input, InputRefusal, InputView, ItemKey, Keyboard, ListType, MarkedText,
+    ParamType, PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent,
+    SpanKind, TextSpan, TotalRange, View, serde_json,
 };
 
 pub mod prelude {
@@ -297,6 +297,12 @@ pub struct DialogueView {
     pub id: Option<PlayId>,
     /// What is shown. `None` or [`View::None`] until the update of the first frame.
     pub view: Option<View>,
+    /// The choices that stay under [`DialogueView::view`], the lowest first, such as the menus over
+    /// which what is shown was opened. Each has the item it was opened by selected.
+    pub layers: Vec<ChoiceView>,
+    /// Whether [`Input::Cancel`] goes back to the last of [`DialogueView::layers`] now, such as to
+    /// show a "back" button.
+    pub can_cancel: bool,
     /// The list of the choice or confirm being shown, and the cursor's position.
     pub selectable_list: Option<SelectableList>,
     /// Whether the virtual time ([`Time<Virtual>`]) is paused. Meanwhile the dialogue's time stops
@@ -559,6 +565,8 @@ fn update(
         let next = DialogueView {
             id: state.current,
             view: state.player.view().cloned(),
+            layers: state.player.layers().to_vec(),
+            can_cancel: state.player.can_cancel(),
             selectable_list: state.player.selectable_list().cloned(),
             paused,
         };

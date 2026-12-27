@@ -270,3 +270,45 @@ fn keys_are_left_to_the_field_while_a_text_is_asked_for() {
     frame(&mut app);
     assert_eq!(exit_code(&mut app), Some(3));
 }
+
+#[test]
+fn cancel_goes_back_to_the_choice_below() {
+    let mut app = app();
+    play(
+        &mut app,
+        r#"
+nodes:
+  main:
+  - choice: { buy: Buy, leave: Leave }
+    options:
+      items:
+        buy: { call: goods }
+  - exit: 4
+  goods:
+  - choice: { herb: Herb, ring: Ring }
+"#,
+    );
+    let sent = app.world().resource::<Sent>().commands;
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(
+        app.world().resource::<Sent>().commands,
+        sent,
+        "there is nothing to go back to, so the button is left to the game"
+    );
+
+    tap(&mut app, KeyCode::Enter);
+    let view = app.world().resource::<DialogueView>();
+    assert!(view.can_cancel);
+    assert_eq!(view.layers.len(), 1);
+    assert_eq!(view.selectable_list.as_ref().unwrap().texts()[0], "Herb");
+
+    tap(&mut app, KeyCode::Escape);
+    let view = app.world().resource::<DialogueView>();
+    assert!(!view.can_cancel);
+    assert!(view.layers.is_empty());
+    assert_eq!(view.selectable_list.as_ref().unwrap().texts()[0], "Buy");
+
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(exit_code(&mut app), Some(4));
+}
