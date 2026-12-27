@@ -383,6 +383,10 @@ impl Player {
                     return None;
                 };
                 let before = selectable_list.selected();
+                if index < selectable_list.len() && !selectable_list.is_enabled(index) {
+                    tracing::trace!("Ignoring {input:?}: the item is not enabled");
+                    return None;
+                }
                 if !selectable_list.select(index) {
                     tracing::warn!(
                         "Ignoring {input:?}: the list has {} items",
@@ -540,7 +544,7 @@ pub enum Input {
     /// Moves the cursor of the choice/confirm list to the item at this index (e.g. the item
     /// under the mouse), without confirming it.
     ///
-    /// Ignored when there is no list or no item at the index.
+    /// Ignored when there is no list, or no item at the index that can be selected.
     Hover(usize),
     /// Confirms the item under the cursor of the choice/confirm list. On a selection, toggles
     /// the item under the cursor: selects it with quantity 1 (-1 for an item that can only go
@@ -549,8 +553,8 @@ pub enum Input {
     /// Moves the cursor to the item at this index and confirms it (e.g. a click or a tap on
     /// the item): [`Input::Hover`] followed by [`Input::Confirm`].
     ///
-    /// Ignored when there is no list or no item at the index. Indexes follow the list's
-    /// order, as in [`SelectableList::texts`]; for a confirm, 0 is yes and 1 is no. For a
+    /// Ignored when there is no list, or no item at the index that can be selected. Indexes
+    /// follow the list's order, as in [`SelectableList::texts`]; for a confirm, 0 is yes and 1 is no. For a
     /// selection, confirming toggles the item rather than picking it.
     Select(usize),
     /// Raises the quantity of the selection item under the cursor by one. Ignored without a
@@ -995,6 +999,47 @@ nodes:
         let inputs = vec![Input::Tick(FRAME), Input::Select(1)];
         let id = run(&mut player, RawDialogueData::new(CHOICE), inputs);
         assert_eq!(events_except_view(&session), [started(id), finished(id, 1)]);
+    }
+
+    #[test]
+    fn the_cursor_passes_over_items_that_are_not_enabled() {
+        const DISABLED: &str = r#"
+nodes:
+  main:
+  - choice: [a, b, c, d]
+    options:
+      items:
+        '0': { enabled: 'false' }
+        '2': { enabled: 'false' }
+  - exit: Number(prev.selected)
+"#;
+        let (mut player, session) = Player::new();
+        let inputs = vec![Input::Tick(FRAME)];
+        let id = run(&mut player, RawDialogueData::new(DISABLED), inputs);
+        let list = player.selectable_list().unwrap();
+        assert_eq!(list.texts(), ["a", "b", "c", "d"]);
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|index| list.is_enabled(index)),
+            [false, true, false, true, false]
+        );
+        events(&session);
+
+        for (input, expected) in [
+            (Input::MoveCursor(Direction::Previous), 1),
+            (Input::Hover(2), 1),
+            (Input::Select(0), 1),
+            (Input::MoveCursor(Direction::Next), 3),
+            (Input::MoveCursor(Direction::Next), 3),
+            (Input::MoveCursor(Direction::Previous), 1),
+            (Input::MoveCursor(Direction::Next), 3),
+        ] {
+            let what = format!("{input:?}");
+            player.dispatch(input);
+            let selected = player.selectable_list().unwrap().selected();
+            assert_eq!(selected, Some(expected), "{what}");
+        }
+        player.dispatch(Input::Confirm);
+        assert_eq!(events_except_view(&session), [finished(id, 3)]);
     }
 
     #[test]

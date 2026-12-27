@@ -1,4 +1,6 @@
-use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+use crate::boa_ctx::{
+    EvaluatedChoiceItem, EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts,
+};
 use crate::call_stack::CallParams;
 use crate::events::EvaluatedEvent;
 use crate::files::NodeId;
@@ -9,7 +11,8 @@ use dialogue::{GotoTarget, NodeKey, Qualified};
 
 pub(crate) enum EvaluatedLine {
     Message(EvaluatedTexts),
-    Choice(EvaluatedChoiceTexts, Option<EvaluatedTexts>),
+    /// A choice's items that are shown, and its message.
+    Choice(Vec<EvaluatedChoiceItem>, Option<EvaluatedTexts>),
     /// A selection's items and message, and its bounds as written.
     Selection(
         EvaluatedChoiceTexts,
@@ -70,9 +73,9 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_choice_or_panic(self) -> (EvaluatedChoiceTexts, Option<EvaluatedTexts>) {
+    pub(crate) fn into_choice_or_panic(self) -> (Vec<EvaluatedChoiceItem>, Option<EvaluatedTexts>) {
         match self {
-            EvaluatedLine::Choice(choice_texts, texts) => (choice_texts, texts),
+            EvaluatedLine::Choice(items, texts) => (items, texts),
             _ => panic!("Called into_choice on non-Choice EvaluatedLine"),
         }
     }

@@ -27,6 +27,16 @@ pub enum ValidationErrorKind {
     SystemMessageWithOwner { owner: Owner },
     #[error("Choice default '{default}' is not one of the item keys")]
     ChoiceDefaultNotFound { default: String },
+    #[error(
+        "Choice default '{default}' has a condition in options.items, but it must be an item that can always be selected"
+    )]
+    ChoiceDefaultConditional { default: String },
+    #[error("Choice items has '{key}', which is not one of the item keys")]
+    ChoiceItemNotFound { key: String },
+    #[error(
+        "Choice items come from an expression, so options.items cannot name them: leave out the items not to show, and give the others `enabled` in the expression"
+    )]
+    ChoiceOptionNamesItemsOfExpression,
     #[error("Selection initial '{key}' is not one of the item keys")]
     SelectionInitialNotFound { key: String },
     #[error("Selection quantity.items has '{key}', which is not one of the item keys")]
@@ -257,7 +267,7 @@ impl<'a> IntoIterator for &'a ValidationErrors {
 
 impl Dialogue {
     /// Checks what the format alone cannot, in one pass over the lines: owners within
-    /// `actor.count`, choice defaults and selection initials and quantity items that are their
+    /// `actor.count`, choice defaults and items and selection initials and quantity items that are their
     /// line's keys, selection
     /// mins within the item count, line ids unique within their node
     /// (`goto` and `lines.<id>` resolve per node), fixed `goto` and `call` targets that exist,
@@ -306,16 +316,34 @@ impl Dialogue {
 
                 match &line.r#type {
                     // A choice's `options.default` must be one of its item keys: those written in
-                    // the file, as an expression's are checked when it is evaluated.
+                    // the file, as an expression's are checked when it is evaluated. So must the
+                    // keys of `options.items`, which may not name an expression's items at all.
                     LineType::Choice(choice) => {
-                        let default = choice.options.as_ref().and_then(|o| o.default.as_ref());
-                        if let Some(default) = default
-                            && let Some(texts) = choice.items.fixed()
-                            && !texts.contains_key(default)
-                        {
-                            report(ValidationErrorKind::ChoiceDefaultNotFound {
-                                default: default.to_string(),
-                            });
+                        let options = choice.options.as_ref();
+                        let conditions = options.and_then(|o| o.items.as_ref());
+                        let Some(texts) = choice.items.fixed() else {
+                            if conditions.is_some() {
+                                report(ValidationErrorKind::ChoiceOptionNamesItemsOfExpression);
+                            }
+                            continue;
+                        };
+                        for key in conditions.into_iter().flat_map(|items| items.keys()) {
+                            if !texts.contains_key(key) {
+                                report(ValidationErrorKind::ChoiceItemNotFound {
+                                    key: key.to_string(),
+                                });
+                            }
+                        }
+                        if let Some(default) = options.and_then(|o| o.default.as_ref()) {
+                            if !texts.contains_key(default) {
+                                report(ValidationErrorKind::ChoiceDefaultNotFound {
+                                    default: default.to_string(),
+                                });
+                            } else if choice.conditions(default).is_some_and(|c| !c.is_empty()) {
+                                report(ValidationErrorKind::ChoiceDefaultConditional {
+                                    default: default.to_string(),
+                                });
+                            }
                         }
                     }
                     // A selection's `options.initial` and `options.quantity.items` must be its

@@ -13,7 +13,9 @@ mod r#return;
 mod selection;
 
 pub use call::{Call, CallArgs, CallTarget, DuplicateCallArgError};
-pub use choice::{Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, Timeout};
+pub use choice::{
+    Choice, ChoiceOptions, ChoiceTexts, EmptyChoiceTextsError, ItemConditions, Timeout,
+};
 pub(in crate::dialogue::line) use confirm::ConfirmLineOptions;
 pub use confirm::{Confirm, ConfirmOptions, ConfirmResponse};
 pub use eval::Eval;

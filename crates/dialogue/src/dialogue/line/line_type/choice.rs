@@ -1,10 +1,12 @@
 mod choice_texts;
 mod duration_as_f64;
 
+use super::super::JsExpression;
 use super::{ItemKey, Items, Message};
 use crate::dialogue::de::strict;
 pub use choice_texts::{ChoiceTexts, EmptyChoiceTextsError};
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -17,6 +19,8 @@ use std::time::Duration;
 ///     sell: { en: Sell }
 ///   options:
 ///     message: { texts: { en: What do you want? } }
+///     items:
+///       sell: { if: bag.length > 0 }
 ///     default: buy
 ///     timeout: 3.5
 /// ```
@@ -40,6 +44,11 @@ impl Choice {
     pub fn message(&self) -> Option<&Message> {
         self.options.as_ref().and_then(|opts| opts.message.as_ref())
     }
+
+    /// The conditions of the item `key` written under `options.items`, if any.
+    pub fn conditions(&self, key: &ItemKey) -> Option<&ItemConditions> {
+        self.options.as_ref()?.items.as_ref()?.get(key)
+    }
 }
 
 /// The `options` of a choice line. Unknown keys are rejected, as the schema does.
@@ -54,8 +63,18 @@ pub struct ChoiceOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub message: Option<Message>,
-    /// The key picked when `timeout` expires; without it, the first choice is picked. It has no
-    /// effect without a `timeout`. It must be one of the item keys: checked by validation, or
+    /// When some items are shown and can be selected, by key. Each key must be one of the item
+    /// keys, checked by validation. It cannot be written for items from an expression, which
+    /// leaves out the items not to show and gives the others their own `enabled`.
+    #[serde(
+        default,
+        deserialize_with = "some_item_conditions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub items: Option<IndexMap<ItemKey, ItemConditions>>,
+    /// The key picked when `timeout` expires; without it, the first choice that can be selected
+    /// is picked. It has no effect without a `timeout`. It must be one of the item keys, and one
+    /// that can always be selected, so without conditions in `items`: checked by validation, or
     /// when the line is reached for items from an expression.
     #[serde(
         default,
@@ -71,6 +90,49 @@ pub struct ChoiceOptions {
         skip_serializing_if = "Option::is_none"
     )]
     pub timeout: Option<Timeout>,
+}
+
+/// `options.items`, as [`strict::some`], each item's conditions included.
+fn some_item_conditions<'de, D>(
+    deserializer: D,
+) -> Result<Option<IndexMap<ItemKey, ItemConditions>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    strict::some_map(
+        deserializer,
+        "items",
+        "write `{}` for an item with no condition",
+    )
+}
+
+/// The conditions of one item in `options.items` of a choice. Each is evaluated when the line is
+/// reached, and must give `true` or `false`, as a line's `if`.
+#[derive(Debug, Default, PartialEq, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemConditions {
+    /// Whether the item is shown: always, if not written. The other condition and the text of an
+    /// item that is not shown are not evaluated.
+    #[serde(
+        default,
+        deserialize_with = "strict::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub r#if: Option<JsExpression>,
+    /// Whether the item, if shown, can be selected: always, if not written.
+    #[serde(
+        default,
+        deserialize_with = "strict::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enabled: Option<JsExpression>,
+}
+
+impl ItemConditions {
+    /// Whether neither condition is written, so that the item can always be selected.
+    pub fn is_empty(&self) -> bool {
+        self.r#if.is_none() && self.enabled.is_none()
+    }
 }
 
 /// How long a choice waits before its default is picked, written as seconds. Zero is allowed

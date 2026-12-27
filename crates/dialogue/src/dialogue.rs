@@ -775,6 +775,44 @@ nodes:
     }
 
     #[test]
+    fn parse_choice_item_conditions() {
+        let choice = |choice: &str, options: &str| {
+            format!("nodes:\n  main:\n  - choice: {choice}\n    options: {{ {options} }}\n")
+                .parse::<Dialogue>()
+        };
+        let kind = |result| only_validation_error(result).kind().clone();
+
+        assert_eq!(
+            kind(choice("[a, b]", "items: { '2': { if: x } }")),
+            ValidationErrorKind::ChoiceItemNotFound { key: "2".into() }
+        );
+        for condition in ["if", "enabled"] {
+            let options = format!("default: '1', items: {{ '1': {{ {condition}: x }} }}");
+            assert_eq!(
+                kind(choice("[a, b]", &options)),
+                ValidationErrorKind::ChoiceDefaultConditional {
+                    default: "1".into()
+                }
+            );
+        }
+        assert_eq!(
+            kind(choice("items", "items: { a: { if: x } }")),
+            ValidationErrorKind::ChoiceOptionNamesItemsOfExpression
+        );
+        // A default with no condition can always be selected, though it is listed.
+        let options = "default: '1', items: { '0': { if: x }, '1': {} }";
+        assert!(choice("[a, b]", options).is_ok());
+
+        let error = choice("[a]", "items: { '0': { if: 'x &&' } }").unwrap_err();
+        assert!(error.to_string().contains("syntax error"), "{error}");
+        let error = choice("[a]", "items: { '0': }").unwrap_err();
+        assert!(
+            (error.to_string()).contains("'items.0' must have a value: write `{}`"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn parse_selection_with_items_of_an_expression_names_no_item() {
         let raw_dialogue =
             "nodes:\n  main:\n  - selection: items\n    options:\n      min: 3\n      max: 1\n";

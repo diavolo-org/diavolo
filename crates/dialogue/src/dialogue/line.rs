@@ -512,7 +512,7 @@ mod tests {
             ),
             (
                 "choice: [Foo]\noptions:\n  timout: 3\n",
-                "options: unknown field `timout`, expected one of `message`, `default`, `timeout` at line 3 column 3",
+                "options: unknown field `timout`, expected one of `message`, `items`, `default`, `timeout` at line 3 column 3",
             ),
             (
                 "choice: [a, 1]\n",
@@ -777,6 +777,10 @@ options:
     texts: This is a choice.
     options:
       speed: 1.0
+  items:
+    '0':
+      if: gold > 10
+      enabled: '!sold'
   default: '1'
   timeout: 10.0
 "#

@@ -1,6 +1,8 @@
 mod evaluated;
 
-pub(crate) use evaluated::{EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts};
+pub(crate) use evaluated::{
+    EvaluatedChoiceItem, EvaluatedChoiceTexts, EvaluatedResponse, EvaluatedTexts,
+};
 
 use super::arg_value::ArgValue;
 use super::clock::Clock;

@@ -19,6 +19,13 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   the events and types they declare, and declaration files (`.dialogue.d.yml`), which only
   declare those for dialogues to share. `Dialogue::load` reads a dialogue with its files. See
   [Imports](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#imports).
+- `diavolo-dialogue`: `options.items` of a `choice`, with which an item is shown only `if` a
+  condition is met, or shown but not `enabled`. Items from an expression can have `enabled`
+  too. See
+  [Conditions of items](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#conditions-of-items).
+- `diavolo`: `ChoiceItem::is_enabled` and `Rejection::DisabledChoice`, for these items.
+- `diavolo-player`: `SelectableList::is_enabled` and `ChoiceItem::is_enabled`, for a host to
+  gray out the items that cannot be selected. The cursor passes over them.
 - `diavolo-dialogue`: `Declarations`, a declaration file, `Dialogue::all_events`, the events of
   a dialogue and of all it imports, and `DECLARATIONS_JSON_SCHEMA`.
 - `diavolo-player`: `RawDialogueData::path` and `RawDialogueData::imported_files`.
@@ -42,7 +49,7 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
   `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
   `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
-  `DialogueParts` has new fields, `events` and `imports`.
+  `DialogueParts` has new fields, `events` and `imports`, and `ChoiceOptions` has `items`.
 - `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
   name, which may be of an import, and so do errors about a called node or a record type.
 - `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a

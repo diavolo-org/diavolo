@@ -11,6 +11,15 @@
 use dialogue::{ItemKey, LangMap};
 use language_tags::LanguageTag;
 
+/// An item of a choice once evaluated, one that is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EvaluatedChoiceItem {
+    pub key: ItemKey,
+    pub texts: EvaluatedTexts,
+    /// Whether it can be selected.
+    pub enabled: bool,
+}
+
 /// [`Texts`](dialogue::Texts) once evaluated. Made by
 /// [`BoaCtx::eval_texts`](super::BoaCtx::eval_texts).
 #[derive(Debug, Clone, PartialEq)]

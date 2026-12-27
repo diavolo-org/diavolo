@@ -20,7 +20,7 @@ use super::visit::{
     ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit,
 };
 use dialogue::{
-    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, Items, LineType, Node, NodeKey, Qualified,
+    CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, Qualified,
     TypeScope,
 };
 use error::ActionError;
@@ -390,17 +390,12 @@ impl Runner {
                 EvaluatedLine::Confirm(texts, response_texts)
             }
             LineType::Choice(choice) => {
-                let choice_texts = match &choice.items {
-                    Items::Fixed(texts) => ctx.eval_choice_texts(texts)?,
-                    Items::Expression(source) => {
-                        eval_items::eval_choice_items(ctx, choice, source)?
-                    }
-                };
+                let items = eval_items::eval_choice_items(ctx, choice)?;
                 let texts = choice
                     .message()
                     .map(|message| ctx.eval_texts(&message.texts))
                     .transpose()?;
-                EvaluatedLine::Choice(choice_texts, texts)
+                EvaluatedLine::Choice(items, texts)
             }
             LineType::Selection(selection) => {
                 let texts = selection
@@ -1432,12 +1427,27 @@ nodes:
             (
                 "'[{ key: \"a\", text: \"A\", max: 1 }]'",
                 "",
-                "item [0] has 'max', which is not one of key, text",
+                "item [0] has 'max', which is not one of key, text, enabled",
             ),
             (
                 "'[{ key: \"a\", text: \"A\" }]'",
                 "      default: b",
                 "have no 'b', which options.default names",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\", enabled: 1 }]'",
+                "",
+                "item [0] 'a' enabled must be a boolean, but it is 1",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\", enabled: false }]'",
+                "",
+                "choice has no item that can be selected",
+            ),
+            (
+                "'[{ key: \"a\", text: \"A\" }, { key: \"b\", text: \"B\", enabled: false }]'",
+                "      default: b",
+                "have 'b' not enabled, which options.default names",
             ),
         ] {
             let options = if options.is_empty() {
@@ -2998,6 +3008,118 @@ nodes:
             runner.dispatch(Action::Advance),
             Ok(Dispatched::Rejected(Rejection::Terminated(0)))
         );
+    }
+
+    /// The items of the choice shown: each key, and whether it is enabled.
+    fn shown_items(runner: &Runner) -> Vec<(&str, bool)> {
+        let choice = runner.view().as_choice().expect("a choice is shown");
+        (choice.items().iter())
+            .map(|item| (item.key().as_str(), item.is_enabled()))
+            .collect()
+    }
+
+    #[test]
+    fn choice_items_are_shown_and_enabled_by_their_conditions_each_visit() {
+        let dialogue: Dialogue = r#"
+params:
+  gold: mut integer
+nodes:
+  main:
+  - id: menu
+    choice:
+      secret: ${nowhere}
+      buy: Buy
+      work: Work
+    options:
+      items:
+        secret: { if: gold > 100, enabled: nowhere }
+        buy: { enabled: gold >= 30 }
+        work: {}
+      timeout: 1.0
+  - eval: gold += 30
+  - goto: menu
+"#
+        .parse()
+        .unwrap();
+        let ctx = DialogueCtx::builder()
+            .args(Some(r#"{"gold": 0}"#))
+            .unwrap()
+            .build();
+        let mut runner = Runner::new(Engine::default(), dialogue, ctx).unwrap();
+        runner.update_view();
+        // Neither the text nor `enabled` of the item that is not shown is evaluated.
+        assert_eq!(shown_items(&runner), [("buy", false), ("work", true)]);
+        let key = |name: &str| -> ItemKey { name.parse().unwrap() };
+        for (item, rejection) in [
+            ("buy", Rejection::DisabledChoice(key("buy"))),
+            ("secret", Rejection::UnknownChoice(key("secret"))),
+        ] {
+            assert_eq!(
+                runner.dispatch(Action::Select(key(item))),
+                Ok(Dispatched::Rejected(rejection))
+            );
+        }
+
+        // Without a default, the timeout picks the first item that can be selected.
+        runner.advance_time(std::time::Duration::from_secs(2));
+        runner.update_view();
+        let choice = runner.view().as_choice().unwrap();
+        assert_eq!(choice.selected(), Some(&key("work")));
+
+        assert_eq!(runner.dispatch(Action::Advance), Ok(Dispatched::Accepted));
+        runner.update_view();
+        assert_eq!(shown_items(&runner), [("buy", true), ("work", true)]);
+        assert_eq!(
+            runner.dispatch(Action::Select(key("buy"))),
+            Ok(Dispatched::Accepted)
+        );
+    }
+
+    #[test]
+    fn a_list_choice_keeps_its_keys_when_an_item_is_not_shown() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - choice: [a, b, c]\n    options:\n      items:\n        '0': { if: 'false' }\n  - exit: Number(prev.selected)\n"
+            .parse()
+            .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.update_view();
+        assert_eq!(shown_items(&runner), [("1", true), ("2", true)]);
+        runner
+            .dispatch(Action::Select("1".parse().unwrap()))
+            .unwrap();
+        assert_eq!(runner.exit_code(), Some(1));
+    }
+
+    #[test]
+    fn choice_item_conditions_are_checked() {
+        for (conditions, expected) in [
+            (
+                "a: { if: '1' }",
+                "choice items.a.if must evaluate to a boolean, but '1' evaluated to 1 (number)",
+            ),
+            (
+                "a: { enabled: undefined }",
+                "choice items.a.enabled must evaluate to a boolean",
+            ),
+            (
+                "a: { if: 'false' }, b: { enabled: 'false' }",
+                "choice has no item that can be selected",
+            ),
+            (
+                "a: { if: 'false' }, b: { if: 'false' }",
+                "choice has no item that can be selected",
+            ),
+        ] {
+            let dialogue: Dialogue = format!(
+                "nodes:\n  main:\n  - choice: {{ a: A, b: B }}\n    options:\n      items: {{ {conditions} }}\n"
+            )
+            .parse()
+            .unwrap_or_else(|error| panic!("{conditions}: {error}"));
+            let error = Runner::new(Engine::default(), dialogue, DialogueCtx::default())
+                .err()
+                .unwrap_or_else(|| panic!("{conditions} should fail"))
+                .to_string();
+            assert!(error.contains(expected), "{conditions}: {error}");
+        }
     }
 
     /// A failure while running on from an action is returned, not taken for a rejection, and
