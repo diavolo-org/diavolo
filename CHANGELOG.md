@@ -12,6 +12,10 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   wait until it is done and gives its result. The events are declared under the new top-level
   key `events`. See
   [Events](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#events).
+- `diavolo-dialogue`: `options.data` of a message, the game's own data about it, such as the
+  voice to play. See
+  [Data for the host](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#data-for-the-host).
+- `diavolo`: `MessageView::data`, which gives it to the game.
 - `diavolo-dialogue`: `input` lines, which ask the player for a text and can limit it by
   length, a regular expression and an expression. See
   [`input`](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#input).
@@ -72,7 +76,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 - Breaking for code that matches every variant: `LineType`, `LineKind`, `DialogueLocation` and
   `ValidationErrorKind` of `diavolo-dialogue`, `View` and `Action` of `diavolo`, `PlayerEvent`,
   `Input` and `Error` of `diavolo-player`, and `DialogueCommand` of `bevy-diavolo` have new ones.
-  `DialogueParts` has new fields, `events` and `imports`, and `ChoiceOptions` has `items`.
+  `DialogueParts` has new fields, `events` and `imports`, `ChoiceOptions` has `items`, and
+  `MessageOptions` has `data`.
 - `diavolo-dialogue`: breaking: `CallTarget::Node` and `ParamType::Record` hold a `Qualified`
   name, which may be of an import, and so do errors about a called node or a record type.
 - `diavolo`: breaking: `RunError::CallTarget` and the errors about the args of a call hold a

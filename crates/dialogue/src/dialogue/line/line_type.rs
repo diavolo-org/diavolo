@@ -30,7 +30,8 @@ pub use input::{
 pub use item_key::{ItemKey, ParseItemKeyError};
 pub use items::Items;
 pub use message::{
-    FontProperties, Listeners, Message, MessageKind, MessageOptions, Owner, TypingSpeedFactor,
+    FontProperties, Listeners, Message, MessageData, MessageKind, MessageOptions, Owner,
+    TypingSpeedFactor,
 };
 pub use r#return::Return;
 pub use selection::{

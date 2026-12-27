@@ -28,10 +28,10 @@ pub use dialogue::line::{
     ConfirmOptions, ConfirmResponse, DuplicateCallArgError, EmptyChoiceTextsError, EventCall, Exit,
     ExitValue, FontProperties, Goto, GotoTarget, GotoValue, Input, InputOptions, InputOptionsError,
     ItemConditions, ItemKey, ItemQuantity, Items, Keyboard, Listeners, MAX_QUANTITY, Message,
-    MessageKind, MessageOptions, Normalization, Owner, ParseGotoTargetError, ParseItemKeyError,
-    ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions, QuantityRange,
-    Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError, Set, SetError,
-    Timeout, TotalQuantity, TypingSpeedFactor,
+    MessageData, MessageKind, MessageOptions, Normalization, Owner, ParseGotoTargetError,
+    ParseItemKeyError, ParsePatternError, Pattern, QuantityBound, QuantityBounds, QuantityOptions,
+    QuantityRange, Return, Selection, SelectionInitial, SelectionOptions, SelectionOptionsError,
+    Set, SetError, Timeout, TotalQuantity, TypingSpeedFactor,
 };
 pub use dialogue::line::{
     JsExpression, Line, LineId, LineIf, LineKind, LineType, ParseJsCodeError, ParseLineIdError,

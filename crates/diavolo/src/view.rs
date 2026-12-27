@@ -142,6 +142,7 @@ impl View {
             message.kind(),
             message.face_tag(),
             text.to_owned(),
+            message.data().cloned(),
             lifecycle,
         )
     }

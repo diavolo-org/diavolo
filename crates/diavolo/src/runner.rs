@@ -3237,6 +3237,39 @@ nodes:
         }
     }
 
+    #[test]
+    fn the_view_has_the_data_of_whichever_message_is_shown() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - message: Hi
+    options: { data: { voice: "${message}" } }
+  - confirm: Hi
+    options: { message: { data: { voice: confirm } } }
+  - choice: [a]
+    options: { message: { texts: Hi, options: { data: { voice: choice } } } }
+  - message: Hi
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let mut voice_then = |action| {
+            runner.dispatch(Action::Skip).unwrap();
+            runner.update_view();
+            let message = runner.view().as_message().unwrap();
+            let voice = message
+                .data()
+                .map(|data| data.get("voice").unwrap().clone());
+            assert!(runner.dispatch(action).unwrap().is_accepted());
+            voice
+        };
+        assert_eq!(voice_then(Action::Advance), Some("${message}".into()));
+        assert_eq!(voice_then(Action::Confirm(true)), Some("confirm".into()));
+        let select = Action::Select("0".parse().unwrap());
+        assert_eq!(voice_then(select), Some("choice".into()));
+        assert_eq!(voice_then(Action::Advance), None);
+    }
+
     /// A failure while running on from an action is returned, not taken for a rejection, and
     /// the dialogue goes no further.
     #[test]
