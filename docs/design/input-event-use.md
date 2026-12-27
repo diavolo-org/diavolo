@@ -7,7 +7,7 @@ Status: draft, nothing here is implemented. Once it is, the
 |---|---|---|
 | [`emit` and `await`](#emit-and-await) | Asking the game to do something, and waiting for it or not | two lines, and a top-level `events` |
 | [`input`](#input) | Asking the player for a text | a line |
-| [`imports`](#imports) | Calling nodes of other files | a top-level key, and `call` |
+| [`imports`](#imports) | Calling nodes of other files, and sharing declarations of events and types | a top-level key, and `<import>.<name>` |
 
 All three only add to the format: files without them read as before.
 
@@ -62,7 +62,8 @@ Both send any event. What comes after differs:
 | `emit` | goes on at once | goes on at once, whatever the result will be |
 | `await` | waits until it is done | waits for the result |
 
-- **The value** is a declared name, not a template. `args` is as a `call`'s.
+- **The value** is a declared name, or that of an [imported](#imports) file
+  (`game.shake_screen`), and not a template. `args` is as a `call`'s.
 - **While it waits**, the view is one of its own (`View::Await`), without the message shown before:
   a host that wants to keep that on screen does so itself. The dialogue's time goes on, and the
   player's inputs are rejected.
@@ -286,14 +287,21 @@ Each can be added later without breaking files:
 
 ## `imports`
 
+Calls nodes of other files, and shares declarations of events and types between files.
+
 ```yaml
 # intro.dialogue.yml
 imports:
+  game: ./game.dialogue.d.yml
   shop: ./common/shop.dialogue.yml
 params:
   gold: mut integer
+  quests: list<game.Quest>
 nodes:
   main:
+  - emit: game.shake_screen
+    args:
+      strength: '0.5'
   - id: bought
     call: shop.buy
     args:
@@ -302,21 +310,63 @@ nodes:
 ```
 
 - **A top-level key, not a line**: which files a dialogue needs is then known when it is read, and
-  so are their nodes and params. Nothing is loaded in the middle of a dialogue.
-- **`call: <name>.<node>`** calls a node of the file. `.` cannot be in a node name, so nothing
-  written today changes meaning. `goto` stays within a node.
-- **Every node can be called, `main` too**. An imported file is a whole dialogue, which can
-  be played and checked alone.
-- **Isolated**: an imported node sees its own `params`, `lines` and `types`, and nothing of the caller's.
-  What it needs is given as `args`, and what it decides comes back with `return`. A file with
-  top-level `params` therefore cannot be imported, which is an error when it is read. Nor can an
-  imported node change the importing file's `mut` params.
-- **Actors are shared**: `owner: 1` is the same actor in both files. The imported file's
-  `actor.count` must not be above the importing one's.
-- **Events are shared**: an imported file declares those it sends. The host sees the declarations of all
-  files, and two with one name must be the same.
+  so is what they declare. Nothing is loaded in the middle of a dialogue.
+- **`<import>.<name>`** is a node in `call`, an event in `emit` and `await`, and a record type
+  wherever a type is written. `.` cannot be in a name, so nothing written today changes meaning.
+  `goto` stays within a node.
+- **Only what a file declares itself** can be reached through it, not what it imports: a file that
+  needs `game.Quest` imports `game`.
 - **Imported files can import others**, by paths relative to themselves. A cycle is an error.
 - **Paths** are relative, with `/`, and need the extension. How one is read is up to the host.
+
+### Nodes
+
+- **Every node can be called, `main` too**. An imported dialogue file is a whole dialogue, which can
+  be played and checked alone.
+- **Isolated**: an imported node sees its own `params`, `lines` and `types`, and nothing of the
+  caller's. What it needs is given as `args`, and what it decides comes back with `return`. Nor can
+  it change the importing file's `mut` params.
+- **A dialogue file with top-level `params` cannot be imported**, which is an error when it is read:
+  nobody would give them their values.
+- **Actors are shared**: `owner: 1` is the same actor in both files. The imported file's
+  `actor.count` must not be above the importing one's.
+
+### Events
+
+The host sees an event by the name it is declared with (`shake_screen`), whatever the import is
+called in each file. Events of one name declared in several files must therefore be the same, once
+their types are resolved. The host can list the events of a dialogue and of all it imports.
+
+### Declaration files
+
+A file that only declares, as TypeScript's `.d.ts` files do. It is named `<name>.dialogue.d.yml`:
+
+```yaml
+# game.dialogue.d.yml
+types:
+  Quest:
+    id: string
+    title: string
+events:
+  shake_screen:
+    params:
+      strength: number
+  start_quest:
+    params:
+      quest: Quest
+```
+
+- **It has** `types`, `events` and `imports`, each optional, besides `$schema`, `version` and
+  `name`. Any other key (`nodes`, `params`, `actor`) is an error.
+- **It imports only other declaration files**: declarations do not depend on a dialogue.
+- **It cannot be played**, and says so when it is tried. A dialogue file still needs `nodes.main`.
+- **It has a JSON Schema of its own**, which an editor picks by the file name. `*.dialogue.yml` does
+  not match `game.dialogue.d.yml`, so the two are not mistaken for each other.
+- **The parser does not look at the name**, as for dialogue files: an imported file without `nodes`
+  is read as a declaration file.
+
+It is for what several dialogues share. An event or type of one dialogue is declared in that
+dialogue, and can still be imported from there.
 
 ### Host
 
@@ -324,9 +374,10 @@ The crates do not read files themselves, and still do not:
 
 - `diavolo-dialogue`: `Dialogue::from_yaml` refuses a file with `imports`.
   `Dialogue::load(path, read)` calls `read` for each file, and names the file in every error.
+  `Declarations` is a declaration file, for a game that checks its events against one.
 - `diavolo-player`: `RawDialogueData` also takes the imported files, by path.
-- `bevy-diavolo`: the loader loads them as dependencies of the asset.
-- `diavolo play` reads them from disk.
+- `bevy-diavolo`: the loader loads them as dependencies of the asset, `.dialogue.d.yml` included.
+- `diavolo play` reads them from disk, and `diavolo schema --declarations` prints the other schema.
 
 ## Order of work
 
@@ -337,7 +388,13 @@ The crates do not read files themselves, and still do not:
 
 ## Decided
 
-- **Events must be declared.** It costs a few lines per file, and finds mistakes early.
+- **Events must be declared.** It finds mistakes early. Files that send the same events import one
+  declaration instead of each repeating it.
+- **Declaration files are a kind of their own**, rather than dialogue files without `nodes`: a
+  dialogue file can then always be played, and one that lacks `main` is still a mistake. The name
+  follows TypeScript's `.d.ts`.
+- **An imported event is written with its import's name**, so that the line shows where it is
+  declared, and importing another file cannot make two names clash.
 - **The lines are `emit` and `await`, not `event`**: lines that do something are verbs, as `eval`,
   `goto` and `call` are, and they are not mistaken for the top-level `events`.
 - **Two lines, rather than one with a `wait` option**: the line shows whether it waits, there is no
