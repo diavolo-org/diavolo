@@ -154,6 +154,22 @@ impl VisitLog {
         self.line_visits(cursor)?.shown_visit(frame)
     }
 
+    /// The index of the latest visit to the choice at `cursor` that `frame` can see.
+    pub(crate) fn latest_choice_index(&self, cursor: &Cursor, frame: FrameId) -> Option<usize> {
+        match self.line_visits(cursor)? {
+            LineVisits::Choice(visits) => visits.latest_index(frame),
+            _ => None,
+        }
+    }
+
+    /// The visit with index `visit_index` to the choice at `cursor`.
+    pub(crate) fn choice_visit(&self, cursor: &Cursor, visit_index: usize) -> Option<&ChoiceVisit> {
+        match self.line_visits(cursor)? {
+            LineVisits::Choice(visits) => visits.get(visit_index),
+            _ => None,
+        }
+    }
+
     fn line_visits(&self, cursor: &Cursor) -> Option<&LineVisits> {
         let index = cursor.line_position.index()?;
         self.get(&cursor.node)
@@ -372,6 +388,13 @@ impl<T: Visit> VisitsOf<T> {
         self.latest_index(frame).map(|index| &self.visits[index])
     }
 
+    /// The index of the latest visit that `frame` can see; see [`latest`](Self::latest).
+    pub(crate) fn latest_index(&self, frame: FrameId) -> Option<usize> {
+        self.frames
+            .iter()
+            .rposition(|&visit_frame| visit_frame <= frame)
+    }
+
     /// The latest visit that `frame` can see; see [`latest`](Self::latest).
     pub(crate) fn latest_mut(&mut self, frame: FrameId) -> Option<&mut T> {
         self.latest_index(frame)
@@ -384,12 +407,6 @@ impl<T: Visit> VisitsOf<T> {
             .iter()
             .filter(|&&visit_frame| visit_frame == frame)
             .count()
-    }
-
-    fn latest_index(&self, frame: FrameId) -> Option<usize> {
-        self.frames
-            .iter()
-            .rposition(|&visit_frame| visit_frame <= frame)
     }
 }
 

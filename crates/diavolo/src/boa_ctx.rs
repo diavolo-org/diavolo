@@ -6,7 +6,7 @@ pub(crate) use evaluated::{
 
 use super::arg_value::ArgValue;
 use super::clock::Clock;
-use super::data::Data;
+use super::data::{Data, Evaluating};
 use super::engine::Engine;
 use super::files::FileId;
 use super::visit::EventVisit;
@@ -580,28 +580,32 @@ impl BoaCtx {
                             ];
                             for (name, visited_count) in entered_counts {
                                 let key = js_string!(name);
-                                if data.evaluating_if {
-                                    // The `if` decides whether the line is entered at all, so
-                                    // nothing has been entered yet: reading the count is an
-                                    // error.
-                                    line_obj.define_property_or_throw(
-                                        key,
-                                        PropertyDescriptor::builder()
-                                            .get(
-                                                Self::not_in_if_getter(name)
-                                                    .to_js_function(context.realm()),
-                                            )
-                                            .enumerable(true)
-                                            .configurable(false)
-                                            .build(),
-                                        context,
-                                    )?;
-                                } else {
-                                    // JS runs only while a line is evaluated, before its visit
-                                    // is recorded, so the line being entered counts that visit
-                                    // itself.
-                                    line_obj.set(key, visited_count + 1, true, context)?;
-                                }
+                                let entered_count = match data.evaluating {
+                                    Evaluating::If => {
+                                        // The `if` decides whether the line is entered at all, so
+                                        // nothing has been entered yet: reading the count is an
+                                        // error.
+                                        line_obj.define_property_or_throw(
+                                            key,
+                                            PropertyDescriptor::builder()
+                                                .get(
+                                                    Self::not_in_if_getter(name)
+                                                        .to_js_function(context.realm()),
+                                                )
+                                                .enumerable(true)
+                                                .configurable(false)
+                                                .build(),
+                                            context,
+                                        )?;
+                                        continue;
+                                    }
+                                    // The visit is recorded once the line is evaluated, so the
+                                    // line being entered counts that visit itself.
+                                    Evaluating::Line => visited_count + 1,
+                                    // The visit is among the recorded ones.
+                                    Evaluating::Answered => visited_count,
+                                };
+                                line_obj.set(key, entered_count, true, context)?;
                             }
                         }
 

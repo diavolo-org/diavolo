@@ -20,9 +20,23 @@ impl Widget for &mut App {
         let message = (view.and_then(|v| v.as_message()))
             .map(|m| to_terminal_text(m.marked_text(), m.visible_str().len()));
 
+        // What was selected of each choice that stays under what is shown.
+        let path: Vec<&str> = (self.player.layers().iter())
+            .filter_map(|layer| Some(layer.item(layer.selected()?)?.text()))
+            .collect();
+        let path = path.join(" > ");
+
         let answer_lines = self.answer_lines();
-        let [name_area, dialogue_area, answer_area, log_area, help_area] = Layout::vertical(
+        let [
+            path_area,
+            name_area,
+            dialogue_area,
+            answer_area,
+            log_area,
+            help_area,
+        ] = Layout::vertical(
             [
+                Constraint::Length(if path.is_empty() { 0 } else { 3 }),
                 Constraint::Length(if has_message { 3 } else { 0 }),
                 Constraint::Length(5),
                 Constraint::Length(answer_lines.as_ref().map_or(0, |l| l.len() as u16 + 2)),
@@ -44,6 +58,10 @@ impl Widget for &mut App {
 
         self.render_log(log_area, buf);
         self.render_help(help_area, buf);
+
+        if !path.is_empty() {
+            App::render_path(path_area, &path, buf);
+        }
 
         if let Some(name) = &name {
             self.render_name(name_area, name, buf);
@@ -75,6 +93,14 @@ impl App {
             .title("Name");
         let paragraph = Paragraph::new(name).wrap(Wrap { trim: true });
         Widget::render(paragraph.block(block), area, buf);
+    }
+
+    fn render_path(area: Rect, path: &str, buf: &mut Buffer) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .title_alignment(Alignment::Left)
+            .title("Open choices");
+        Widget::render(Paragraph::new(path).block(block), area, buf);
     }
 
     fn render_message(&self, area: Rect, message: Text<'_>, buf: &mut Buffer) {
@@ -240,7 +266,7 @@ impl App {
         } else if self.answer.is_some() {
             "Esc: quit | Enter: submit the answer | Backspace: delete | Up/Down: pick a suggestion"
         } else {
-            "q/Esc: quit | Enter: advance/confirm | Up/Down: select | Tab: skip | f: fast-forward | p: pause/resume | r: restart"
+            "q/Esc: quit | Enter: advance/confirm | Up/Down: select | Tab: skip | Backspace: back | f: fast-forward | p: pause/resume | r: restart"
         };
         let text = text.dark_gray();
         let paragraph = Paragraph::new(text).wrap(Wrap { trim: true });

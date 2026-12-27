@@ -1,5 +1,5 @@
 use super::args_state::ArgsState;
-use super::call_stack::{CallParams, CallSite, CallStack};
+use super::call_stack::{CallParams, CallSite, CallStack, Caller};
 use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
 use super::events::{EvaluatedEvent, EventsState, Output};
@@ -23,8 +23,22 @@ pub(crate) struct Data {
     pub(crate) args: ArgsState,
     pub(crate) events: EventsState,
     pub(crate) clock: Clock,
-    /// Whether a line's `if` is being evaluated: the line has not been entered yet.
-    pub(crate) evaluating_if: bool,
+    /// What of the current line JavaScript is evaluated for.
+    pub(crate) evaluating: Evaluating,
+}
+
+/// What of the current line is evaluated, which tells whether the line has been entered and
+/// whether its visit is recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Evaluating {
+    /// Its `if`: the line has not been entered yet.
+    If,
+    /// The line itself: it is being entered, and its visit is recorded afterwards.
+    #[default]
+    Line,
+    /// What is evaluated on the player's answer, its `valid` or the args a choice's item calls
+    /// a node with: its visit is recorded already.
+    Answered,
 }
 
 /// A dialogue with no actor nor arg, started at the Unix epoch.
@@ -46,7 +60,7 @@ impl Data {
             args: ArgsState::default(),
             events: EventsState::default(),
             clock,
-            evaluating_if: false,
+            evaluating: Evaluating::default(),
         }
     }
 
@@ -65,16 +79,18 @@ impl Data {
         Ok(self.enter(NodeId::main(), None, CallParams::new(), files)?)
     }
 
-    /// Calls `target` with `params` from the current `call` line, whose visit has index
+    /// Calls `target` with `params` from the current line, a `caller` whose visit has index
     /// `visit_index`.
     pub(crate) fn call(
         &mut self,
+        caller: Caller,
         target: NodeId,
         params: CallParams,
         visit_index: usize,
         files: &Files,
     ) -> Result<(), RunError> {
         let call_site = CallSite {
+            caller,
             cursor: self.call_stack.cursor().clone(),
             visit_index,
         };
@@ -94,22 +110,25 @@ impl Data {
         Ok(())
     }
 
-    /// Ends the current call, giving `value` to the `call` visit that made it.
-    pub(crate) fn ret(&mut self, value: JsValue) {
+    /// Ends the current call, giving `value` to the visit that made it if that is to a `call`
+    /// line. Returns what kind of line made it, `None` for `main` started by the runner.
+    pub(crate) fn ret(&mut self, value: JsValue) -> Option<Caller> {
         let frame = self
             .call_stack
             .pop()
             .expect("A node should be running to return from");
         // `main` started by the runner has no caller to return to.
-        let Some(call_site) = frame.call_site else {
-            return;
-        };
+        let call_site = frame.call_site?;
+        if call_site.caller == Caller::Choice {
+            return Some(Caller::Choice);
+        }
         let now = self.clock.now();
         self.visit_log
             .visits_mut::<CallVisit>(&call_site.cursor)
             .and_then(|states| states.get_mut(call_site.visit_index))
             .expect("The call site should be a visit of a call line")
             .ret(value, now);
+        Some(Caller::Call)
     }
 
     pub(crate) fn exit(&mut self, code: u8) {

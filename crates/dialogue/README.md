@@ -619,8 +619,9 @@ An item key is always a string, also in expressions. For a list choice, compare 
 |---|---|
 | `options.message` | A message shown with the choices. Its text goes under `texts` (not `message`); it accepts `owner` and the same `options` as a [`message`](#message) line. |
 | `options.items` | When some items are shown and can be selected. See [Conditions of items](#conditions-of-items). |
+| `options.call`, `options.args` | A node to call when an item is selected, over which the choice stays. See [Menus](#menus). |
 | `options.default` | Item key selected when the timeout expires. Must be one of the item keys, without a condition in `options.items`. Without it, the first item that can be selected is. |
-| `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. |
+| `options.timeout` | Seconds (a non-negative number), counted from when `options.message` is completed (typed out or skipped), or from when the line is reached without one. A choice that calls nodes cannot have it. |
 
 The selected key is available as `lines.<id>.selected`.
 
@@ -651,6 +652,55 @@ The selected key is available as `lines.<id>.selected`.
 - At least one item must be left that can be selected, or the dialogue stops with an error. An item with no condition, such as `leave`, makes sure of it.
 - The item of `options.default` must have no condition, as it has to be there to be picked.
 
+#### Menus
+
+An item can call a node: the choice then stays under what the node shows, and the player comes back to it. Choices called so open over each other, as the menus of a shop do:
+
+```yaml
+params:
+  gold: mut integer
+nodes:
+  main:
+  - choice:
+      buy: Buy
+      talk: Talk
+      leave: Leave
+    options:
+      items:
+        buy: { call: goods }
+        talk: { call: talk }
+  - message: Come again!
+
+  goods:
+  - choice:
+      herb: Herb (10G)
+      potion: Potion (50G)
+    options:
+      call: sure
+      args:
+        item: self.selected
+        price: '({ herb: 10, potion: 50 })[self.selected]'
+
+  sure:
+    params: { item: string, price: integer }
+    lines:
+    - confirm: Buy the ${params.item}?
+    - if: prev.approved && gold >= params.price
+      set: { gold: gold - params.price }
+
+  talk:
+  - message: Nice weather today.
+```
+
+`options.call` is for every item, and `call` of an item in `options.items` for that one instead. Each is written, with its `args`, as a [`call`](#call) line's. An item with neither, such as `leave`, closes the choice, and the dialogue goes on to the next line. Where the others have `options.call`, write `call: false` for such an item.
+
+- The dialogue goes back to the choice when the node ends, by `return` or by reaching its last line, and when the player cancels, wherever the node, or one it called, is then. What the node did stays done: canceling undoes no `set`.
+- The player cannot cancel while an [`await`](#emit-and-await) waits.
+- Going back reaches the line again, as a `goto` would: `visited_count` goes up, and the line's `if`, its items and their conditions are evaluated again, so an item can no longer be `enabled` once the gold is spent. If the line's `if` is now `false`, the dialogue goes on to the next line, by which a node can close the choice that called it. Only `options.message` is not typed again: all of it is shown at once.
+- `args`, and a template in `call`, are evaluated once the item is selected, so `self.selected` is its key.
+- What the node returns is not used.
+- The choice cannot have a `timeout`, which would start again each time the player comes back.
+
 #### Choices from an expression
 
 When the choices are not known until the line is reached, such as the quests open now, `choice` may be a string: a JavaScript expression evaluated each time the line is reached, which gives an array of choices. Quote it, as YAML would read `: ` in it as a key.
@@ -663,9 +713,9 @@ When the choices are not known until the line is reached, such as the quests ope
     timeout: 10.0
 ```
 
-Each choice is an object with a `key` and a `text`, as a [selection's items from an expression](#items-from-an-expression) are, and optionally `enabled`: a boolean, `false` for one that is shown but cannot be selected. It has no other property. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item that can be selected, and `options.default`, if written, must be the key of such a one.
+Each choice is an object with a `key` and a `text`, as a [selection's items from an expression](#items-from-an-expression) are, and optionally `enabled`: a boolean, `false` for one that is shown but cannot be selected. With `options.call`, it can also have `call`: a boolean, `false` for one that goes on to the next line instead (see [Menus](#menus)). It has no other property. They are checked then, and a wrong one stops the dialogue with an error saying which. A choice needs at least one item that can be selected, and `options.default`, if written, must be the key of such a one.
 
-`options.items` cannot be written with it: leave out the items not to show, and give the others `enabled`.
+`options.items` cannot be written with it: leave out the items not to show, and give the others `enabled`. To call a different node for each, give `options.call` a template, such as `${self.selected}`.
 
 ### `selection`
 
@@ -1025,7 +1075,7 @@ Waits for some seconds, then goes on by itself: for a pause between two messages
 
 - The value is a number of seconds, at least `0.001`.
 - It is the dialogue's time, as a choice's `timeout` is: it stops while the game is paused.
-- No message is shown meanwhile, and what the player does has no effect, but for fast-forward, which shortens the wait as it does typing.
+- No message is shown meanwhile, and what the player does has no effect, but for fast-forward, which shortens the wait as it does typing, and for canceling back to a [menu](#menus).
 - To wait until the game has done something, however long that takes, use [`await`](#emit-and-await).
 
 ### `return`
@@ -1055,8 +1105,8 @@ JavaScript is evaluated in these places:
 
 | Where | How |
 |---|---|
-| Texts, `goto`, `call` | Template literal: `${...}` is replaced |
-| `if` (of a line, or of a choice's item), `enabled`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call`, `emit` and `await` | The whole value is one JavaScript expression |
+| Texts, `goto`, `call` (also of a choice) | Template literal: `${...}` is replaced |
+| `if` (of a line, or of a choice's item), `enabled`, `set` (strings), `compute`, `return`, `exit` (string), `args` of `call` (also of a choice), `emit` and `await` | The whole value is one JavaScript expression |
 
 An expression is evaluated as one, as if in parentheses: `{a: 1}` is an object, not a block, and statements such as `let a = 1; a` are not allowed. None of them may be empty or hold a bidirectional control as written (U+202A to U+202E, U+2066 to U+2069; in a string, write one as an escape such as `\u2067`), and every one is checked for syntax errors when the dialogue is parsed, with the same parser the engine runs it with (Boa), not when the line is reached.
 
@@ -1089,7 +1139,7 @@ Each line object has:
 | `visited` | all | Whether the line has been visited. |
 | `visited_count` | all | Number of visits. |
 | `visited_in_call` / `visited_count_in_call` | all | The same, counting only the current call's own visits: not those of an earlier call of the node, nor of its nested calls when it calls itself. |
-| `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
+| `entered_count` / `entered_count_in_call` | `self` only | Number of times the line has been entered, this time included: `visited_count + 1` / `visited_count_in_call + 1`, or the same as them in the line's `options.valid` and in the args a choice's item calls a node with, where they count this time already. Not on `lines[...]`, `prev` or `next`. Reading them in the line's `if` is an error, since the line has not been entered yet: use `visited_count` / `visited_count_in_call` there. |
 | `selected` | `choice` | Selected item key, a string (`"0"` for the first item of a list choice). |
 | `selected_at` | `choice` | `Temporal.Instant` of the selection. |
 | `selected` | `selection` | Committed keys, an array of strings in the order the items are written. |
@@ -1143,11 +1193,12 @@ Parsing fails when:
 - A system message (`options.kind: system`) has an `owner`.
 - A choice's `options.default` is not one of its item keys, or has a condition in `options.items`.
 - A choice's `options.items` names a key that is not an item, or is written though the items come from an expression.
+- A choice, or an item in its `options.items`, has `args` without a `call` beside it, or a choice has both a `timeout` and a `call`, its own or an item's.
 - Two lines in the same node have the same `id` (the same `id` in different nodes is fine).
 - `options.timeout` is negative or too large, or `wait` is less than `0.001` or too large.
 - A `goto` value is neither an index, a line id nor a template.
 - A `goto` with a fixed index or id names no line of its node.
-- A `call` value that is not a template names no node, or is empty.
+- A `call` value, of a line or of a choice, that is not a template names no node, or is empty.
 - A `call` value that is not a template gives an arg that is not a param of the node, or gives no arg for one of them.
 - A text (in a message, choice, response, `goto` or `call`) is not the body of a valid template literal, or holds a character it may not; see [Texts](#texts).
 - A [tag](#tags) is unknown, is not closed or not in order, is in one of the same name, lacks an attribute, has one it does not know or a wrong value, or is a `pause` outside a message.
@@ -1187,7 +1238,7 @@ The schemas check structure only. Whatever they reject, the parser rejects too; 
 - Two lines in the same node have the same `id`.
 - A key is written twice in the same map (a param, an arg, a node, an item key, a language, an option, ...), a field is declared twice (`due` and `due?`), a language is given under two spellings (`en` and `EN`, or `he` and `iw`), or a language tag is not well-formed.
 - A `goto` with a fixed index or id names no line of its node, or a `goto` or `call` text with no `${...}` is no target once its escapes are resolved (`'a\x2Db'` is `a-b`).
-- A `call` value that is not a template names no node, or gives `args` that do not match its params.
+- A `call` value, of a line or of a choice, that is not a template names no node, or gives `args` that do not match its params.
 - An `emit` or an `await` names an event not declared under `events`, or gives `args` that do not match its params.
 - A text is not the body of a valid template literal, or holds a control character from an escape (`\0`), or has a wrong [tag](#tags) or an undeclared kind of emphasis.
 - A `set` sets the same thing twice or both a value and something in it, or something that its param's type does not have or that is not `mut`.

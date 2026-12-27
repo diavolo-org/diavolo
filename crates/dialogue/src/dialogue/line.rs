@@ -232,10 +232,10 @@ where
             },
             options: None,
         }),
-        LineKind::Choice => LineType::Choice(Choice {
+        LineKind::Choice => LineType::Choice(Box::new(Choice {
             items: map.next_value()?,
             options: None,
-        }),
+        })),
         LineKind::Selection => LineType::Selection(Box::new(Selection {
             items: map.next_value()?,
             options: None,
@@ -486,7 +486,7 @@ mod tests {
             ),
             (
                 "choice: [Foo]\noptions:\n  timout: 3\n",
-                "options: unknown field `timout`, expected one of `message`, `items`, `default`, `timeout` at line 3 column 3",
+                "options: unknown field `timout`, expected one of `message`, `items`, `call`, `args`, `default`, `timeout` at line 3 column 3",
             ),
             (
                 "choice: [a, 1]\n",
@@ -772,6 +772,47 @@ options:
             Some(Duration::from_secs(10))
         );
         assert!(options.message.is_some());
+    }
+
+    #[test]
+    fn choice_calls_round_trip() {
+        let yaml = r#"
+choice:
+  a: A
+  b: B
+  c: C
+options:
+  items:
+    b:
+      enabled: gold > 1
+      call: other
+      args:
+        n: 1.0
+    c:
+      call: false
+  call: ${self.selected}
+  args:
+    key: self.selected
+"#
+        .trim_start();
+        assert_round_trip(yaml);
+
+        let LineType::Choice(choice) = parse(yaml).r#type else {
+            panic!("not a choice line");
+        };
+        let target = |key: &str| {
+            let call = choice.call(&key.parse().unwrap());
+            call.map(|call| call.target.to_string())
+        };
+        assert_eq!(target("a").as_deref(), Some("${self.selected}"));
+        assert_eq!(target("b").as_deref(), Some("other"));
+        assert_eq!(target("c"), None);
+        assert_eq!(choice.calls().count(), 2);
+
+        // Also when `options` comes first, and so is buffered.
+        let first = "options:\n  call: a\n  items: { '0': { call: false } }\nchoice: [A, B]\n";
+        let last = "choice: [A, B]\noptions:\n  call: a\n  items: { '0': { call: false } }\n";
+        assert_eq!(parse(first), parse(last));
     }
 
     #[test]
