@@ -7,7 +7,7 @@ Status: draft, nothing here is implemented. Once it is, the
 |---|---|---|
 | [`event`](#event) | Telling the game that something happens, and optionally waiting for its result | a line, and a top-level `events` |
 | [`input`](#input) | Asking the player for a text | a line |
-| [`uses`](#uses) | Calling nodes of other files | a top-level key, and `call` |
+| [`imports`](#imports) | Calling nodes of other files | a top-level key, and `call` |
 
 All three only add to the format: files without them read as before.
 
@@ -77,15 +77,28 @@ every change of one input, so the changes made before an event have to be sent b
 
 - **The value** is the question, a message as `confirm`'s is, with `owner` and `options.message`.
 - **The answer** is a string, read as `lines.<id>.value`. Numbers are for `selection`, which knows
-  their range; others can be converted (`Number(lines.age.value)`) and checked with `valid`.
+  their range; others can be converted (`Number(lines.age.value)`) and checked with `pattern` or `valid`.
 - **The host edits the text**, with its own text field and input method, and submits the whole.
   The runner does not see it before that.
 - **`initial`** is what the field starts with: a text, so per language and with `${...}`.
 - **`min_length`, `max_length`** count characters as the player sees them (grapheme clusters), 0 and
   unlimited by default. The view gives them, so that the host can limit its field.
-- **`valid`** is as a selection's: `self.value` is what is about to be submitted, and `false` keeps
-  the question open.
+- **`pattern`** is a JavaScript regular expression that the whole answer has to match, as in HTML's
+  `pattern`: `'[0-9]{4}'` takes four digits and nothing around them. It is matched with the `v`
+  flag, and a syntax error in it is an error when the file is read.
+- **`enum`** lists the only answers taken, compared exactly: `[north, south]`. The host may offer
+  them as completions. It cannot be written with `pattern`, and each entry is written once and
+  within `min_length` and `max_length`.
+- **`valid`** is as a selection's, for what the others cannot say: `self.value` is what is about to
+  be submitted, and `false` refuses it.
+- **An answer that is refused** keeps the question open. The lengths are checked first, then
+  `pattern` or `enum`, then `valid`, and the view says which one refused it, so that the host can
+  tell the player.
 - **Line breaks** and control characters are refused.
+
+These limit what can be answered at all. They are not for telling a right answer from a wrong one:
+to let the player get a riddle wrong, take any text and look at it in a later line's `if`. And when
+the player is to see the answers and pick one, that is a `choice`.
 
 ### Host
 
@@ -93,11 +106,11 @@ every change of one input, so the changes made before an event have to be sent b
 `bevy-diavolo` gives nothing for it, since only the host has the text. Its keyboard bindings must
 not take Space and Enter from the field meanwhile.
 
-## `uses`
+## `imports`
 
 ```yaml
 # intro.dialogue.yml
-uses:
+imports:
   shop: ./common/shop.dialogue.yml
 params:
   gold: mut integer
@@ -114,25 +127,26 @@ nodes:
   so are their nodes and params. Nothing is loaded in the middle of a dialogue.
 - **`call: <name>.<node>`** calls a node of the file. `.` cannot be in a node name, so nothing
   written today changes meaning. `goto` stays within a node.
-- **Every node can be called, `main` too**. A used file is a whole dialogue, which can be
-  played and checked alone.
-- **Isolated**: a used node sees its own `params`, `lines` and `types`, and nothing of the caller's.
+- **Every node can be called, `main` too**. An imported file is a whole dialogue, which can
+  be played and checked alone.
+- **Isolated**: an imported node sees its own `params`, `lines` and `types`, and nothing of the caller's.
   What it needs is given as `args`, and what it decides comes back with `return`. A file with
-  top-level `params` therefore cannot be used, which is an error when it is read.
-- **Actors are shared**: `owner: 1` is the same actor in both files. The used file's `actor.count`
-  must not be above the user's.
-- **Events are shared**: a used file declares those it sends. The host sees the declarations of all
+  top-level `params` therefore cannot be imported, which is an error when it is read. Nor can an
+  imported node change the importing file's `mut` params.
+- **Actors are shared**: `owner: 1` is the same actor in both files. The imported file's
+  `actor.count` must not be above the importing one's.
+- **Events are shared**: an imported file declares those it sends. The host sees the declarations of all
   files, and two with one name must be the same.
-- **Used files can use others**, by paths relative to themselves. A cycle is an error.
+- **Imported files can import others**, by paths relative to themselves. A cycle is an error.
 - **Paths** are relative, with `/`, and need the extension. How one is read is up to the host.
 
 ### Host
 
 The crates do not read files themselves, and still do not:
 
-- `diavolo-dialogue`: `Dialogue::from_yaml` refuses a file with `uses`.
+- `diavolo-dialogue`: `Dialogue::from_yaml` refuses a file with `imports`.
   `Dialogue::load(path, read)` calls `read` for each file, and names the file in every error.
-- `diavolo-player`: `RawDialogueData` also takes the used files, by path.
+- `diavolo-player`: `RawDialogueData` also takes the imported files, by path.
 - `bevy-diavolo`: the loader loads them as dependencies of the asset.
 - `diavolo play` reads them from disk.
 
@@ -140,13 +154,15 @@ The crates do not read files themselves, and still do not:
 
 1. `event`: the most use, and `returns` settles how a dialogue waits for the host.
 2. `input`: waits in the same way, for the player.
-3. `uses`: needs nothing of the others but the rule for `events`, and changes loading in every
+3. `imports`: needs nothing of the others but the rule for `events`, and changes loading in every
    crate.
 
-## Open questions
+## Decided
 
-1. Must events be declared? It costs a few lines per file, and finds mistakes early.
-2. Should a used node be able to change the user's `mut` params? Isolated, a shop has to return what
-   the caller then subtracts. Letting `uses` map params (`with: { gold: gold }`) could be added
-   later without breaking files.
-3. Is a text enough for `input`?
+- **Events must be declared.** It costs a few lines per file, and finds mistakes early.
+- **An imported node cannot change the importing file's `mut` params.** A shop returns what the
+  caller then subtracts. Letting `imports` map params could be added later without breaking files.
+- **The answer to an `input` is always a string.**
+- **`imports`, not `uses`**: the file is named at the top and its nodes called by that name, as
+  imports are in most languages. `uses` suggests GitHub Actions' key, which runs what it names. It
+  is also a plural noun, like `types`, `params`, `events` and `nodes`.
