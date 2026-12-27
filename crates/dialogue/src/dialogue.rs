@@ -2,6 +2,7 @@ pub(crate) mod actor_info;
 mod de;
 pub(crate) mod declarations;
 pub(crate) mod dialogue_name;
+pub(crate) mod emphases;
 pub(crate) mod events;
 pub(crate) mod format_version;
 pub(crate) mod hidden_char;
@@ -27,6 +28,7 @@ pub use validate_impl::{SourcePosition, ValidationError, ValidationErrorKind, Va
 use actor_info::{ActorCount, ActorInfo};
 use de::strict;
 use dialogue_name::DialogueName;
+use emphases::{Emphases, EmphasisName};
 use events::{Event, EventName, Events};
 use format_version::{FormatVersion, UnsupportedVersionError};
 use imports::{DeclaredEvent, Imports};
@@ -101,6 +103,12 @@ pub struct Dialogue {
         skip_serializing_if = "Events::is_empty"
     )]
     events: Events,
+    #[serde(
+        default,
+        deserialize_with = "strict::not_null",
+        skip_serializing_if = "Emphases::is_empty"
+    )]
+    emphases: Emphases,
     nodes: Nodes,
 }
 
@@ -146,6 +154,8 @@ pub struct DialogueParts {
     pub params: Params,
     /// The events the lines send to the host (`events`), in the order they are written.
     pub events: Events,
+    /// The kinds of emphasis the texts use by name (`emphases`), in the order they are written.
+    pub emphases: Emphases,
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
     pub nodes: Nodes,
 }
@@ -241,6 +251,7 @@ impl Dialogue {
             types,
             params,
             events,
+            emphases,
             nodes,
         } = parts;
         Dialogue {
@@ -252,6 +263,7 @@ impl Dialogue {
             types,
             params,
             events,
+            emphases,
             nodes,
         }
         .checked(|_| None)
@@ -269,6 +281,7 @@ impl Dialogue {
             types,
             params,
             events,
+            emphases,
             nodes,
         } = self;
         DialogueParts {
@@ -280,6 +293,7 @@ impl Dialogue {
             types,
             params,
             events,
+            emphases,
             nodes,
         }
     }
@@ -339,6 +353,11 @@ impl Dialogue {
         &self.events
     }
 
+    /// The kinds of emphasis the texts use by name (`emphases`), in the order they are written.
+    pub fn emphases(&self) -> &Emphases {
+        &self.emphases
+    }
+
     /// The nodes (`nodes`), in the order they are written; `main` is where the dialogue starts.
     pub fn nodes(&self) -> &Nodes {
         &self.nodes
@@ -367,6 +386,12 @@ impl Dialogue {
     /// same one.
     pub fn all_events(&self) -> Vec<DeclaredEvent<'_>> {
         imports::all_events(&self.events, &self.type_scope(), &self.imports)
+    }
+
+    /// Every kind of emphasis the dialogue may show: those it and all it imports declare, each
+    /// once.
+    pub fn all_emphases(&self) -> Vec<&EmphasisName> {
+        imports::all_emphases(&self.emphases, &self.imports)
     }
 
     /// The number of actors, [`ActorCount::DEFAULT`] when `actor.count` is not written.
@@ -821,6 +846,89 @@ nodes:
             (error.to_string()).contains("'items.0' must have a value: write `{}`"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_kind_of_emphasis_must_be_declared() {
+        let parse = |line: &str| {
+            format!("emphases: [danger]\nnodes:\n  main:\n  - {line}\n").parse::<Dialogue>()
+        };
+        for line in [
+            "message: <em kind=KIND>a</em>",
+            "confirm: <ruby reading=b><em kind=KIND>a</em></ruby>",
+            "input: { en: a, ja: <em kind=KIND>a</em> }",
+            "choice: [<em kind=KIND>a</em>]",
+            "choice: [a]\n    options: { message: { texts: <em kind=KIND>a</em> } }",
+            "confirm: a\n    options: { response: { yes: <em kind=KIND>a</em>, no: b } }",
+        ] {
+            let of = |kind: &str| parse(&line.replace("KIND", kind));
+            assert!(of("danger").is_ok(), "{line}");
+            assert_eq!(
+                only_validation_error(of("dangre")).kind(),
+                &ValidationErrorKind::UndeclaredEmphasis {
+                    kind: "dangre".parse().unwrap()
+                },
+                "{line}"
+            );
+            assert!(matches!(
+                only_validation_error(of("game.danger")).kind(),
+                ValidationErrorKind::UndeclaredImport { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn kinds_of_emphasis_can_be_imported() {
+        let load = |kind: &str| {
+            let main = format!(
+                "imports: {{ game: ./game.dialogue.d.yml }}\nemphases: [own, item]\nnodes:\n  main:\n  - message: <em kind={kind}>a</em>\n"
+            );
+            Dialogue::load("main.dialogue.yml", |path| {
+                Ok::<_, String>(match path {
+                    "main.dialogue.yml" => main.clone(),
+                    _ => "emphases: [danger, item]\n".to_owned(),
+                })
+            })
+        };
+        let dialogue = load("game.danger").unwrap();
+        let all: Vec<_> = dialogue.all_emphases().into_iter().cloned().collect();
+        assert_eq!(all, ["own", "item", "danger"]);
+        assert_eq!(dialogue.clone().into_parts().emphases.len(), 2);
+
+        let error = load("game.own").unwrap_err().to_string();
+        assert!(error.contains("game.own"), "{error}");
+        // What a file imports is used by the name of the import.
+        assert!(load("danger").is_err());
+    }
+
+    #[test]
+    fn only_a_message_may_pause() {
+        let main = |line: &str| format!("nodes:\n  main:\n  - {line}\n").parse::<Dialogue>();
+        for line in [
+            "message: a<pause seconds=1>",
+            "confirm: a<pause seconds=1>",
+            "input: a<pause seconds=1>",
+            "choice: [a]\n    options: { message: { texts: a<pause seconds=1> } }",
+            "choice: [<em>a</em>]",
+        ] {
+            assert!(main(line).is_ok(), "{line}");
+        }
+        for line in [
+            "choice: [a, b<pause seconds=1>]",
+            "selection: { a: { en: a, ja: b<pause seconds=1> } }",
+            "confirm: a\n    options: { response: { yes: a, no: b<pause seconds=1> } }",
+        ] {
+            assert_eq!(
+                only_validation_error(main(line)).kind(),
+                &ValidationErrorKind::PauseOutsideMessage {
+                    text: "b<pause seconds=1>".into()
+                },
+                "{line}"
+            );
+        }
+        // These are no text that is shown, or are plain.
+        assert!(main("goto: '${\"0\"}<em>'").is_ok());
+        assert!(main("input: a\n    options: { hint: <em> }").is_ok());
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/diavolo-org/diavolo/crates/dialogue/schema/declarations.schema.json",
   "title": "diavolo declarations",
-  "description": "A diavolo declaration file (`.dialogue.d.yml`): events and types for dialogue files to import, and nothing to play. Checks for structure only, as the schema of dialogue files.",
+  "description": "A diavolo declaration file (`.dialogue.d.yml`): events, types and kinds of emphasis for dialogue files to import, and nothing to play. Checks for structure only, as the schema of dialogue files.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -37,6 +37,12 @@
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/eventName" },
       "additionalProperties": { "$ref": "#/$defs/event" }
+    },
+    "emphases": {
+      "description": "Kinds of emphasis the dialogue files that import this one use by name (`<em kind=game.danger>`).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/emphasisName" }
     }
   },
   "$defs": {
@@ -58,6 +64,11 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\??$"
       },
       "additionalProperties": { "$ref": "#/$defs/paramType" }
+    },
+    "emphasisName": {
+      "description": "Name of a kind of emphasis.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
     "eventName": {
       "description": "Name of an event.",

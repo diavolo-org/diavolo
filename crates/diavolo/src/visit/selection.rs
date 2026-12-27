@@ -447,7 +447,7 @@ mod tests {
     ) -> SelectionVisit {
         let texts = ["a", "b", "c"]
             .iter()
-            .map(|name| (key(name), EvaluatedTexts::Universal(name.to_string())))
+            .map(|name| (key(name), EvaluatedTexts::Universal((*name).into())))
             .collect();
         let bounds = SelectionBounds {
             initial: initial.iter().map(|(name, n)| (key(name), *n)).collect(),

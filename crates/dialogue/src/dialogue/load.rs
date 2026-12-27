@@ -208,7 +208,7 @@ fn has_nodes(source: &str) -> bool {
 /// Whether `source` is a declaration file: it only declares, and declares something.
 pub(crate) fn is_declarations(source: &str) -> bool {
     keys(source).is_some_and(|keys| {
-        let declares = ["types", "events", "imports"];
+        let declares = ["types", "events", "emphases", "imports"];
         let may_have = ["$schema", "version", "name"];
         keys.keys().any(|key| declares.contains(&key.as_str()))
             && keys

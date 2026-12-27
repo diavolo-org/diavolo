@@ -1,7 +1,8 @@
-//! The files a dialogue imports (`imports` in a dialogue file), whose nodes, events and types
-//! it uses by name.
+//! The files a dialogue imports (`imports` in a dialogue file), whose nodes, events, types
+//! and kinds of emphasis it uses by name.
 
 use super::declarations::Declarations;
+use super::emphases::{Emphases, EmphasisName};
 use super::events::{Event, EventName, Events};
 use super::ident::{IDENT_RULE, ident_newtype};
 use super::node::Node;
@@ -11,8 +12,8 @@ use super::type_scope::TypeScope;
 use super::types::Types;
 use super::{Dialogue, de::strict};
 
-use indexmap::IndexMap;
 use indexmap::map::Entry;
+use indexmap::{IndexMap, IndexSet};
 use serde::de::{self, Deserializer, MapAccess};
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
@@ -150,7 +151,7 @@ pub struct ImportedFile {
 pub enum ImportedContent {
     /// A dialogue file, whose nodes can be called.
     Dialogue(Arc<Dialogue>),
-    /// A declaration file, which only declares events and types.
+    /// A declaration file, which only declares events, types and kinds of emphasis.
     Declarations(Arc<Declarations>),
 }
 
@@ -195,6 +196,14 @@ impl ImportedFile {
         match &self.content {
             ImportedContent::Dialogue(dialogue) => dialogue.events(),
             ImportedContent::Declarations(declarations) => declarations.events(),
+        }
+    }
+
+    /// The kinds of emphasis the file declares itself.
+    pub fn emphases(&self) -> &Emphases {
+        match &self.content {
+            ImportedContent::Dialogue(dialogue) => dialogue.emphases(),
+            ImportedContent::Declarations(declarations) => declarations.emphases(),
         }
     }
 
@@ -375,6 +384,17 @@ pub(crate) fn all_events<'a>(
         }
     }
     all.into_values().collect()
+}
+
+/// The kinds of emphasis of a file that declares `emphases` and of all it imports, each once.
+pub(crate) fn all_emphases<'a>(
+    emphases: &'a Emphases,
+    imports: &'a Imports,
+) -> Vec<&'a EmphasisName> {
+    let files = imports.all_files();
+    let imported = files.iter().flat_map(|file| file.emphases().iter());
+    let all: IndexSet<_> = emphases.iter().chain(imported).collect();
+    all.into_iter().collect()
 }
 
 impl Serialize for Imports {

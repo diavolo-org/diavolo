@@ -129,7 +129,7 @@ mod tests {
         let state = ChoiceVisit::new(false, Vec::new(), None, timestamp_at(1));
         assert!(state.message().shown().is_none());
 
-        let message = EvaluatedTexts::Universal(String::new());
+        let message = EvaluatedTexts::Universal(String::new().into());
         let state = ChoiceVisit::new(true, Vec::new(), Some(message), timestamp_at(1));
         let message = state.message().shown().unwrap();
         assert!(message.initial_fast_forward);

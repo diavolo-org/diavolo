@@ -1,7 +1,7 @@
 mod data;
 
 use crate::dialogue::de::strict;
-use crate::dialogue::texts::Texts;
+use crate::dialogue::texts::{Markup, Texts};
 
 pub use data::MessageData;
 
@@ -21,7 +21,7 @@ use std::fmt;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
-    pub texts: Texts,
+    pub texts: Texts<Markup>,
     #[serde(
         default,
         deserialize_with = "strict::some",

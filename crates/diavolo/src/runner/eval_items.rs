@@ -123,7 +123,9 @@ fn read_item(
 /// An item's text: a string, or an object of language tag to string.
 fn read_text(ctx: &mut BoaCtx, value: &JsValue) -> Result<EvaluatedTexts, String> {
     if let Some(text) = value.as_string() {
-        return Ok(EvaluatedTexts::Universal(text.to_std_string_escaped()));
+        return Ok(EvaluatedTexts::Universal(
+            text.to_std_string_escaped().into(),
+        ));
     }
     let wrong = || {
         format!(
@@ -148,7 +150,7 @@ fn read_text(ctx: &mut BoaCtx, value: &JsValue) -> Result<EvaluatedTexts, String
                 text.display()
             )
         })?;
-        texts.push((language, text.to_std_string_escaped()));
+        texts.push((language, text.to_std_string_escaped().into()));
     }
     LangMap::new(texts)
         .map(EvaluatedTexts::Multilingual)
@@ -199,7 +201,7 @@ fn eval_fixed_choice_items(
         let enabled = eval(conditions.and_then(|c| c.enabled.as_ref()), "enabled")?;
         items.push(Item {
             key: key.clone(),
-            texts: ctx.eval_texts(texts)?,
+            texts: ctx.eval_markups(texts)?,
             enabled,
         });
     }

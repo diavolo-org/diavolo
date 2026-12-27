@@ -1,14 +1,16 @@
+use diavolo::MarkedText;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfirmList {
-    pub yes: String,
-    pub no: String,
+    pub yes: MarkedText,
+    pub no: MarkedText,
 }
 
 impl Default for ConfirmList {
     fn default() -> Self {
         Self {
-            yes: "Yes".to_string(),
-            no: "No".to_string(),
+            yes: "Yes".into(),
+            no: "No".into(),
         }
     }
 }

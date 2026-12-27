@@ -9,7 +9,9 @@ mod session;
 pub use diavolo::dialogue::{
     Declarations, LoadDialogueError, LoadDialogueErrorKind, ParseDialogueError, imported_paths,
 };
-pub use diavolo::dialogue::{EventName, FaceCategory, FaceTag, ItemKey, Keyboard, ParamType};
+pub use diavolo::dialogue::{
+    EmphasisName, EventName, FaceCategory, FaceTag, ItemKey, Keyboard, ParamType,
+};
 pub use diavolo::dialogue::{
     SourcePosition, ValidationError, ValidationErrorKind, ValidationErrors,
 };
@@ -19,8 +21,8 @@ pub use diavolo::language_tags;
 pub use diavolo::serde_json;
 pub use diavolo::{
     ArgChange, ArgValue, CharsPerSecond, Config, Dialogue, Engine, EventResultError, InputRefusal,
-    InputView, InvalidConfigValue, RunError, SelectionView, StartError, TotalRange, TypingConfig,
-    View,
+    InputView, InvalidConfigValue, MarkedText, RunError, SelectionView, SpanKind, StartError,
+    TextSpan, TotalRange, TypingConfig, View,
 };
 
 use diavolo::{DialogueCtx, Dispatched, Output, Rejection, Runner};

@@ -349,6 +349,21 @@ fn valid_cases_are_accepted() {
         ("return bool", in_main("- return: false")),
         ("return null", in_main("- return: null")),
         ("wait", in_main("- wait: 0.5\n- wait: 2\n  id: pause\n  if: 'true'\n- wait: 0.001")),
+        (
+            "emphases",
+            format!(
+                "emphases: [danger, item]\n{}",
+                in_main("- message: <em kind=danger>a</em>")
+            ),
+        ),
+        ("no emphases", format!("emphases: []\n{}", in_main("- message: a"))),
+        (
+            "tags",
+            in_main(
+                r#"- message: a<pause seconds=0.5><em>b</em> <3 \<b>
+- choice: ['<ruby reading="x y">c</ruby>']"#,
+            ),
+        ),
         ("exit code", in_main("- exit: 255")),
         ("exit expr", in_main("- exit: 'ok ? 0 : 1'")),
         ("return string with escaped bidi control", in_main("- return: 'x + \"\\u202E\"'")),
@@ -940,6 +955,22 @@ fn invalid_cases_are_rejected() {
         ("return empty string", in_main("- return: ''")),
         ("compute empty string", in_main("- id: a\n  compute: ''")),
         ("compute blank string", in_main("- id: a\n  compute: '  '")),
+        (
+            "emphases twice",
+            format!("emphases: [a, a]\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases map",
+            format!("emphases: {{ a: {{}} }}\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases name",
+            format!("emphases: [a b]\n{}", in_main("- message: a")),
+        ),
+        (
+            "emphases null",
+            format!("emphases:\n{}", in_main("- message: a")),
+        ),
         ("wait zero", in_main("- wait: 0")),
         ("wait below the least", in_main("- wait: 0.0009999999999")),
         ("wait negative", in_main("- wait: -1")),
@@ -1386,7 +1417,7 @@ fn declaration_files_are_accepted_and_rejected_alike() {
         "{}".to_owned(),
         GAME.to_owned(),
         format!(
-            "$schema: a\nversion: '0.0'\nname: a\n{imports}events: {{ a: {{ result: map<game.Quest> }} }}"
+            "$schema: a\nversion: '0.0'\nname: a\n{imports}events: {{ a: {{ result: map<game.Quest> }} }}\nemphases: [danger]"
         ),
     ] {
         parse(&yaml).unwrap_or_else(|e| panic!("parser rejected: {e}\n{yaml}"));
@@ -1414,6 +1445,14 @@ fn declaration_files_are_accepted_and_rejected_alike() {
 fn semantic_rules_are_parser_only() {
     let cases: &[(&str, String)] = &[
         ("owner out of range", in_main("- message: a\n  owner: 1")),
+        ("undeclared emphasis", in_main("- message: <em kind=a>b</em>")),
+        ("unknown tag", in_main("- message: <b>a</b>")),
+        ("unclosed tag", in_main("- choice: [<em>a]")),
+        ("tag with a wrong value", in_main("- message: a<pause seconds=0>")),
+        (
+            "pause outside a message",
+            in_main("- choice: [a<pause seconds=1>]"),
+        ),
         (
             "choice message owner out of range",
             in_main("- choice: [a]\n  options:\n    message:\n      texts: t\n      owner: 1"),

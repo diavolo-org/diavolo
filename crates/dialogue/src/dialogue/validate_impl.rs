@@ -1,5 +1,6 @@
 use super::Dialogue;
 use super::actor_info::ActorCount;
+use super::emphases::EmphasisName;
 use super::events::{EventName, Events};
 use super::imports::{ImportName, ImportedContent, Imports};
 use super::line::{Call, CallTarget, GotoValue, LineType, Owner};
@@ -9,6 +10,7 @@ use super::params::{ParamPath, ParamPathError, ParamType, Params};
 use super::qualified::Qualified;
 use super::type_scope::{TypeScope, same_event};
 use super::types::{TypeName, Types};
+use crate::dialogue::texts::{Markup, Texts};
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -37,6 +39,10 @@ pub enum ValidationErrorKind {
         "Choice items come from an expression, so options.items cannot name them: leave out the items not to show, and give the others `enabled` in the expression"
     )]
     ChoiceOptionNamesItemsOfExpression,
+    #[error("emphasis '{kind}' is not declared under `emphases`")]
+    UndeclaredEmphasis { kind: Qualified<EmphasisName> },
+    #[error("'{text}' has a pause, but only a message is typed, and so can pause")]
+    PauseOutsideMessage { text: String },
     #[error("Selection initial '{key}' is not one of the item keys")]
     SelectionInitialNotFound { key: String },
     #[error("Selection quantity.items has '{key}', which is not one of the item keys")]
@@ -272,6 +278,27 @@ impl<'a> IntoIterator for &'a ValidationErrors {
     }
 }
 
+/// The texts of the line that are shown at once, not typed as a message is: the items written in
+/// the file and a confirm's responses.
+fn texts_not_typed(line: &LineType) -> impl Iterator<Item = &Texts<Markup>> {
+    let (items, response) = match line {
+        LineType::Choice(choice) => (choice.items.fixed(), None),
+        LineType::Selection(selection) => (selection.items.fixed(), None),
+        LineType::Confirm(confirm) => (None, confirm.response()),
+        _ => (None, None),
+    };
+    let items = items.into_iter().flat_map(|texts| texts.values());
+    items.chain(response.into_iter().flat_map(|r| [&r.yes, &r.no]))
+}
+
+/// The text of every language.
+fn markups(texts: &Texts<Markup>) -> Vec<&Markup> {
+    match texts {
+        Texts::Universal(markup) => vec![markup],
+        Texts::Multilingual(texts) => texts.iter().map(|(_, markup)| markup).collect(),
+    }
+}
+
 impl Dialogue {
     /// Checks what the format alone cannot, in one pass over the lines: owners within
     /// `actor.count`, choice defaults and items and selection initials and quantity items that are their
@@ -321,6 +348,27 @@ impl Dialogue {
                             count: actor_count,
                         });
                     }
+                }
+
+                let message = line.r#type.message().map(|message| &message.texts);
+                let shown = message.into_iter().chain(texts_not_typed(&line.r#type));
+                for kind in shown.flat_map(markups).flat_map(Markup::emphasis_kinds) {
+                    let is_declared = match &kind.import {
+                        None => self.emphases.contains(&kind.name),
+                        Some(import) => (self.imports.file(import))
+                            .is_some_and(|file| file.emphases().contains(&kind.name)),
+                    };
+                    let own = ValidationErrorKind::UndeclaredEmphasis { kind: kind.clone() };
+                    if !is_declared && let Some(error) = declared.not_found(kind, own) {
+                        report(error);
+                    }
+                }
+
+                let pauses = texts_not_typed(&line.r#type).flat_map(markups);
+                for text in pauses.filter(|markup| markup.has_pause()) {
+                    report(ValidationErrorKind::PauseOutsideMessage {
+                        text: text.to_string(),
+                    });
                 }
 
                 match &line.r#type {

@@ -11,16 +11,16 @@ impl_visit!(InputVisit, Input, visited_at = |s| s.message.shown_at());
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EvaluatedInput {
     pub message: EvaluatedTexts,
-    pub initial: Option<EvaluatedTexts>,
-    pub hint: Option<EvaluatedTexts>,
-    pub suggestions: Vec<EvaluatedTexts>,
+    pub initial: Option<EvaluatedTexts<String>>,
+    pub hint: Option<EvaluatedTexts<String>>,
+    pub suggestions: Vec<EvaluatedTexts<String>>,
 }
 
 #[derive(Debug)]
 pub(crate) struct InputVisit {
-    pub initial: Option<EvaluatedTexts>,
-    pub hint: Option<EvaluatedTexts>,
-    pub suggestions: Vec<EvaluatedTexts>,
+    pub initial: Option<EvaluatedTexts<String>>,
+    pub hint: Option<EvaluatedTexts<String>>,
+    pub suggestions: Vec<EvaluatedTexts<String>>,
     pub message: ShownMessage,
     answer: Option<String>,
     refusal: Option<InputRefusal>,
