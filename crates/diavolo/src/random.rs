@@ -22,6 +22,18 @@ impl Random {
         }
     }
 
+    /// The sequence that started from `seed`, where its [`Random::state`] was `state`.
+    pub(crate) fn resumed(seed: u64, state: u64) -> Self {
+        let random = Self::new(seed);
+        random.state.set(state);
+        random
+    }
+
+    /// How far the sequence is.
+    pub(crate) fn state(&self) -> u64 {
+        self.state.get()
+    }
+
     /// The seed the sequence started from.
     pub(crate) fn seed(&self) -> u64 {
         self.seed

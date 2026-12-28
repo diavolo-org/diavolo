@@ -42,6 +42,25 @@ pub(crate) struct Pause {
 }
 
 impl MarkedText {
+    /// The text of these parts, `None` if they are not as this type says they are.
+    pub(crate) fn from_parts(
+        text: String,
+        spans: Vec<TextSpan>,
+        pauses: Vec<Pause>,
+    ) -> Option<Self> {
+        let chars = text.chars().count();
+        let valid = spans.is_sorted_by_key(|span| span.range.start)
+            && (spans.iter())
+                .all(|span| text.get(span.range.clone()).is_some_and(|s| !s.is_empty()))
+            && pauses.is_sorted_by_key(|pause| pause.after_chars)
+            && pauses.iter().all(|pause| pause.after_chars <= chars);
+        valid.then_some(Self {
+            text,
+            spans,
+            pauses,
+        })
+    }
+
     /// The text, without any tags.
     pub fn text(&self) -> &str {
         &self.text

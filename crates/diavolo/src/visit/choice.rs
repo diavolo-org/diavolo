@@ -2,8 +2,12 @@ use super::impl_visit;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceItem, EvaluatedTexts};
 use dialogue::ItemKey;
+use std::collections::HashSet;
 
 use crate::clock::Timestamp;
+use crate::saved::{
+    Broken, SavedChoice, SavedChoiceItem, SavedSelected, SavedText, SavedTexts, Times,
+};
 
 impl_visit!(ChoiceVisit, Choice);
 
@@ -66,6 +70,56 @@ impl ChoiceVisit {
             choice_key: choice_key.clone(),
         });
         Ok(())
+    }
+
+    pub(crate) fn save(&self) -> SavedChoice {
+        let items = self.items.iter().map(|item| SavedChoiceItem {
+            key: item.key.clone(),
+            texts: SavedTexts::<SavedText>::save(&item.texts),
+            enabled: item.enabled,
+            calls: item.calls,
+        });
+        SavedChoice {
+            visited_at: self.visited_at.since_start(),
+            message: self.message.save(),
+            items: items.collect(),
+            selected: self.selected.as_ref().map(|selected| SavedSelected {
+                key: selected.choice_key.clone(),
+                at: selected.selected_at.since_start(),
+            }),
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedChoice, times: Times) -> Result<Self, Broken> {
+        // What evaluating the items checks.
+        let keys: HashSet<&ItemKey> = saved.items.iter().map(|item| &item.key).collect();
+        let selected_exists = (saved.selected.iter()).all(|selected| keys.contains(&selected.key));
+        if keys.len() < saved.items.len()
+            || !saved.items.iter().any(|item| item.enabled)
+            || !selected_exists
+        {
+            return Err(Broken("the items of a choice in it do not fit"));
+        }
+        let items = saved.items.iter().map(|item| {
+            Ok(EvaluatedChoiceItem {
+                key: item.key.clone(),
+                texts: item.texts.restore()?,
+                enabled: item.enabled,
+                calls: item.calls,
+            })
+        });
+        let selected = saved.selected.as_ref().map(|selected| {
+            Ok(Selected {
+                selected_at: times.timestamp(selected.at)?,
+                choice_key: selected.key.clone(),
+            })
+        });
+        Ok(Self {
+            visited_at: times.timestamp(saved.visited_at)?,
+            items: items.collect::<Result<_, _>>()?,
+            selected: selected.transpose()?,
+            message: OptionalMessage::restore(saved.message.as_ref(), times)?,
+        })
     }
 }
 

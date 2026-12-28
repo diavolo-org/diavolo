@@ -152,7 +152,6 @@ impl ArgsState {
     }
 
     /// Whether there are changes not yet taken.
-    #[cfg(test)]
     pub(crate) fn has_changes(&self) -> bool {
         self.pending
             .iter()

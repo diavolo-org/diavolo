@@ -4,6 +4,7 @@ use super::clock::Timestamp;
 use super::files::NodeId;
 use super::kept_value::KeptValue;
 use super::runner::EvaluatedLine;
+use super::saved::{Broken, SavedVisits, Times};
 use super::visit::call::Returned;
 use super::visit::choice::Selected;
 use super::visit::selection::Committed;
@@ -108,7 +109,7 @@ impl VisitLog {
             }
             LineVisits::Event(visits) => {
                 let event = evaluated_line.into_event_or_panic();
-                visits.push(frame, EventVisit::new(event.name, event.args, now))
+                visits.push(frame, EventVisit::new(event.name.name, event.args, now))
             }
             LineVisits::Wait(visits) => visits.push(
                 frame,
@@ -295,6 +296,30 @@ impl LineVisits {
         match_visits!(self, visits => visits.count_in(frame), Exit => 0)
     }
 
+    /// The visits `frame` made, to be saved as those to line `line`.
+    pub(crate) fn save(&self, line: usize, frame: FrameId) -> Option<SavedVisits> {
+        match_visits!(self, visits => visits.save(line, frame), Exit => None)
+    }
+
+    /// Sets how many visits there were, before any is restored.
+    pub(crate) fn restore_count(&mut self, count: usize) {
+        match_visits!(self, visits => visits.count = count, Exit => ())
+    }
+
+    /// Restores the visits `frame` made, which are among those counted already.
+    pub(crate) fn restore(
+        &mut self,
+        frame: FrameId,
+        saved: &SavedVisits,
+        times: Times,
+    ) -> Result<(), Broken> {
+        match_visits!(
+            self,
+            visits => visits.restore(frame, saved, times),
+            Exit => Err(Broken("it has a visit to an exit line"))
+        )
+    }
+
     /// Forgets what `frame`, which has ended, did.
     fn end_call(&mut self, frame: FrameId) {
         match_visits!(self, visits => visits.end_call(frame), Exit => ())
@@ -411,6 +436,32 @@ impl<T: Visit> VisitsOf<T> {
     /// Forgets the visits of `frame`, which has ended, but for how many there were.
     fn end_call(&mut self, frame: FrameId) {
         self.calls.retain(|call| call.frame != frame);
+    }
+
+    fn save(&self, line: usize, frame: FrameId) -> Option<SavedVisits> {
+        self.in_call(frame).map(|call| SavedVisits {
+            line,
+            count: call.count,
+            latest: call.latest.to_saved(),
+        })
+    }
+
+    fn restore(&mut self, frame: FrameId, saved: &SavedVisits, times: Times) -> Result<(), Broken> {
+        let others = self.calls.iter().map(|call| call.count).sum::<usize>();
+        if saved.count == 0 || saved.count > self.count - others {
+            return Err(Broken("its counts of visits do not fit"));
+        }
+        if self.in_call(frame).is_some() {
+            return Err(Broken("a call in it visited a line twice"));
+        }
+        self.calls.push(VisitsInCall {
+            frame,
+            count: saved.count,
+            latest: T::from_saved(&saved.latest, times)?,
+            // Any that no other visit has, now or later: there were as many visits as calls.
+            latest_index: self.calls.len(),
+        });
+        Ok(())
     }
 
     /// From the latest call, as it is mostly the one asked for.

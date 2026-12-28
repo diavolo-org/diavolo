@@ -105,6 +105,11 @@ impl CallStack {
         Ok(())
     }
 
+    /// Every frame, `main` started by the runner first.
+    pub(crate) fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
     /// Removes the current frame, returning it.
     pub(crate) fn pop(&mut self) -> Option<Frame> {
         self.frames.pop()

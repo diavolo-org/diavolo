@@ -162,6 +162,43 @@ The values of the params a dialogue declares (`params`), its args, are given as 
 
 Args that do not match the declaration are rejected with an `ArgsError`, by `Runner::new` (where `DialogueCtx` giving no args is the same as `{}`) and by `Runner::set_args`. It lists every rejected arg as an `ArgError`: not defined, not given, or not of the declared type.
 
+## Saving
+
+`Runner::save` gives a dialogue that is running as data, a `SavedDialogue`, for the game to put in its own save file: it is written and read with [`serde`](https://serde.rs), in any format. `Runner::resume` goes on from it, with the dialogue and the `DialogueCtx` given again:
+
+```rust
+use diavolo::{Action, Dialogue, DialogueCtx, Engine, Runner, SavedDialogue};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dialogue: Dialogue = "
+nodes:
+  main:
+  - message: Hello!
+  - message: Goodbye!
+"
+    .parse()?;
+    let mut runner = Runner::new(Engine::default(), dialogue.clone(), DialogueCtx::default())?;
+    runner.dispatch(Action::Skip)?;
+    runner.dispatch(Action::Advance)?;
+    runner.take_outputs();
+    let file = serde_json::to_string(&runner.save()?)?;
+
+    let saved: SavedDialogue = serde_json::from_str(&file)?;
+    let mut runner = Runner::resume(Engine::default(), dialogue, DialogueCtx::default(), &saved)?;
+    runner.update_view();
+    assert_eq!(runner.view().as_message().unwrap().text(), "Goodbye!");
+    Ok(())
+}
+```
+
+- A dialogue can be saved whenever the host has the runner, also while a message is typing. Take its outputs first (`SaveError::OutputsNotTaken`). One that has failed cannot be saved.
+- The lines before do not run again: the args, the player's answers, the visits, the random numbers and the dialogue's time are as they were, and the time in between does not count. Fast forward is released.
+- Not saved are the settings of the `Engine`, the actors, and which dialogue it was: a game with several saves that too.
+- `Runner::pending_events` lists the events not completed yet, with the ids they had. `take_outputs` does not give them again after resuming, so do them again, or go on with them, and complete them. An event that asks the host to save is one of them if the host saves before completing it: after resuming, complete it, and do not save again.
+- Args that the `DialogueCtx` gives replace the saved ones; it need not give any. A seed it gives starts new random numbers.
+- The dialogue may have changed since, with an update of the game. The nodes that were running must have the same lines, by their types and `id`s, and the same params; their texts and expressions may be others. Of any other changed node, the visits of the lines with an `id` are kept. Otherwise `Runner::resume` fails with `ResumeError::Changed`, and the game can start the dialogue again with the args of `SavedDialogue::args_json`.
+- A save that is broken or was tampered with gives an error, and never a panic. During `0.0.x`, a new version of diavolo may not read the saves of an older one: reading one then fails too.
+
 ## Configuration
 
 Build the `Config` first, then make the `Engine` with it; an engine's config does not change afterwards. `Engine::new` reads the real time from the system (`SystemClock`, which also works on the web); give your own `WallClock`, or any `Fn() -> SystemTime`, with `Engine::with_wall_clock`, e.g. a fixed time so that tests see the same dates every run. A dialogue reads it once, when it starts: that is the date its time starts at. Its JavaScript reads it again on each `realtime.now()`. The dialogue's random numbers come from a seed: give one with `DialogueCtxBuilder::seed` to play a dialogue the same way again, or read the one it took with `Runner::seed`. The language is a `LanguageTag` of the `language_tags` crate, which this crate re-exports. Setters that take a number check it and return an `InvalidConfigValue` for a value out of range:

@@ -145,7 +145,7 @@ pub enum RunError {
 }
 
 /// ` in <path>`, for an error in an imported file.
-fn in_file(file: &Option<String>) -> String {
+pub(crate) fn in_file(file: &Option<String>) -> String {
     file.as_ref()
         .map_or_else(String::new, |path| format!(" in {path}"))
 }

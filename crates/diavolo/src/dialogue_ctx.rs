@@ -59,6 +59,20 @@ impl DialogueCtx {
     ) -> Result<ArgsState, ArgsError> {
         ArgsState::from_host(declared, types, &self.args)
     }
+
+    /// The state of the args of a dialogue that goes on: `saved`, but for those the host gives.
+    /// Saved ones that are no longer declared are left out.
+    pub(crate) fn resumed_args_state(
+        &self,
+        declared: &dialogue::Params,
+        types: dialogue::TypeScope,
+        mut saved: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<ArgsState, ArgsError> {
+        let given = self.args.as_object().ok_or(ArgsError::NotObject)?;
+        saved.retain(|name, _| declared.contains_key(name));
+        saved.extend(given.clone());
+        ArgsState::from_host(declared, types, &saved.into())
+    }
 }
 
 #[derive(Debug, Default)]

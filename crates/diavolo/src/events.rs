@@ -6,14 +6,21 @@
 
 use super::arg_value::{ArgValue, PathError};
 use super::args_state::ArgChange;
-use super::call_stack::FrameId;
 use super::call_stack::cursor::Cursor;
-use dialogue::{EventName, ParamType, TypeScope};
+use super::call_stack::{CallParams, FrameId};
+use super::files::FileId;
+use dialogue::{Event, EventName, ParamType, Qualified, TypeScope};
 
 /// Identifies one event sent by a runner. Each event it sends gets a new one, also when the
 /// same line sends again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EventId(u64);
+
+impl EventId {
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
+}
 
 /// What the dialogue tells the host, from [`Runner::take_outputs`](crate::Runner::take_outputs).
 #[derive(Debug, Clone, PartialEq)]
@@ -72,37 +79,71 @@ pub enum EventResultError {
     },
 }
 
-/// An event not completed yet, and the visit that sent it.
+/// An event not completed yet.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingEvent {
-    id: EventId,
-    name: EventName,
-    result: Option<ParamType>,
+    pub(crate) sent: SentEvent,
+    /// The file of the line that sent it.
+    pub(crate) file: FileId,
+    /// What the line calls it.
+    pub(crate) name: Qualified<EventName>,
     /// What the type of the result names.
     types: TypeScope,
-    pub(crate) awaited: bool,
-    pub(crate) cursor: Cursor,
+    /// `None` only for one of a resumed dialogue, whose call had ended when it was saved.
+    pub(crate) sender: Option<Sender>,
+}
+
+/// The visit that sent an event.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sender {
+    pub cursor: Cursor,
     /// The call that made the visit, whose latest to the line it is while the event is pending.
-    pub(crate) frame: FrameId,
+    pub frame: FrameId,
 }
 
 impl PendingEvent {
+    /// The event `id` of a dialogue that goes on, declared as `event` in a file whose types are
+    /// `types`.
+    pub(crate) fn resumed(
+        id: u64,
+        file: FileId,
+        name: Qualified<EventName>,
+        (event, types): (&Event, &TypeScope),
+        args: Vec<(String, ArgValue)>,
+        sender: Option<Sender>,
+        awaited: bool,
+    ) -> Self {
+        Self {
+            sent: SentEvent {
+                id: EventId(id),
+                name: name.name.clone(),
+                args,
+                awaited,
+                result: event.result().cloned(),
+            },
+            file,
+            name,
+            types: types.clone(),
+            sender,
+        }
+    }
+
     /// Checks the result the host gives against the one the event declares.
     pub(crate) fn check_result(
         &self,
         result: Option<&serde_json::Value>,
     ) -> Result<Option<ArgValue>, EventResultError> {
-        match (&self.result, result) {
+        match (&self.sent.result, result) {
             (None, None) => Ok(None),
-            (None, Some(_)) => Err(EventResultError::Undeclared(self.name.clone())),
+            (None, Some(_)) => Err(EventResultError::Undeclared(self.sent.name.clone())),
             (Some(expected), None) => Err(EventResultError::Missing {
-                event: self.name.clone(),
+                event: self.sent.name.clone(),
                 expected: expected.clone(),
             }),
             (Some(ty), Some(value)) => ArgValue::from_json(value, ty, &self.types)
                 .map(Some)
                 .map_err(|error| EventResultError::Type {
-                    event: self.name.clone(),
+                    event: self.sent.name.clone(),
                     error: Box::new(error),
                 }),
         }
@@ -112,8 +153,8 @@ impl PendingEvent {
 /// An `emit` or an `await` line, evaluated: the event it sends.
 #[derive(Debug, Clone)]
 pub(crate) struct EvaluatedEvent {
-    pub name: EventName,
-    pub args: super::call_stack::CallParams,
+    pub name: Qualified<EventName>,
+    pub args: CallParams,
     pub awaited: bool,
     pub result: Option<ParamType>,
     /// What the type of the result names.
@@ -155,40 +196,65 @@ impl EventsState {
             types,
         } = event;
 
-        self.pending
-            .retain(|pending| pending.frame != frame || pending.cursor != cursor);
-        self.pending.push(PendingEvent {
+        let sent = SentEvent {
             id,
-            name: name.clone(),
-            result: result.clone(),
-            types,
+            // The host does not see what the import is called in the file.
+            name: name.name.clone(),
+            args: (args.into_iter())
+                .map(|(name, value)| (name.into(), value))
+                .collect(),
             awaited,
-            cursor,
-            frame,
+            result,
+        };
+        let file = cursor.node.file;
+        let sender = Some(Sender { cursor, frame });
+
+        self.pending.retain(|pending| pending.sender != sender);
+        self.pending.push(PendingEvent {
+            sent: sent.clone(),
+            file,
+            name,
+            types,
+            sender,
         });
 
         if !changes.is_empty() {
             self.outputs.push(Output::ArgsChanged(changes));
         }
-        self.outputs.push(Output::Event(SentEvent {
-            id,
-            name,
-            args: args
-                .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
-                .collect(),
-            awaited,
-            result,
-        }));
+        self.outputs.push(Output::Event(sent));
+    }
+
+    /// The events not completed yet, in the order they were sent.
+    pub(crate) fn all_pending(&self) -> &[PendingEvent] {
+        &self.pending
+    }
+
+    /// Whether the host has not taken all the events sent, and the changes before them.
+    pub(crate) fn has_outputs(&self) -> bool {
+        !self.outputs.is_empty()
+    }
+
+    /// The id the next event gets, as a number.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// The events of a dialogue that goes on: `pending`, in the order they were sent.
+    pub(crate) fn resumed(next_id: u64, pending: Vec<PendingEvent>) -> Self {
+        Self {
+            next_id,
+            pending,
+            outputs: Vec::new(),
+        }
     }
 
     pub(crate) fn pending(&self, id: EventId) -> Option<&PendingEvent> {
-        self.pending.iter().find(|pending| pending.id == id)
+        self.pending.iter().find(|pending| pending.sent.id == id)
     }
 
     /// Removes the event `id`, once it is completed.
     pub(crate) fn remove(&mut self, id: EventId) {
-        self.pending.retain(|pending| pending.id != id);
+        self.pending.retain(|pending| pending.sent.id != id);
     }
 
     /// Returns the outputs since the last call, followed by `changes`, made after them.

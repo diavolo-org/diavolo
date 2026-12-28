@@ -2,7 +2,12 @@ use super::impl_visit;
 use super::optional_message::OptionalMessage;
 use crate::boa_ctx::{EvaluatedChoiceTexts, EvaluatedTexts};
 use crate::clock::Timestamp;
+use crate::saved::{
+    Broken, SavedCommitted, SavedQuantity, SavedSelection, SavedSelectionItem, SavedText,
+    SavedTexts, Times,
+};
 use dialogue::{ItemKey, QuantityRange};
+use std::collections::HashSet;
 
 impl_visit!(SelectionVisit, Selection);
 
@@ -342,6 +347,77 @@ impl SelectionVisit {
         debug_assert!(self.committed.is_some(), "a commit to undo");
         self.committed = None;
         self.rejected = refused;
+    }
+
+    pub(crate) fn save(&self) -> SavedSelection {
+        let items = self.texts.iter().zip(&self.quantities).zip(&self.ranges);
+        SavedSelection {
+            visited_at: self.visited_at.since_start(),
+            message: self.message.save(),
+            items: items
+                .map(|(((key, texts), quantity), range)| SavedSelectionItem {
+                    key: key.clone(),
+                    texts: SavedTexts::<SavedText>::save(texts),
+                    quantity: *quantity,
+                    min: range.min,
+                    max: range.max,
+                })
+                .collect(),
+            min: self.min,
+            max: self.max,
+            min_total: self.total.min,
+            max_total: self.total.max,
+            committed: self.committed.as_ref().map(|committed| SavedCommitted {
+                items: (committed.items.iter())
+                    .map(|(key, quantity)| SavedQuantity {
+                        key: key.clone(),
+                        quantity: *quantity,
+                    })
+                    .collect(),
+                at: committed.committed_at.since_start(),
+            }),
+            rejected: self.rejected,
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedSelection, times: Times) -> Result<Self, Broken> {
+        // What evaluating the items checks.
+        let keys: HashSet<&ItemKey> = saved.items.iter().map(|item| &item.key).collect();
+        let in_range = |item: &SavedSelectionItem| (item.min..=item.max).contains(&item.quantity);
+        if keys.len() < saved.items.len() || !saved.items.iter().all(in_range) {
+            return Err(Broken("the items of a selection in it do not fit"));
+        }
+        let texts = (saved.items.iter())
+            .map(|item| Ok((item.key.clone(), item.texts.restore()?)))
+            .collect::<Result<_, _>>()?;
+        let committed = saved.committed.as_ref().map(|committed| {
+            Ok(Committed {
+                committed_at: times.timestamp(committed.at)?,
+                items: (committed.items.iter())
+                    .map(|item| (item.key.clone(), item.quantity))
+                    .collect(),
+            })
+        });
+        Ok(Self {
+            visited_at: times.timestamp(saved.visited_at)?,
+            texts: EvaluatedChoiceTexts::new(texts),
+            quantities: saved.items.iter().map(|item| item.quantity).collect(),
+            ranges: (saved.items.iter())
+                .map(|item| QuantityRange {
+                    min: item.min,
+                    max: item.max,
+                })
+                .collect(),
+            min: saved.min,
+            max: saved.max,
+            total: TotalRange {
+                min: saved.min_total,
+                max: saved.max_total,
+            },
+            committed: committed.transpose()?,
+            rejected: saved.rejected,
+            message: OptionalMessage::restore(saved.message.as_ref(), times)?,
+        })
     }
 
     fn sum(quantities: &[i64]) -> i64 {

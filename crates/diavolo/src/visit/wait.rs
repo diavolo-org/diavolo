@@ -1,6 +1,7 @@
 use super::impl_visit;
 use crate::clock::Timestamp;
 use crate::playback::Playback;
+use crate::saved::{Broken, SavedWait, Times};
 use dialogue::Wait;
 
 use std::time::Duration;
@@ -27,6 +28,22 @@ impl WaitVisit {
 
     pub(crate) fn commit_fast_forward(&mut self, elapsed: Duration) {
         self.total_fast_forward += elapsed;
+    }
+
+    pub(crate) fn save(&self) -> SavedWait {
+        SavedWait {
+            visited_at: self.visited_at.since_start(),
+            wait: self.wait.as_duration(),
+            total_fast_forward: self.total_fast_forward,
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedWait, times: Times) -> Result<Self, Broken> {
+        Ok(Self {
+            visited_at: times.timestamp(saved.visited_at)?,
+            wait: Wait::new(saved.wait).map_err(|_| Broken("a wait in it is too short"))?,
+            total_fast_forward: times.duration(saved.total_fast_forward)?,
+        })
     }
 
     /// When the wait ends, if fast forward stays as `playback` has it. Time in fast forward

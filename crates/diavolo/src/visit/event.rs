@@ -2,6 +2,7 @@ use super::impl_visit;
 use crate::arg_value::ArgValue;
 use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
+use crate::saved::{Broken, SavedCompleted, SavedEventVisit, Times, restore_params, save_params};
 use dialogue::EventName;
 
 impl_visit!(EventVisit, Event);
@@ -52,5 +53,36 @@ impl EventVisit {
             completed_at: now,
             result,
         });
+    }
+
+    pub(crate) fn save(&self) -> SavedEventVisit {
+        SavedEventVisit {
+            visited_at: self.visited_at.since_start(),
+            event: self.event.clone(),
+            args: save_params(&self.args),
+            completed: self.completed.as_ref().map(|completed| SavedCompleted {
+                at: completed.completed_at.since_start(),
+                result: completed.result.as_ref().map(Into::into),
+            }),
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedEventVisit, times: Times) -> Result<Self, Broken> {
+        let completed = saved.completed.as_ref().map(|completed| {
+            Ok(Completed {
+                completed_at: times.timestamp(completed.at)?,
+                result: completed
+                    .result
+                    .as_ref()
+                    .map(TryInto::try_into)
+                    .transpose()?,
+            })
+        });
+        Ok(Self {
+            visited_at: times.timestamp(saved.visited_at)?,
+            event: saved.event.clone(),
+            args: restore_params(&saved.args)?,
+            completed: completed.transpose()?,
+        })
     }
 }

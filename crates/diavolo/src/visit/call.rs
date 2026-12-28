@@ -3,6 +3,7 @@ use super::impl_visit;
 use crate::call_stack::CallParams;
 use crate::clock::Timestamp;
 use crate::kept_value::KeptValue;
+use crate::saved::{Broken, SavedCallVisit, SavedResult, Times, restore_params, save_params};
 use dialogue::{NodeKey, Qualified};
 
 impl_visit!(CallVisit, Call);
@@ -57,6 +58,33 @@ impl CallVisit {
             returned_at: now,
             value,
         });
+    }
+
+    pub(crate) fn save(&self) -> SavedCallVisit {
+        SavedCallVisit {
+            visited_at: self.visited_at.since_start(),
+            target: self.target.clone(),
+            args: save_params(&self.args),
+            returned: self.returned.as_ref().map(|returned| SavedResult {
+                at: returned.returned_at.since_start(),
+                value: (&returned.value).into(),
+            }),
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedCallVisit, times: Times) -> Result<Self, Broken> {
+        let returned = saved.returned.as_ref().map(|returned| {
+            Ok(Returned {
+                returned_at: times.timestamp(returned.at)?,
+                value: (&returned.value).try_into()?,
+            })
+        });
+        Ok(Self {
+            visited_at: times.timestamp(saved.visited_at)?,
+            target: saved.target.clone(),
+            args: restore_params(&saved.args)?,
+            returned: returned.transpose()?,
+        })
     }
 }
 

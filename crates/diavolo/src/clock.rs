@@ -65,6 +65,21 @@ impl Clock {
         }
     }
 
+    /// The clock of a dialogue that started at `started_at` and goes on at `now`. `None` if there
+    /// is no such date, with some time left to go on.
+    pub(crate) fn resumed(started_at: SystemTime, now: Timestamp) -> Option<Self> {
+        const LEFT: Duration = Duration::from_secs(1 << 36);
+        started_at.checked_add(now.0)?.checked_add(LEFT)?;
+        let clock = Self::new(started_at);
+        clock.now.set(now);
+        Some(clock)
+    }
+
+    /// When the dialogue started, as [`Clock::new`] was given.
+    pub(crate) fn started_at(&self) -> SystemTime {
+        self.started_at
+    }
+
     pub(crate) fn now(&self) -> Timestamp {
         self.now.get()
     }
