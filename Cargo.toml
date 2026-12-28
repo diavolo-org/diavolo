@@ -31,7 +31,9 @@ face-tag = { version = "0.0.1", path = "crates/face-tag" }
 # The Boa crates must be one version: dialogue parses texts with the parser that diavolo's
 # engine later runs them with.
 boa_ast = "0.22.0"
-boa_engine = "0.22.0"
+# Without `float16` and `xsum`, on by default: a dialogue has no use for 16-bit floats or
+# `Math.sumPrecise`. `temporal` is for the times in `lines` and `prev`.
+boa_engine = { version = "0.22.0", default-features = false, features = ["temporal"] }
 boa_interner = "0.22.0"
 boa_parser = "0.22.0"
 # Matches an input's `pattern`: the engine Boa runs JavaScript's regular expressions with.

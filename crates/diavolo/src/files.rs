@@ -2,7 +2,7 @@
 //! through another.
 
 use dialogue::{
-    Dialogue, Event, EventName, ImportName, Node, NodeKey, Nodes, Qualified, TypeScope,
+    Dialogue, Event, EventName, ImportName, Node, NodeKey, Nodes, ParamName, Qualified, TypeScope,
 };
 
 use std::collections::HashMap;
@@ -130,6 +130,11 @@ impl Files {
 impl File {
     fn nodes(&self) -> &Nodes {
         self.dialogue.nodes()
+    }
+
+    /// The params of the file that its node `key` may change.
+    pub(crate) fn changed_by(&self, key: &NodeKey) -> impl Iterator<Item = &ParamName> {
+        self.dialogue.changed_by(key)
     }
 
     pub(crate) fn path(&self) -> Option<&str> {
@@ -312,6 +317,25 @@ nodes:
     }
 
     /// Imported by two files, a file is still one: its nodes count every visit.
+    /// An imported file has global objects of its own, frozen as the dialogue's are.
+    #[test]
+    fn an_imported_file_cannot_change_what_expressions_read() {
+        let code = exit_code(&[
+            (
+                "a.yml",
+                "imports: { b: ./b.yml }\nnodes:\n  main:\n  - id: x\n    call: b.main\n  \
+                 - exit: 'lines.x.returned === \"false,false,true\" ? 0 : 1'\n",
+            ),
+            (
+                "b.yml",
+                "nodes:\n  main:\n  - id: x\n    compute: >-\n      \
+                 [Reflect.set(globalThis, 'leak', 1), Reflect.set(Math, 'leak', 1),\n      \
+                 Math.random() < 1].join()\n  - return: lines.x.value\n",
+            ),
+        ]);
+        assert_eq!(code, 0);
+    }
+
     #[test]
     fn a_file_imported_twice_is_one_file() {
         let intro = "

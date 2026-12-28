@@ -1,4 +1,4 @@
-use super::super::JsExpression;
+use super::super::{JsExpression, ParseJsCodeError};
 use crate::dialogue::de::strict::not_null;
 
 use serde::{Deserialize, Serialize, de};
@@ -42,13 +42,22 @@ where
     }
 }
 
-/// Reads the expression of a line that has to give a value, such as `compute` or one of `set`:
+/// Reads the expression of a line that has to give a value, such as one of `set`:
 /// written as the value of `return` is, but for `null`, which would give none.
 pub(super) fn deserialize_value<'de, D>(deserializer: D) -> Result<JsExpression, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     not_null::<_, Return>(deserializer).map(|value| value.expression)
+}
+
+/// Reads the expression of a `compute` line: as [`deserialize_value`], but it may read a random
+/// number or the real time.
+pub(super) fn deserialize_compute<'de, D>(deserializer: D) -> Result<JsExpression, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    not_null::<_, ComputeExpression>(deserializer).map(|value| value.0)
 }
 
 /// Writes an expression as [`deserialize_value`] reads it.
@@ -70,67 +79,84 @@ impl<'de> Deserialize<'de> for Return {
     where
         D: serde::Deserializer<'de>,
     {
-        // A visitor rather than `#[serde(untagged)]`, which would report only that no
-        // variant matched, not what was expected.
-        struct Visitor;
+        deserializer
+            .deserialize_any(ExpressionVisitor(JsExpression::try_from))
+            .map(|expression| Return { expression })
+    }
+}
 
-        impl Visitor {
-            fn expression<E: de::Error>(source: String) -> Result<Return, E> {
-                JsExpression::try_from(source)
-                    .map(|expression| Return { expression })
-                    .map_err(E::custom)
-            }
-        }
+/// The expression of a `compute` line, written as that of a [`Return`] is.
+struct ComputeExpression(JsExpression);
 
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Return;
+impl<'de> Deserialize<'de> for ComputeExpression {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer
+            .deserialize_any(ExpressionVisitor(JsExpression::for_compute))
+            .map(Self)
+    }
+}
 
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a string to evaluate, a number, a boolean or null")
-            }
+/// Reads the value of a [`Return`], and makes an expression of its source with the function it
+/// holds.
+///
+/// A visitor rather than `#[serde(untagged)]`, which would report only that no variant matched,
+/// not what was expected.
+struct ExpressionVisitor(fn(String) -> Result<JsExpression, ParseJsCodeError>);
 
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Self::expression(v.to_owned())
-            }
+impl ExpressionVisitor {
+    fn expression<E: de::Error>(self, source: String) -> Result<JsExpression, E> {
+        (self.0)(source).map_err(E::custom)
+    }
+}
 
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Self::expression(v)
-            }
+impl<'de> de::Visitor<'de> for ExpressionVisitor {
+    type Value = JsExpression;
 
-            // Numbers go through `f64`, as they did when this was an untagged enum.
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                self.visit_f64(v as f64)
-            }
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a string to evaluate, a number, a boolean or null")
+    }
 
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                self.visit_f64(v as f64)
-            }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        self.expression(v.to_owned())
+    }
 
-            /// As JavaScript writes the number: Rust writes infinity as `inf`, which JavaScript
-            /// would read as a variable. (`NaN` is written alike.)
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                let source = match v {
-                    f64::INFINITY => "Infinity".to_owned(),
-                    f64::NEG_INFINITY => "-Infinity".to_owned(),
-                    v => v.to_string(),
-                };
-                Self::expression(source)
-            }
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+        self.expression(v)
+    }
 
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Self::expression(v.to_string())
-            }
+    // Numbers go through `f64`, as they did when this was an untagged enum.
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        self.visit_f64(v as f64)
+    }
 
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Self::expression("undefined".to_owned())
-            }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        self.visit_f64(v as f64)
+    }
 
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-        }
+    /// As JavaScript writes the number: Rust writes infinity as `inf`, which JavaScript
+    /// would read as a variable. (`NaN` is written alike.)
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        let source = match v {
+            f64::INFINITY => "Infinity".to_owned(),
+            f64::NEG_INFINITY => "-Infinity".to_owned(),
+            v => v.to_string(),
+        };
+        self.expression(source)
+    }
 
-        deserializer.deserialize_any(Visitor)
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        self.expression(v.to_string())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.expression("undefined".to_owned())
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        self.visit_unit()
     }
 }
 

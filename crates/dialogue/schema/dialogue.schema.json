@@ -64,7 +64,7 @@
       "items": { "$ref": "#/$defs/emphasisName" }
     },
     "nodes": {
-      "description": "Map of node name to the node. Execution starts at `main`, which takes no params.",
+      "description": "Map of node name to the node. Execution starts at `main`, which takes no params, and may change every `mut` param without `mutates`.",
       "type": "object",
       "required": ["main"],
       "propertyNames": { "$ref": "#/$defs/nodeKey" },
@@ -73,8 +73,16 @@
           "$ref": "#/$defs/node",
           "not": {
             "type": "object",
-            "required": ["params"],
-            "properties": { "params": { "minProperties": 1 } }
+            "anyOf": [
+              {
+                "required": ["params"],
+                "properties": { "params": { "minProperties": 1 } }
+              },
+              {
+                "required": ["mutates"],
+                "properties": { "mutates": { "minItems": 1 } }
+              }
+            ]
           }
         }
       },
@@ -113,7 +121,7 @@
     },
 
     "node": {
-      "description": "A node: its lines, or, when it takes params, a map of `params` and `lines`.",
+      "description": "A node: its lines, or, when it takes params or changes the dialogue's, a map of `params`, `mutates` and `lines`.",
       "oneOf": [
         { "$ref": "#/$defs/lines" },
         {
@@ -126,6 +134,12 @@
               "type": "object",
               "propertyNames": { "$ref": "#/$defs/paramName" },
               "additionalProperties": { "$ref": "#/$defs/paramType" }
+            },
+            "mutates": {
+              "description": "The dialogue's `mut` params that the node may change, itself or through the nodes it calls. It can change no other. That each is declared `mut`, and that none is missing, is checked by the parser.",
+              "type": "array",
+              "items": { "$ref": "#/$defs/paramName" },
+              "uniqueItems": true
             },
             "lines": { "$ref": "#/$defs/lines" }
           }
@@ -398,7 +412,7 @@
         "id": { "$ref": "#/$defs/lineId" },
         "if": { "$ref": "#/$defs/lineIf" },
         "compute": {
-          "description": "Evaluated when the line is reached, and kept as `lines.<id>.value`.",
+          "description": "Evaluated when the line is reached, and kept as `lines.<id>.value`. The only expression that may use `Math.random()` and `realtime.now()`.",
           "$ref": "#/$defs/jsValue"
         }
       }

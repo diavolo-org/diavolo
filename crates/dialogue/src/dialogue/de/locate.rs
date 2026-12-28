@@ -3,8 +3,8 @@
 //! serde_yaml does not hand out positions of values, but it puts the position of the value
 //! being read on an error that a `Deserialize` impl raises. So the source is read again
 //! with a seed that walks to `nodes.<node>[<index>]` (or `nodes.<node>.lines[<index>]` for a
-//! node written as a map), `params`, `nodes.<node>.params`, `types.<name>`, `events.<name>` or
-//! `imports.<name>`, and fails there with a marker error, whose position is the value's.
+//! node written as a map), `params`, `nodes.<node>.params`, `nodes.<node>.mutates`,
+//! `types.<name>`, `events.<name>` or `imports.<name>`, and fails there with a marker error, whose position is the value's.
 
 use crate::dialogue::line_location::DialogueLocation;
 use crate::dialogue::validate_impl::SourcePosition;
@@ -29,6 +29,13 @@ pub(crate) fn in_yaml(source: &str, location: &DialogueLocation) -> Option<Sourc
                 Step::Key("nodes"),
                 Step::Key(node.as_str()),
                 Step::Key("params"),
+            ]
+        }
+        DialogueLocation::NodeMutates(node) => {
+            vec![
+                Step::Key("nodes"),
+                Step::Key(node.as_str()),
+                Step::Key("mutates"),
             ]
         }
         DialogueLocation::Type(name) => vec![Step::Key("types"), Step::Key(name.as_str())],

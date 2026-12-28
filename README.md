@@ -16,12 +16,15 @@ nodes:
     call: buy
   - message: See you!
   buy:
-  - set: { gold: gold - 30 }
-  - message: Here you are. ${gold}G left.
+    mutates: [gold]
+    lines:
+    - set: { gold: gold - 30 }
+    - message: Here you are. ${gold}G left.
 ```
 
 - **Lines** for messages, choices, confirms and selections with quantities, and for moving between nodes (`goto`, `call`, `return`, `exit`).
 - **Typed params**: the host gives a dialogue its values, and is told when the dialogue changes them.
+- **Few side effects**: only a `set` line changes anything, a node says which params it changes, and a seed decides the random numbers.
 - **Checked when loaded**: mistakes are reported with their line and column, and a JSON Schema gives completion in editors.
 - **Texts in several languages** in one file.
 - **Time given by the host**: a dialogue pauses, slows down and is tested the way the game is.

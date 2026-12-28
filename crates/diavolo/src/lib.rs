@@ -14,6 +14,7 @@ mod input_rules;
 mod kept_value;
 mod marked_text;
 mod playback;
+mod random;
 mod runner;
 mod store;
 mod view;
