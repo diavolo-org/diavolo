@@ -106,7 +106,7 @@ impl View {
             .map(|site| {
                 let line = (site.cursor.line_position.index())
                     .and_then(|index| files.node(&site.cursor.node)?.get(index));
-                let visit = data.visit_log.choice_visit(&site.cursor, site.visit_index);
+                let visit = data.visit_log.choice_visit(&site.cursor, site.frame);
                 let (Some(LineType::Choice(choice)), Some(visit)) =
                     (line.map(|line| &line.r#type), visit)
                 else {

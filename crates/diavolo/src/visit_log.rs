@@ -31,8 +31,7 @@ impl VisitLog {
         }
     }
 
-    /// Records a visit to the line at `cursor` by `frame`, returning its index among the
-    /// line's visits (`None` for an `exit` line, which keeps none).
+    /// Records a visit to the line at `cursor` by `frame`. An `exit` line keeps none.
     pub(crate) fn visit_line(
         &mut self,
         cursor: &Cursor,
@@ -40,7 +39,7 @@ impl VisitLog {
         initial_fast_forward: bool,
         evaluated_line: EvaluatedLine,
         now: Timestamp,
-    ) -> Option<usize> {
+    ) {
         let line_visits = self
             .get_mut(&cursor.node)
             .expect("Node must be initialized before visiting lines")
@@ -53,7 +52,7 @@ impl VisitLog {
             .map(|(_, line_visits)| line_visits)
             .expect("Line must be initialized before visiting");
 
-        let index = match line_visits {
+        match line_visits {
             LineVisits::Message(visits) => visits.push(
                 frame,
                 MessageVisit::new(
@@ -122,10 +121,17 @@ impl VisitLog {
             }
             LineVisits::Exit => {
                 tracing::warn!("An exit line keeps no visits");
-                return None;
             }
-        };
-        Some(index)
+        }
+    }
+
+    /// Forgets what `frame`, a call of `node` that has ended, did: nothing can read it any more,
+    /// but for how many visits there were.
+    pub(crate) fn end_call(&mut self, node: &NodeId, frame: FrameId) {
+        let lines = self.get_mut(node).into_iter().flat_map(|node| &mut node.0);
+        for (_, line_visits) in lines {
+            line_visits.end_call(frame);
+        }
     }
 
     pub(crate) fn node_visits(&self, node_id: &NodeId) -> Option<&NodeVisits> {
@@ -139,13 +145,9 @@ impl VisitLog {
         cursor: &Cursor,
         frame: FrameId,
     ) -> Option<&mut T> {
-        self.visits_mut::<T>(cursor)
+        self.line_visits_mut(cursor)
+            .and_then(T::visits_mut)
             .and_then(|s| s.latest_mut(frame))
-    }
-
-    /// Every visit to the line at `cursor`, if it is a `T` line.
-    pub(crate) fn visits_mut<T: Visit>(&mut self, cursor: &Cursor) -> Option<&mut VisitsOf<T>> {
-        self.line_visits_mut(cursor).and_then(T::visits_mut)
     }
 
     /// The latest visit to the line at `cursor` that `frame` made, if it is a line that is
@@ -154,18 +156,10 @@ impl VisitLog {
         self.line_visits(cursor)?.shown_visit(frame)
     }
 
-    /// The index of the latest visit to the choice at `cursor` that `frame` can see.
-    pub(crate) fn latest_choice_index(&self, cursor: &Cursor, frame: FrameId) -> Option<usize> {
+    /// The latest visit to the choice at `cursor` that `frame` made.
+    pub(crate) fn choice_visit(&self, cursor: &Cursor, frame: FrameId) -> Option<&ChoiceVisit> {
         match self.line_visits(cursor)? {
-            LineVisits::Choice(visits) => visits.latest_index(frame),
-            _ => None,
-        }
-    }
-
-    /// The visit with index `visit_index` to the choice at `cursor`.
-    pub(crate) fn choice_visit(&self, cursor: &Cursor, visit_index: usize) -> Option<&ChoiceVisit> {
-        match self.line_visits(cursor)? {
-            LineVisits::Choice(visits) => visits.get(visit_index),
+            LineVisits::Choice(visits) => visits.latest(frame),
             _ => None,
         }
     }
@@ -216,7 +210,7 @@ impl DerefMut for NodeVisits {
     }
 }
 
-/// Every visit to one line, kept as the visits of its line type (an `exit` line keeps none).
+/// The visits to one line, kept as the visits of its line type (an `exit` line keeps none).
 #[derive(Debug)]
 pub(crate) enum LineVisits {
     Message(VisitsOf<MessageVisit>),
@@ -245,6 +239,28 @@ pub(crate) enum ShownVisit<'a> {
     Input(&'a InputVisit),
 }
 
+/// Does the same with the visits of whatever type of line `$line_visits` is of, or `$exit` for an
+/// `exit` line, which keeps none.
+macro_rules! match_visits {
+    ($line_visits:expr, $visits:ident => $do:expr, Exit => $exit:expr) => {
+        match $line_visits {
+            LineVisits::Message($visits) => $do,
+            LineVisits::Confirm($visits) => $do,
+            LineVisits::Choice($visits) => $do,
+            LineVisits::Selection($visits) => $do,
+            LineVisits::Input($visits) => $do,
+            LineVisits::Set($visits) => $do,
+            LineVisits::Compute($visits) => $do,
+            LineVisits::Goto($visits) => $do,
+            LineVisits::Call($visits) => $do,
+            LineVisits::Event($visits) => $do,
+            LineVisits::Wait($visits) => $do,
+            LineVisits::Return($visits) => $do,
+            LineVisits::Exit => $exit,
+        }
+    };
+}
+
 impl LineVisits {
     /// The latest visit that `frame` made, if the line is one that is shown and has one.
     fn shown_visit(&self, frame: FrameId) -> Option<ShownVisit<'_>> {
@@ -266,59 +282,22 @@ impl LineVisits {
     }
 
     pub(crate) fn is_visited(&self) -> bool {
-        match self {
-            LineVisits::Message(s) => !s.is_empty(),
-            LineVisits::Confirm(s) => !s.is_empty(),
-            LineVisits::Choice(s) => !s.is_empty(),
-            LineVisits::Selection(s) => !s.is_empty(),
-            LineVisits::Input(s) => !s.is_empty(),
-            LineVisits::Set(s) => !s.is_empty(),
-            LineVisits::Compute(s) => !s.is_empty(),
-            LineVisits::Goto(s) => !s.is_empty(),
-            LineVisits::Call(s) => !s.is_empty(),
-            LineVisits::Event(s) => !s.is_empty(),
-            LineVisits::Wait(s) => !s.is_empty(),
-            LineVisits::Return(s) => !s.is_empty(),
-            LineVisits::Exit => false,
-        }
+        self.visited_count() > 0
     }
 
     pub(crate) fn visited_count(&self) -> usize {
-        match self {
-            LineVisits::Message(s) => s.len(),
-            LineVisits::Confirm(s) => s.len(),
-            LineVisits::Choice(s) => s.len(),
-            LineVisits::Selection(s) => s.len(),
-            LineVisits::Input(s) => s.len(),
-            LineVisits::Set(s) => s.len(),
-            LineVisits::Compute(s) => s.len(),
-            LineVisits::Goto(s) => s.len(),
-            LineVisits::Call(s) => s.len(),
-            LineVisits::Event(s) => s.len(),
-            LineVisits::Wait(s) => s.len(),
-            LineVisits::Return(s) => s.len(),
-            LineVisits::Exit => 0,
-        }
+        match_visits!(self, visits => visits.count(), Exit => 0)
     }
 
     /// How many times `frame` itself visited the line; visits by its nested calls (a node
     /// calling itself) and by other calls of the node are not counted.
     pub(crate) fn visited_count_in(&self, frame: FrameId) -> usize {
-        match self {
-            LineVisits::Message(s) => s.count_in(frame),
-            LineVisits::Confirm(s) => s.count_in(frame),
-            LineVisits::Choice(s) => s.count_in(frame),
-            LineVisits::Selection(s) => s.count_in(frame),
-            LineVisits::Input(s) => s.count_in(frame),
-            LineVisits::Set(s) => s.count_in(frame),
-            LineVisits::Compute(s) => s.count_in(frame),
-            LineVisits::Goto(s) => s.count_in(frame),
-            LineVisits::Call(s) => s.count_in(frame),
-            LineVisits::Event(s) => s.count_in(frame),
-            LineVisits::Wait(s) => s.count_in(frame),
-            LineVisits::Return(s) => s.count_in(frame),
-            LineVisits::Exit => 0,
-        }
+        match_visits!(self, visits => visits.count_in(frame), Exit => 0)
+    }
+
+    /// Forgets what `frame`, which has ended, did.
+    fn end_call(&mut self, frame: FrameId) {
+        match_visits!(self, visits => visits.end_call(frame), Exit => ())
     }
 }
 
@@ -342,71 +321,101 @@ impl From<&LineType> for LineVisits {
     }
 }
 
-/// Every visit to one line, in the order they were made, each with the frame that made it.
+/// The visits to one line: how many there were, and of those by each call of its node that still
+/// runs, the latest. Nothing reads an older one, so a dialogue that goes on for long does not keep
+/// more and more.
 #[derive(Debug)]
 pub(crate) struct VisitsOf<T: Visit> {
-    visits: Vec<T>,
-    /// The frame of each visit in `visits`, at the same index.
-    frames: Vec<FrameId>,
+    /// How many there were, by calls that have ended too.
+    count: usize,
+    /// Those by each call that made any, an earlier call first.
+    calls: Vec<VisitsInCall<T>>,
+}
+
+/// The visits one call of a node made to a line: at least one.
+#[derive(Debug)]
+struct VisitsInCall<T> {
+    frame: FrameId,
+    count: usize,
+    latest: T,
+    /// Which visit to the line `latest` is, counting those by every call.
+    latest_index: usize,
 }
 
 impl<T: Visit> Default for VisitsOf<T> {
     fn default() -> Self {
         VisitsOf {
-            visits: Vec::new(),
-            frames: Vec::new(),
+            count: 0,
+            calls: Vec::new(),
         }
     }
 }
 
-/// Read-only: a visit is added with [`VisitsOf::push`], which records its frame.
-impl<T: Visit> Deref for VisitsOf<T> {
-    type Target = [T];
-
-    fn deref(&self) -> &Self::Target {
-        &self.visits
-    }
-}
-
 impl<T: Visit> VisitsOf<T> {
-    /// Adds a visit by `frame`, returning its index.
-    pub(crate) fn push(&mut self, frame: FrameId, visit: T) -> usize {
-        self.visits.push(visit);
-        self.frames.push(frame);
-        self.visits.len() - 1
+    /// Adds a visit by `frame`, in place of the one it made before.
+    pub(crate) fn push(&mut self, frame: FrameId, visit: T) {
+        let latest_index = self.count;
+        self.count += 1;
+        match self.calls.iter_mut().rfind(|call| call.frame == frame) {
+            Some(call) => {
+                call.count += 1;
+                call.latest = visit;
+                call.latest_index = latest_index;
+            }
+            None => self.calls.push(VisitsInCall {
+                frame,
+                count: 1,
+                latest: visit,
+                latest_index,
+            }),
+        }
     }
 
-    /// The visit at `index`, as [`push`](Self::push) returned it.
-    pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        self.visits.get_mut(index)
+    /// How many visits there were.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// How many of the visits `frame` itself made.
+    pub(crate) fn count_in(&self, frame: FrameId) -> usize {
+        self.in_call(frame).map_or(0, |call| call.count)
     }
 
     /// The latest visit that `frame` made itself. What other calls of the node did, earlier or
     /// nested ones (a node calling itself), belongs to those calls: a node starts each call
     /// knowing nothing of them but the counts.
     pub(crate) fn latest(&self, frame: FrameId) -> Option<&T> {
-        self.latest_index(frame).map(|index| &self.visits[index])
+        self.in_call(frame).map(|call| &call.latest)
     }
 
-    /// The index of the latest visit that `frame` made itself; see [`latest`](Self::latest).
-    pub(crate) fn latest_index(&self, frame: FrameId) -> Option<usize> {
-        self.frames
-            .iter()
-            .rposition(|&visit_frame| visit_frame == frame)
+    /// The latest visit that `frame` made itself, with an index no other visit to the line has;
+    /// see [`latest`](Self::latest).
+    fn latest_with_index(&self, frame: FrameId) -> Option<(usize, &T)> {
+        self.in_call(frame)
+            .map(|call| (call.latest_index, &call.latest))
     }
 
     /// The latest visit that `frame` made itself; see [`latest`](Self::latest).
     pub(crate) fn latest_mut(&mut self, frame: FrameId) -> Option<&mut T> {
-        self.latest_index(frame)
-            .map(move |index| &mut self.visits[index])
+        (self.calls.iter_mut())
+            .rfind(|call| call.frame == frame)
+            .map(|call| &mut call.latest)
     }
 
-    /// How many of the visits `frame` itself made.
-    pub(crate) fn count_in(&self, frame: FrameId) -> usize {
-        self.frames
-            .iter()
-            .filter(|&&visit_frame| visit_frame == frame)
-            .count()
+    /// How many visits are kept.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> usize {
+        self.calls.len()
+    }
+
+    /// Forgets the visits of `frame`, which has ended, but for how many there were.
+    fn end_call(&mut self, frame: FrameId) {
+        self.calls.retain(|call| call.frame != frame);
+    }
+
+    /// From the latest call, as it is mostly the one asked for.
+    fn in_call(&self, frame: FrameId) -> Option<&VisitsInCall<T>> {
+        self.calls.iter().rfind(|call| call.frame == frame)
     }
 }
 
@@ -452,8 +461,8 @@ impl InputVisits {
 impl ComputeVisits {
     /// The value of the expression on the visit, and the index of the visit.
     pub(crate) fn value(&self, frame: FrameId) -> Option<(usize, &KeptValue)> {
-        let index = self.latest_index(frame)?;
-        Some((index, self.visits[index].value()))
+        let (index, visit) = self.latest_with_index(frame)?;
+        Some((index, visit.value()))
     }
 }
 
@@ -477,7 +486,7 @@ impl CallVisits {
 
     /// What the called node returned, once it has, and the index of the visit.
     pub(crate) fn returned(&self, frame: FrameId) -> Option<(usize, &Returned)> {
-        let index = self.latest_index(frame)?;
-        Some((index, self.visits[index].returned()?))
+        let (index, visit) = self.latest_with_index(frame)?;
+        Some((index, visit.returned()?))
     }
 }

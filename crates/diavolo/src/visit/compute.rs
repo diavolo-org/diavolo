@@ -58,15 +58,18 @@ mod tests {
         let mut line_visits = LineVisits::Compute(compute_visits);
         let states = ComputeVisit::visits_mut(&mut line_visits)
             .expect("Compute variant holds ComputeVisits");
-        assert_eq!(states.len(), 1);
-        assert_eq!(states[0].value(), &KeptValue::from(1));
+        assert_eq!(states.count(), 1);
+        assert_eq!(
+            states.latest(FrameId::MAX).map(ComputeVisit::value),
+            Some(&KeptValue::from(1))
+        );
 
         let mut other = LineVisits::Return(VisitsOf::<ReturnVisit>::default());
         assert!(ComputeVisit::visits_mut(&mut other).is_none());
     }
 
     #[test]
-    fn visits_mut_records_visits_in_order() {
+    fn a_visit_takes_the_place_of_the_one_before() {
         let mut line_visits = LineVisits::Compute(VisitsOf::default());
         let states = ComputeVisit::visits_mut(&mut line_visits)
             .expect("Compute variant holds ComputeVisits");
@@ -81,7 +84,7 @@ mod tests {
 
         assert_eq!(line_visits.visited_count(), 2);
         let last = ComputeVisit::visits_mut(&mut line_visits)
-            .and_then(|s| s.last())
+            .and_then(|s| s.latest(FrameId::MAX))
             .unwrap();
         assert_eq!(last.value(), &KeptValue::from(2));
         assert_eq!(last.visited_at(), timestamp_at(2));

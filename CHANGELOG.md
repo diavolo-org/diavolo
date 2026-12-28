@@ -158,6 +158,9 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `selection` were one too many. They are now the same as in the line's texts.
 - `diavolo`: a `Runner` whose dialogue kept a list or an object with `compute` or `return` was
   never freed.
+- `diavolo`: a `Runner` kept all of every visit to every line, so a dialogue that went on for long
+  took more and more memory. It now keeps the latest visit by each call that still runs, and
+  counts the rest.
 
 ## 0.0.1 - 2026-12-27
 

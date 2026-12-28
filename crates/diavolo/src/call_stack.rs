@@ -11,7 +11,7 @@ use dialogue::ParamName;
 pub(crate) struct FrameId(u64);
 
 impl FrameId {
-    /// The largest id: with it, the latest visit of every frame counts.
+    /// An id no call gets.
     #[cfg(test)]
     pub(crate) const MAX: Self = FrameId(u64::MAX);
 }
@@ -23,8 +23,8 @@ pub(crate) struct CallSite {
     pub caller: Caller,
     /// The caller's cursor at the line.
     pub cursor: Cursor,
-    /// The index of the visit among that line's visits.
-    pub visit_index: usize,
+    /// The call that made the visit, whose latest to the line it stays while the called node runs.
+    pub frame: FrameId,
 }
 
 /// The kind of line that calls a node.
@@ -111,12 +111,10 @@ impl CallStack {
     }
 
     /// Ends the calls down to the latest one a choice made, that one included, so that the choice
-    /// is the current line again. Nothing changes if there is none.
-    pub(crate) fn pop_to_choice(&mut self) {
+    /// is the current line again. Returns the frames removed: none if no choice made a call.
+    pub(crate) fn pop_to_choice(&mut self) -> Vec<Frame> {
         let opened = (self.frames.iter()).rposition(|frame| frame.choice_site().is_some());
-        if let Some(index) = opened {
-            self.frames.truncate(index);
-        }
+        opened.map_or_else(Vec::new, |index| self.frames.split_off(index))
     }
 
     /// The visits to choices that nodes are open over, the first opened first.
@@ -124,8 +122,9 @@ impl CallStack {
         self.frames.iter().filter_map(Frame::choice_site)
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.frames.clear();
+    /// Removes every frame, returning them.
+    pub(crate) fn clear(&mut self) -> Vec<Frame> {
+        std::mem::take(&mut self.frames)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
