@@ -6,7 +6,7 @@ mod evaluated_line;
 
 use super::arg_value::{ArgValue, PathError};
 use super::args_state::ArgsError;
-use super::boa_ctx::{BoaCtx, EvaluatedResponse};
+use super::boa_ctx::{BoaCtx, EvaluatedResponse, NotData, PlainValue, ScriptError};
 use super::call_stack::{CallParams, Caller};
 use super::clock::{Clock, Timestamp};
 use super::data::{Data, Evaluating};
@@ -14,22 +14,20 @@ use super::dialogue_ctx::DialogueCtx;
 use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
 use super::files::{FileId, Files, NodeId};
-use super::snapshot::snapshot;
+use super::kept_value::KeptValue;
 use super::store::Store;
 use super::view::{ChoiceView, View};
 use super::visit::{
     ChoiceVisit, ConfirmVisit, EvaluatedInput, InputVisit, MessageVisit, SelectionVisit, WaitVisit,
 };
 use dialogue::{
-    Call, CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, LineType, Node, NodeKey, ParamName,
-    Qualified, TypeScope,
+    Call, CallArgs, CallTarget, Dialogue, GotoValue, ItemKey, JsExpression, LineType, Node,
+    NodeKey, ParamName, Qualified, TypeScope,
 };
 use error::ActionError;
 pub use error::{Dispatched, Rejection, RunError, StartError};
 pub(crate) use evaluated_line::EvaluatedLine;
 use evaluated_line::Next;
-
-use boa_engine::JsValue;
 
 use std::ops::ControlFlow;
 
@@ -311,7 +309,8 @@ impl Runner {
         let args = data.dialogue_ctx.args_state(dialogue.params(), types)?;
         // Only defines properties, and freezes them without reading them; no JS that reads `data`
         // is evaluated while it is locked here.
-        args.register_in_boa_context(&mut self.boa_ctx, &self.store.data)
+        self.boa_ctx
+            .define_args(&args, &self.store.data)
             .map_err(RunError::from)?;
         self.boa_ctx.freeze_globals().map_err(RunError::from)?;
         data.args = args;
@@ -354,7 +353,7 @@ impl Runner {
                 if data.has_no_next_line(&self.files) {
                     tracing::debug!("Cannot advance further, returning to caller");
                     // Ending without a `return` line run in this call returns `undefined`.
-                    reopen = data.ret(JsValue::undefined()) == Some(Caller::Choice);
+                    reopen = data.ret(KeptValue::default()) == Some(Caller::Choice);
                     continue;
                 }
                 data.call_stack.advance();
@@ -486,7 +485,7 @@ impl Runner {
                 let response_texts = confirm
                     .response()
                     .map(|response_texts| {
-                        Ok::<_, boa_engine::JsError>(EvaluatedResponse {
+                        Ok::<_, ScriptError>(EvaluatedResponse {
                             yes: ctx.eval_markups(&response_texts.yes)?,
                             no: ctx.eval_markups(&response_texts.no)?,
                         })
@@ -536,14 +535,12 @@ impl Runner {
                         let (param_type, types) = data.args.type_of(target);
                         (param_type.clone(), types.clone())
                     };
-                    let value = ctx.eval_expression(expression)?;
                     let value =
-                        ArgValue::from_js(&value, &param_type, &types, ctx)?.map_err(|error| {
-                            RunError::SetType {
+                        ctx.eval_arg(expression, &param_type, &types)?
+                            .map_err(|error| RunError::SetType {
                                 target: target.clone(),
                                 error: Box::new(error),
-                            }
-                        })?;
+                            })?;
                     tracing::debug!("Setting '{target}' to {value}");
                     changes.push((target, value));
                 }
@@ -557,13 +554,9 @@ impl Runner {
             }
             LineType::Compute(compute) => {
                 let value = ctx.eval_compute(&compute.expression)?;
-                let value = snapshot(&value, ctx)?.map_err(|error| {
-                    RunError::InvalidValue(format!(
-                        "compute must give data, but '{}' gave {error}",
-                        compute.expression
-                    ))
-                })?;
-                EvaluatedLine::Compute(value)
+                EvaluatedLine::Compute(
+                    value.map_err(|error| not_data("compute", &compute.expression, error))?,
+                )
             }
             LineType::Goto(goto) => {
                 let target = match &goto.value {
@@ -612,23 +605,19 @@ impl Runner {
             }
             LineType::Wait(wait) => EvaluatedLine::Wait(*wait),
             LineType::Return(r#return) => {
-                let value = ctx.eval_expression(&r#return.expression)?;
-                let value = snapshot(&value, ctx)?.map_err(|error| {
-                    RunError::InvalidValue(format!(
-                        "return must give data, but '{}' gave {error}",
-                        r#return.expression
-                    ))
-                })?;
-                EvaluatedLine::Return(value)
+                let value = ctx.eval_data(&r#return.expression)?;
+                EvaluatedLine::Return(
+                    value.map_err(|error| not_data("return", &r#return.expression, error))?,
+                )
             }
             LineType::Exit(exit) => {
                 use dialogue::ExitValue;
                 let code = match &exit.value {
                     ExitValue::Expression(source) => {
-                        let value = ctx.eval_expression(source)?;
+                        let value = ctx.eval_plain(source)?;
                         exit_code_of(&value).ok_or_else(|| RunError::ExitCode {
                             expression: source.to_string(),
-                            value: value.display().to_string(),
+                            value: value.to_string(),
                         })?
                     }
                     ExitValue::ExitCode(code) => *code,
@@ -729,9 +718,9 @@ impl Runner {
     ) -> Result<CallParams, RunError> {
         let mut values = Vec::with_capacity(args.len());
         for (name, expression) in args {
-            let value = ctx.eval_expression(expression)?;
             let param_type = params.get(name).expect("every arg is a param").param_type();
-            let value = ArgValue::from_js(&value, param_type, types, ctx)?
+            let value = ctx
+                .eval_arg(expression, param_type, types)?
                 .map_err(|error| type_error(name.to_string(), Box::new(error)))?;
             values.push((name, value));
         }
@@ -836,11 +825,18 @@ enum ContinueReason {
     Reopen,
 }
 
+/// The error of a `line` whose `expression` did not give data to keep.
+fn not_data(line: &str, expression: &JsExpression, error: NotData) -> RunError {
+    RunError::InvalidValue(format!(
+        "{line} must give data, but '{expression}' gave {error}"
+    ))
+}
+
 /// The exit code `value` names, if it is a number that is an integer from 0 to 255.
 ///
 /// Stricter than JavaScript's `ToUint8`, which wraps 300 to 44 and turns `undefined` or `NaN`
 /// into 0: a mistake in an `exit` expression would end the dialogue as if it had succeeded.
-fn exit_code_of(value: &boa_engine::JsValue) -> Option<u8> {
+fn exit_code_of(value: &PlainValue) -> Option<u8> {
     let n = value.as_number()?;
     (n.fract() == 0.0 && (0.0..=255.0).contains(&n)).then_some(n as u8)
 }
@@ -892,7 +888,6 @@ mod tests {
     use crate::visit_log::LineVisits;
     use crate::{ArgChange, ArgError, Dialogue, DialogueCtx, Engine};
     use crate::{MarkedText, SpanKind};
-    use boa_engine::JsValue;
     use dialogue::{FaceTag, MessageKind};
 
     fn with_args(args: &str) -> DialogueCtx {
@@ -1127,6 +1122,89 @@ nodes:
             let error = run_to_exit(&format!("  - id: c\n    compute: '{code}'\n")).unwrap_err();
             assert!(error.contains(expected), "{code}: {error}");
         }
+    }
+
+    #[test]
+    fn return_must_give_data() {
+        for (code, expected) in [
+            (
+                "x => x",
+                "return must give data, but 'x => x' gave a function",
+            ),
+            ("new Date()", "gave an object that is neither"),
+        ] {
+            let error = run_to_exit(&format!("  - return: '{code}'\n")).unwrap_err();
+            assert!(error.contains(expected), "{code}: {error}");
+        }
+    }
+
+    /// What lines keep is no JavaScript value, but reading it twice gives the same one.
+    #[test]
+    fn kept_values_are_the_same_object_each_time() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - id: made
+    compute: '({ list: [1, 2], at: Temporal.Now.instant() })'
+  - id: called
+    call: give
+  - id: again
+    call: give
+  - if: self.visited_count < 1
+    goto: called
+  - message: done
+  give:
+  - return: '[{ n: 1 }, 5n]'
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        runner.boa_ctx.eval_for_assert(
+            r#"
+            assert(lines.made.value === lines.made.value, "a compute");
+            assert(lines[0].value.at === lines.made.value.at, "a part of it");
+            assert(lines.called.returned === lines.called.returned, "a return");
+            assert(lines.called.returned !== lines.again.returned, "another line");
+            assert_eq(lines.called.returned[0].n, 1, "what is in it");
+            assert_eq(lines.called.returned[1], 5n, "a bigint");
+            assert(Object.isFrozen(lines.called.returned[0]), "frozen");
+            "#,
+        );
+    }
+
+    /// The state leads to the engine's objects and they to it, but nothing keeps them alive.
+    #[test]
+    fn a_dropped_runner_is_freed() {
+        let dialogue: Dialogue = "nodes:\n  main:\n  - id: a\n    compute: '[1]'\n  - if: self.id === null && lines.a.value[0] === 1\n    confirm: OK?\n"
+            .parse()
+            .unwrap();
+        let runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let data = std::rc::Rc::downgrade(&runner.store.data);
+        drop(runner);
+        crate::boa_ctx::collect_garbage();
+        assert!(data.upgrade().is_none());
+    }
+
+    /// A line visited again has the value of the latest visit, not the copy made of an earlier one.
+    #[test]
+    fn a_new_visit_gives_a_new_value() {
+        let mut runner = runner_with_args(
+            r#"
+params: { seen: mut list<integer> }
+nodes:
+  main:
+  - id: size
+    compute: '[seen.length]'
+  - set: { seen: '[...seen, lines.size.value[0]]' }
+  - if: seen.length < 3
+    goto: size
+  - confirm: OK?
+"#,
+            r#"{"seen": []}"#,
+        )
+        .unwrap();
+        runner.update_view();
+        assert_eq!(runner.args_json(), r#"{"seen":[0,1,2]}"#);
     }
 
     #[test]
@@ -2864,7 +2942,7 @@ nodes:
         assert!(matches!(runner.view(), View::Message(_)));
 
         let data = runner.store.data.borrow();
-        let returned = |node: NodeId, line: usize| -> Vec<Option<JsValue>> {
+        let returned = |node: NodeId, line: usize| -> Vec<Option<KeptValue>> {
             let visits = data.visit_log.node_visits(&node).unwrap();
             let LineVisits::Call(states) = &visits[line].1 else {
                 panic!("line {line} of {node} should be a call");
@@ -2882,9 +2960,9 @@ nodes:
         // depth 1) called depth 2, and the second (at depth 2) called depth 3.
         assert_eq!(
             returned(foo, 1),
-            vec![Some(JsValue::from(20)), Some(JsValue::from(30))]
+            vec![Some(KeptValue::from(20)), Some(KeptValue::from(30))]
         );
-        assert_eq!(returned(NodeId::main(), 0), vec![Some(JsValue::from(10))]);
+        assert_eq!(returned(NodeId::main(), 0), vec![Some(KeptValue::from(10))]);
     }
 
     #[test]

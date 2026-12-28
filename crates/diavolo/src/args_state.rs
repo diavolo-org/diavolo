@@ -1,22 +1,17 @@
-//! Runtime state of dialogue args, shared between Rust and the Boa context.
+//! Runtime state of dialogue args, which the dialogue's JavaScript reads.
 //!
-//! Values live in [`Data`] (as [`ArgValue`]) rather than inside JS closures. JS only reads them,
-//! as frozen copies: they are changed by the host, and by `set` lines ([`ArgsState::set`]).
+//! Values live in [`Data`](super::data::Data) (as [`ArgValue`]) rather than inside JS closures.
+//! JS only reads them, as frozen copies: they are changed by the host, and by `set` lines
+//! ([`ArgsState::set`]).
 //!
 //! Change detection is pull-based: lines only run inside `Runner` calls, so a `set` just records
 //! the change, and the host collects it afterwards with [`ArgsState::take_changes`] (exposed
 //! through `Runner::take_outputs`).
 
 use super::arg_value::{ArgValue, PathError};
-use super::data::Data;
 use dialogue::{ParamPath, ParamType, Params, TypeScope};
 
-use boa_engine::property::PropertyDescriptor;
-use boa_engine::{Context, JsObject, JsResult, JsValue, NativeFunction, js_string};
 use indexmap::IndexMap;
-
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// A change of a single `mut` arg, coalesced since the last
 /// [`Output::ArgsChanged`](crate::Output::ArgsChanged).
@@ -71,7 +66,7 @@ struct ArgSlot {
     /// from JS).
     value: ArgValue,
     /// Counts the changes of `value`, so that JS gets the same object for a list, a map or a
-    /// record until it changes (see [`ArgsState::getter`]).
+    /// record until it changes (see [`ArgsState::with_revision`]).
     revision: u64,
 }
 
@@ -126,6 +121,16 @@ impl ArgsState {
         } else {
             Err(ArgsError::Invalid(errors))
         }
+    }
+
+    /// The names of the args, in the order they are declared.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.slots.keys().map(String::as_str)
+    }
+
+    /// Current value of an arg, and how many times it has changed.
+    pub(crate) fn with_revision(&self, key: &str) -> Option<(&ArgValue, u64)> {
+        self.slots.get(key).map(|slot| (&slot.value, slot.revision))
     }
 
     /// Current value of an arg.
@@ -269,72 +274,6 @@ impl ArgsState {
             && let Some((record, _)) = types.record(record)
         {
             values.sort_by_cached_key(|field, _| record.index_of(field));
-        }
-    }
-
-    /// Defines every arg as a global accessor property of `context` whose getter reads the
-    /// value from `data`, so values set since are seen by JS. There is no setter: a `set` line
-    /// is the only way a dialogue changes an arg, whatever an expression manages to call.
-    ///
-    /// The getters lock `data`, so JS must never be evaluated while `data` is locked (the
-    /// `lines`/`self`/`prev`/`next` getters rely on the same rule).
-    pub(crate) fn register_in_boa_context(
-        &self,
-        context: &mut Context,
-        data: &Rc<RefCell<Data>>,
-    ) -> JsResult<()> {
-        for key in self.slots.keys() {
-            let getter = Self::getter(data.clone(), key.clone());
-            let descriptor = PropertyDescriptor::builder()
-                .get(getter.to_js_function(context.realm()))
-                .enumerable(true)
-                .configurable(false)
-                .build();
-            context.global_object().define_property_or_throw(
-                js_string!(key.as_str()),
-                descriptor,
-                context,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// The getter of an arg, which gives a copy: a list, a map or a record is frozen (see
-    /// [`ArgValue::to_js`]), and its copy is kept until the value changes, so that reading the
-    /// arg twice gives the same object.
-    fn getter(data: Rc<RefCell<Data>>, key: String) -> NativeFunction {
-        // The copy given to JS last, and the revision of the value it copies.
-        let cache = JsObject::with_null_proto();
-        // SAFETY: the closure captures only `Rc<RefCell<Data>>` and `String`. Arg values are
-        // stored as `ArgValue`, so no GC-managed value is captured; the cached copy is a
-        // traced capture.
-        unsafe {
-            NativeFunction::from_closure_with_captures(
-                move |_this, _args, cache: &JsObject, context| {
-                    let (value, revision) = {
-                        let data = data.borrow();
-                        let Some(slot) = data.args.slots.get(&key) else {
-                            return Ok(JsValue::undefined());
-                        };
-                        if !slot.value.is_compound() {
-                            let value = slot.value.clone();
-                            drop(data);
-                            return value.to_js(context);
-                        }
-                        let revision = slot.revision as f64;
-                        if cache.get(js_string!("revision"), context)?.as_number() == Some(revision)
-                        {
-                            return cache.get(js_string!("value"), context);
-                        }
-                        (slot.value.clone(), revision)
-                    };
-                    let value = value.to_js(context)?;
-                    cache.set(js_string!("revision"), revision, true, context)?;
-                    cache.set(js_string!("value"), value.clone(), true, context)?;
-                    Ok(value)
-                },
-                cache,
-            )
         }
     }
 }

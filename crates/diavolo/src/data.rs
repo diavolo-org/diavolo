@@ -4,12 +4,12 @@ use super::clock::Clock;
 use super::dialogue_ctx::DialogueCtx;
 use super::events::{EvaluatedEvent, EventsState, Output};
 use super::files::{Files, NodeId};
+use super::kept_value::KeptValue;
 use super::playback::Playback;
 use super::runner::{EvaluatedLine, RunError, StartError};
 use super::visit::*;
 use super::visit_log::{NodeVisits, ShownVisit, VisitLog};
 
-use boa_engine::JsValue;
 use dialogue::{Line, LineIf, LineType, Node};
 
 #[derive(Debug)]
@@ -112,7 +112,7 @@ impl Data {
 
     /// Ends the current call, giving `value` to the visit that made it if that is to a `call`
     /// line. Returns what kind of line made it, `None` for `main` started by the runner.
-    pub(crate) fn ret(&mut self, value: JsValue) -> Option<Caller> {
+    pub(crate) fn ret(&mut self, value: KeptValue) -> Option<Caller> {
         let frame = self
             .call_stack
             .pop()

@@ -156,6 +156,8 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   when they hold `kind`, which was an error.
 - `diavolo`: `self.entered_count` and `self.entered_count_in_call` in the `options.valid` of a
   `selection` were one too many. They are now the same as in the line's texts.
+- `diavolo`: a `Runner` whose dialogue kept a list or an object with `compute` or `return` was
+  never freed.
 
 ## 0.0.1 - 2026-12-27
 

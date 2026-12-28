@@ -2,12 +2,12 @@ use super::call_stack::cursor::Cursor;
 use super::call_stack::{CallParams, FrameId};
 use super::clock::Timestamp;
 use super::files::NodeId;
+use super::kept_value::KeptValue;
 use super::runner::EvaluatedLine;
 use super::visit::call::Returned;
 use super::visit::choice::Selected;
 use super::visit::selection::Committed;
 use super::visit::*;
-use boa_engine::JsValue;
 use dialogue::{GotoTarget, LineId, LineType, NodeKey, Qualified};
 
 use std::collections::HashMap;
@@ -450,9 +450,10 @@ impl InputVisits {
 }
 
 impl ComputeVisits {
-    /// The value of the expression on the visit.
-    pub(crate) fn value(&self, frame: FrameId) -> Option<&JsValue> {
-        self.latest(frame).map(|s| s.value())
+    /// The value of the expression on the visit, and the index of the visit.
+    pub(crate) fn value(&self, frame: FrameId) -> Option<(usize, &KeptValue)> {
+        let index = self.latest_index(frame)?;
+        Some((index, self.visits[index].value()))
     }
 }
 
@@ -474,7 +475,9 @@ impl CallVisits {
         self.latest(frame).map(|s| s.args())
     }
 
-    pub(crate) fn returned(&self, frame: FrameId) -> Option<&Returned> {
-        self.latest(frame).and_then(|s| s.returned())
+    /// What the called node returned, once it has, and the index of the visit.
+    pub(crate) fn returned(&self, frame: FrameId) -> Option<(usize, &Returned)> {
+        let index = self.latest_index(frame)?;
+        Some((index, self.visits[index].returned()?))
     }
 }

@@ -4,9 +4,9 @@ use crate::boa_ctx::{
 use crate::call_stack::CallParams;
 use crate::events::EvaluatedEvent;
 use crate::files::NodeId;
+use crate::kept_value::KeptValue;
 use crate::visit::EvaluatedInput;
 use crate::visit::selection::SelectionBounds;
-use boa_engine::JsValue;
 use dialogue::{GotoTarget, NodeKey, Qualified, Wait};
 
 pub(crate) enum EvaluatedLine {
@@ -23,7 +23,7 @@ pub(crate) enum EvaluatedLine {
     Input(Box<EvaluatedInput>),
     /// The args are set already.
     Set,
-    Compute(JsValue),
+    Compute(KeptValue),
     /// The target after evaluation, and the index it resolved to in the current node.
     Goto(GotoTarget, usize),
     /// The node to call, as written and as found, and the value each of its params gets.
@@ -31,7 +31,7 @@ pub(crate) enum EvaluatedLine {
     /// The event to send, by an `emit` or an `await` line.
     Event(EvaluatedEvent),
     Wait(Wait),
-    Return(JsValue),
+    Return(KeptValue),
 }
 
 /// What the runner does after visiting a line.
@@ -48,7 +48,7 @@ pub(crate) enum Next {
     /// Sends the event, and waits for the host to complete it if it is awaited.
     Send(EvaluatedEvent),
     /// Ends the current call, returning the value.
-    Return(JsValue),
+    Return(KeptValue),
 }
 
 impl EvaluatedLine {
@@ -119,7 +119,7 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_compute_or_panic(self) -> JsValue {
+    pub(crate) fn into_compute_or_panic(self) -> KeptValue {
         match self {
             EvaluatedLine::Compute(value) => value,
             _ => panic!("Called into_compute on non-Compute EvaluatedLine"),
@@ -154,7 +154,7 @@ impl EvaluatedLine {
         }
     }
 
-    pub(crate) fn into_return_or_panic(self) -> JsValue {
+    pub(crate) fn into_return_or_panic(self) -> KeptValue {
         match self {
             EvaluatedLine::Return(value) => value,
             _ => panic!("Called into_return on non-Return EvaluatedLine"),
