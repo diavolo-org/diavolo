@@ -82,9 +82,8 @@ pub(crate) struct PendingEvent {
     types: TypeScope,
     pub(crate) awaited: bool,
     pub(crate) cursor: Cursor,
-    frame: FrameId,
-    /// The index of the visit among the visits of the line at `cursor`.
-    pub(crate) visit_index: usize,
+    /// The call that made the visit, whose latest to the line it is while the event is pending.
+    pub(crate) frame: FrameId,
 }
 
 impl PendingEvent {
@@ -133,8 +132,8 @@ pub(crate) struct EventsState {
 }
 
 impl EventsState {
-    /// Sends `event`, of the visit `visit_index` to the line at `cursor` by `frame`, after
-    /// `changes`, which the args made before it.
+    /// Sends `event`, of the latest visit to the line at `cursor` by `frame`, after `changes`,
+    /// which the args made before it.
     ///
     /// The event the line sent before in the same call is no longer pending: no line can see
     /// its visit any more. One it sent in another call can still be seen there, when a node
@@ -144,7 +143,6 @@ impl EventsState {
         event: EvaluatedEvent,
         cursor: Cursor,
         frame: FrameId,
-        visit_index: usize,
         changes: Vec<ArgChange>,
     ) {
         let id = EventId(self.next_id);
@@ -167,7 +165,6 @@ impl EventsState {
             awaited,
             cursor,
             frame,
-            visit_index,
         });
 
         if !changes.is_empty() {

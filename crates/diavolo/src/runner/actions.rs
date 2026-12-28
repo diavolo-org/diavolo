@@ -149,23 +149,19 @@ impl Runner {
 
     /// Calls the node that the item `key` of the current choice, now selected, calls, if any.
     fn open_selected(&mut self, key: &ItemKey) -> Result<(), RunError> {
-        let (choice, caller, visit_index) = {
+        let (choice, caller, calls) = {
             let data = self.store.data.borrow();
             let Some(LineType::Choice(choice)) = data.current_line_type(&self.files) else {
                 unreachable!("an item was selected, so the line is a choice");
             };
             let cursor = data.call_stack.cursor();
-            let visit_index = (data.visit_log)
-                .latest_choice_index(cursor, data.call_stack.current_frame_id())
-                .expect("the choice shown has been visited");
-            (choice, cursor.node.clone(), visit_index)
-        };
-        let calls = {
-            let data = self.store.data.borrow();
-            let cursor = data.call_stack.cursor();
-            (data.visit_log.choice_visit(cursor, visit_index))
-                .and_then(|visit| visit.items().iter().find(|item| item.key == *key))
-                .is_some_and(|item| item.calls)
+            let calls = (data.visit_log)
+                .choice_visit(cursor, data.call_stack.current_frame_id())
+                .expect("the choice shown has been visited")
+                .items()
+                .iter()
+                .any(|item| item.key == *key && item.calls);
+            (choice, cursor.node.clone(), calls)
         };
         let Some(call) = choice.call(key).filter(|_| calls) else {
             return Ok(());
@@ -179,7 +175,7 @@ impl Runner {
         let mut data = self.store.data.borrow_mut();
         // The choice's message is the current line's only until the node is entered.
         Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
-        data.call(Caller::Choice, node, params, visit_index, &self.files)
+        data.call(Caller::Choice, node, params, &self.files)
     }
 
     /// Closes the node open over the latest choice, with those it called, and goes back to the
@@ -198,7 +194,7 @@ impl Runner {
                 return Err(Rejection::NothingToCancel.into());
             }
             Self::commit_fast_forward(&self.store.engine, &mut data, &self.files, true);
-            data.call_stack.pop_to_choice();
+            data.cancel_to_choice();
         }
         Ok(self.run(true)?)
     }
@@ -327,16 +323,15 @@ impl Runner {
             }
             let event = data.events.pending(id).ok_or(Rejection::UnknownEvent)?;
             let result = event.check_result(result)?;
-            let (cursor, visit_index) = (event.cursor.clone(), event.visit_index);
+            let (cursor, frame) = (event.cursor.clone(), event.frame);
             let awaited = event.awaited;
 
             data.events.remove(id);
             let now = data.clock.now();
-            data.visit_log
-                .visits_mut::<EventVisit>(&cursor)
-                .and_then(|visits| visits.get_mut(visit_index))
-                .expect("a pending event was sent by a visit of an emit or an await line")
-                .complete(result, now);
+            // The call that sent it may have ended, and then no line can see the visit.
+            if let Some(visit) = (data.visit_log).latest_visit_mut::<EventVisit>(&cursor, frame) {
+                visit.complete(result, now);
+            }
             awaited
         };
 

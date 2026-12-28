@@ -416,7 +416,7 @@ impl Runner {
             // visit history.
             let next = evaluated_line.next();
             let mut data = self.store.data.borrow_mut();
-            let visit_index = data.visit_line(evaluated_line);
+            data.visit_line(evaluated_line);
             // A choice waits, so only the first line run here can be the one reopened.
             if reopened {
                 let now = data.clock.now();
@@ -432,13 +432,11 @@ impl Runner {
                     continue;
                 }
                 Next::Call(target, params) => {
-                    let visit_index = visit_index.expect("A call line keeps its visits");
-                    data.call(Caller::Call, target, params, visit_index, &self.files)?;
+                    data.call(Caller::Call, target, params, &self.files)?;
                 }
                 Next::Send(event) => {
-                    let visit_index = visit_index.expect("An emit or await line keeps its visits");
                     let awaited = event.awaited;
-                    data.send_event(event, visit_index);
+                    data.send_event(event);
                     if awaited {
                         return Ok(ControlFlow::Break(()));
                     }
@@ -2942,27 +2940,106 @@ nodes:
         assert!(matches!(runner.view(), View::Message(_)));
 
         let data = runner.store.data.borrow();
-        let returned = |node: NodeId, line: usize| -> Vec<Option<KeptValue>> {
-            let visits = data.visit_log.node_visits(&node).unwrap();
-            let LineVisits::Call(states) = &visits[line].1 else {
+        let main = data.call_stack.current_frame_id();
+        let calls = |node: &NodeId, line: usize| {
+            let visits = data.visit_log.node_visits(node).unwrap();
+            let LineVisits::Call(visits) = &visits[line].1 else {
                 panic!("line {line} of {node} should be a call");
             };
-            states
-                .iter()
-                .map(|s| s.returned().map(|r| r.value.clone()))
-                .collect()
+            let returned = visits.returned(main).map(|(_, r)| r.value.clone());
+            (visits.count(), visits.kept(), returned)
         };
         let foo = NodeId {
             file: FileId::MAIN,
             key: "foo".parse().unwrap(),
         };
-        // foo runs at depths 1 to 3 and returns depth * 10. The first `call: foo` visit (at
-        // depth 1) called depth 2, and the second (at depth 2) called depth 3.
+        // foo runs at depths 1 to 3 and returns depth * 10. Once its calls have ended, only how
+        // many visits they made is left.
+        assert_eq!(calls(&foo, 1), (2, 0, None));
+        assert_eq!(calls(&NodeId::main(), 0), (1, 1, Some(KeptValue::from(10))));
+    }
+
+    /// A dialogue that goes on for long must not keep more and more, nor must one that ends calls
+    /// by going back to a choice.
+    #[test]
+    fn only_the_latest_visit_of_each_running_call_is_kept() {
+        let dialogue: Dialogue = r#"
+nodes:
+  main:
+  - choice: { open: Open, again: Again }
+    options:
+      items:
+        open: { call: shop }
+  - goto: 0
+  shop:
+  - message: Welcome! ${self.entered_count}
+  - call: talk
+  talk:
+  - message: Hello! ${self.entered_count}
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let node = |key: &str| NodeId {
+            file: FileId::MAIN,
+            key: key.parse().unwrap(),
+        };
+        let visits = |runner: &Runner, key: &str| {
+            let data = runner.store.data.borrow();
+            match &data.visit_log.node_visits(&node(key)).unwrap()[0].1 {
+                LineVisits::Choice(visits) => (visits.count(), visits.kept()),
+                LineVisits::Message(visits) => (visits.count(), visits.kept()),
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let mut act = |action: Action| {
+            assert_eq!(runner.dispatch(action), Ok(Dispatched::Accepted));
+        };
+
+        for _ in 0..3 {
+            act(Action::Select("again".parse().unwrap()));
+        }
+        for _ in 0..3 {
+            act(Action::Select("open".parse().unwrap()));
+            act(Action::Skip);
+            act(Action::Advance);
+            act(Action::Cancel);
+        }
+        act(Action::Select("open".parse().unwrap()));
+        act(Action::Skip);
+        act(Action::Advance);
+
+        assert_eq!(visits(&runner, "main"), (7, 1));
+        assert_eq!(visits(&runner, "shop"), (4, 1));
+        assert_eq!(visits(&runner, "talk"), (4, 1));
+    }
+
+    /// The host may complete an event once the call that sent it has ended.
+    #[test]
+    fn an_event_can_be_completed_after_its_call() {
+        let dialogue: Dialogue = r#"
+events: { sound: {} }
+nodes:
+  main:
+  - call: play
+  - message: done
+  play:
+  - emit: sound
+"#
+        .parse()
+        .unwrap();
+        let mut runner = Runner::new(Engine::default(), dialogue, DialogueCtx::default()).unwrap();
+        let outputs = runner.take_outputs();
+        let [crate::Output::Event(event)] = outputs.as_slice() else {
+            panic!("unexpected {outputs:?}");
+        };
+        let id = event.id;
+        let mut complete = || runner.dispatch(Action::Complete { id, result: None });
+        assert_eq!(complete(), Ok(Dispatched::Accepted));
         assert_eq!(
-            returned(foo, 1),
-            vec![Some(KeptValue::from(20)), Some(KeptValue::from(30))]
+            complete(),
+            Ok(Dispatched::Rejected(Rejection::UnknownEvent))
         );
-        assert_eq!(returned(NodeId::main(), 0), vec![Some(KeptValue::from(10))]);
     }
 
     #[test]
@@ -4150,7 +4227,7 @@ nodes:
         let LineVisits::Choice(visits) = &visits[0].1 else {
             panic!("line 0 should be a choice");
         };
-        let selected = visits.iter().next().unwrap().selected().unwrap();
+        let selected = visits.selected(data.call_stack.current_frame_id()).unwrap();
         assert_eq!(selected.choice_key, "0".parse::<ItemKey>().unwrap());
         assert_eq!(
             selected.selected_at,

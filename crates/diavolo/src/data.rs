@@ -79,20 +79,18 @@ impl Data {
         Ok(self.enter(NodeId::main(), None, CallParams::new(), files)?)
     }
 
-    /// Calls `target` with `params` from the current line, a `caller` whose visit has index
-    /// `visit_index`.
+    /// Calls `target` with `params` from the current line, a `caller` that has been visited.
     pub(crate) fn call(
         &mut self,
         caller: Caller,
         target: NodeId,
         params: CallParams,
-        visit_index: usize,
         files: &Files,
     ) -> Result<(), RunError> {
         let call_site = CallSite {
             caller,
             cursor: self.call_stack.cursor().clone(),
-            visit_index,
+            frame: self.call_stack.current_frame_id(),
         };
         self.enter(target, Some(call_site), params, files)
     }
@@ -117,6 +115,7 @@ impl Data {
             .call_stack
             .pop()
             .expect("A node should be running to return from");
+        self.visit_log.end_call(&frame.cursor.node, frame.id);
         // `main` started by the runner has no caller to return to.
         let call_site = frame.call_site?;
         if call_site.caller == Caller::Choice {
@@ -124,8 +123,7 @@ impl Data {
         }
         let now = self.clock.now();
         self.visit_log
-            .visits_mut::<CallVisit>(&call_site.cursor)
-            .and_then(|states| states.get_mut(call_site.visit_index))
+            .latest_visit_mut::<CallVisit>(&call_site.cursor, call_site.frame)
             .expect("The call site should be a visit of a call line")
             .ret(value, now);
         Some(Caller::Call)
@@ -133,7 +131,17 @@ impl Data {
 
     pub(crate) fn exit(&mut self, code: u8) {
         self.exit_code = Some(code);
-        self.call_stack.clear();
+        for frame in self.call_stack.clear() {
+            self.visit_log.end_call(&frame.cursor.node, frame.id);
+        }
+    }
+
+    /// Closes the node open over the latest choice, with those it called, so that the choice is
+    /// the current line again. Nothing changes if there is none.
+    pub(crate) fn cancel_to_choice(&mut self) {
+        for frame in self.call_stack.pop_to_choice() {
+            self.visit_log.end_call(&frame.cursor.node, frame.id);
+        }
     }
 
     /// Whether the current node has no line after the current position, so advancing would
@@ -170,26 +178,25 @@ impl Data {
         files.node(&self.call_stack.try_cursor()?.node)
     }
 
-    /// Records the current line's visit, returning its index among the line's visits.
-    pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) -> Option<usize> {
+    /// Records the current line's visit.
+    pub(crate) fn visit_line(&mut self, evaluated_line: EvaluatedLine) {
         self.visit_log.visit_line(
             self.call_stack.cursor(),
             self.call_stack.current_frame_id(),
             self.playback.is_fast_forward(),
             evaluated_line,
             self.clock.now(),
-        )
+        );
     }
 
-    /// Sends `event` to the host, from the visit `visit_index` to the current line.
-    pub(crate) fn send_event(&mut self, event: EvaluatedEvent, visit_index: usize) {
+    /// Sends `event` to the host, from the latest visit to the current line.
+    pub(crate) fn send_event(&mut self, event: EvaluatedEvent) {
         // The host is to see the args as they were when the event was sent.
         let changes = self.args.take_changes();
         self.events.send(
             event,
             self.call_stack.cursor().clone(),
             self.call_stack.current_frame_id(),
-            visit_index,
             changes,
         );
     }
@@ -231,16 +238,14 @@ impl Data {
         }
     }
 
-    /// The current line's visit by the current frame (or, if it has made none, the latest
-    /// one before it was called), if the line is one that is shown: the visit of its line type, to
-    /// make a view from.
+    /// The current line's latest visit by the current frame, if the line is one that is shown: the
+    /// visit of its line type, to make a view from.
     pub(crate) fn shown_visit(&self) -> Option<ShownVisit<'_>> {
         self.visit_log
             .shown_visit(self.call_stack.cursor(), self.call_stack.current_frame_id())
     }
 
-    /// The current line's visit by the current frame (or, if it has made none, the latest
-    /// one before it was called), if it is a `T` line.
+    /// The current line's latest visit by the current frame, if it is a `T` line.
     pub(crate) fn latest_visit_mut<T: Visit>(&mut self) -> Option<&mut T> {
         let frame = self.call_stack.current_frame_id();
         self.visit_log
