@@ -21,8 +21,8 @@ pub use diavolo::language_tags;
 pub use diavolo::serde_json;
 pub use diavolo::{
     ArgChange, ArgValue, CharsPerSecond, ChoiceView, Config, Dialogue, Engine, EventResultError,
-    InputRefusal, InputView, InvalidConfigValue, MarkedText, RunError, SelectionView, SpanKind,
-    StartError, TextSpan, TotalRange, TypingConfig, View,
+    InputRefusal, InputView, InvalidConfigValue, MarkedText, ResumeError, RunError, SavedDialogue,
+    SelectionView, SpanKind, StartError, TextSpan, TotalRange, TypingConfig, View,
 };
 
 use diavolo::{DialogueCtx, Dispatched, Output, Rejection, Runner};
@@ -41,6 +41,8 @@ pub enum Error {
     Parse(#[from] LoadDialogueError),
     #[error("failed to instantiate runner: {0}")]
     Instantiate(#[source] StartError),
+    #[error("failed to resume the dialogue: {0}")]
+    Resume(#[source] ResumeError),
     #[error("invalid args: {0}")]
     Args(String),
     #[error("cannot complete the event: {0}")]
@@ -150,7 +152,7 @@ impl Player {
     pub fn play(&mut self, data: RawDialogueData) -> Result<PlayId, Error> {
         let runner = self.instantiate(&data)?;
         self.data = Some(data);
-        Ok(self.start(runner, EndReason::Replaced))
+        Ok(self.start(runner, EndReason::Replaced, Vec::new()))
     }
 
     /// Restarts the current dialogue from the beginning with `args`, and returns its new id.
@@ -169,8 +171,7 @@ impl Player {
         };
         let args = match args {
             RestartArgs::Original => data.args.clone(),
-            // A dialogue without `args` was played without them, and has none to keep.
-            RestartArgs::Current => data.args.as_ref().map(|_| runner.args_json()),
+            RestartArgs::Current => Some(runner.args_json()),
             RestartArgs::New(args) => Some(args),
         };
         // `self.data` keeps the args given to `play`, which `RestartArgs::Original` refers to.
@@ -179,7 +180,58 @@ impl Player {
             ..data.clone()
         };
         let runner = self.instantiate(&restarted)?;
-        Ok(self.start(runner, EndReason::Restarted))
+        Ok(self.start(runner, EndReason::Restarted, Vec::new()))
+    }
+
+    /// The current dialogue as it is now, as data for the host to save. It goes on unchanged.
+    /// [`Player::resume`] goes on from what is saved.
+    ///
+    /// Not saved are where the cursor is and whether fast-forward is on. A dialogue that has ended
+    /// cannot be saved ([`Error::NotPlaying`]).
+    pub fn save(&self) -> Result<SavedDialogue, Error> {
+        let runner = (self.runner.as_ref())
+            .filter(|_| self.current.is_some())
+            .ok_or(Error::NotPlaying)?;
+        Ok(runner
+            .save()
+            .expect("a dialogue that has not ended has not failed, and its outputs are sent"))
+    }
+
+    /// Goes on with a dialogue as it was when it was [saved](Player::save), replacing the current
+    /// one, and returns its new id.
+    ///
+    /// `data` is what [`Player::play`] would be given to play it from the beginning. The args and
+    /// the random numbers go on from where they were, so [`RawDialogueData::args`] only gives
+    /// values to params that were not saved, those the dialogue has got since, and
+    /// [`RawDialogueData::seed`] nothing. Both are what [`Player::restart`] starts it with.
+    /// For args the game has changed since, call [`Player::set_args`] after this.
+    ///
+    /// The session gets [`PlayerEvent::Started`] with the new id, then a [`PlayerEvent::Event`],
+    /// with a new id too, for each event that was not completed yet: the host does again what it
+    /// asks, or goes on with it. Fast-forward is off.
+    ///
+    /// The dialogue may have changed since it was saved, but not in all ways: see
+    /// [`ResumeError::Changed`]. On error nothing is sent and the current dialogue is kept.
+    pub fn resume(
+        &mut self,
+        data: RawDialogueData,
+        saved: &SavedDialogue,
+    ) -> Result<PlayId, Error> {
+        let args = match &data.args {
+            Some(args) => Some(args_not_saved(args, saved)?),
+            None => None,
+        };
+        let (dialogue, ctx) = RawDialogueData {
+            args,
+            seed: None,
+            ..data.clone()
+        }
+        .load_with_ctx()?;
+        let runner =
+            Runner::resume(self.engine.clone(), dialogue, ctx, saved).map_err(Error::Resume)?;
+        self.data = Some(data);
+        let pending = runner.pending_events();
+        Ok(self.start(runner, EndReason::Replaced, pending))
     }
 
     /// Stops the current dialogue. If it has not ended yet, it ends with
@@ -263,22 +315,18 @@ impl Player {
 
     /// Builds a runner for `data`. Nothing about the player changes.
     fn instantiate(&self, data: &RawDialogueData) -> Result<Runner, Error> {
-        let dialogue_ctx = DialogueCtx::builder()
-            .actors(data.actors.as_deref())
-            .map_err(|e| Error::Ctx(format!("actors: {e}")))?
-            .args(data.args.as_deref())
-            .map_err(|e| Error::Ctx(format!("args: {e}")))?
-            .allow_system_messages(data.allow_system_messages)
-            .seed(data.seed)
-            .build();
-
-        let dialogue = data.load()?;
-        Runner::new(self.engine.clone(), dialogue, dialogue_ctx).map_err(Error::Instantiate)
+        let (dialogue, ctx) = data.load_with_ctx()?;
+        Runner::new(self.engine.clone(), dialogue, ctx).map_err(Error::Instantiate)
     }
 
     /// Makes `runner` the current dialogue under a new id, ending the previous one, if it
-    /// has not ended yet, with `reason`.
-    fn start(&mut self, runner: Runner, reason: EndReason) -> PlayId {
+    /// has not ended yet, with `reason`. `pending` are the events it had sent before it was saved.
+    fn start(
+        &mut self,
+        runner: Runner,
+        reason: EndReason,
+        pending: Vec<diavolo::SentEvent>,
+    ) -> PlayId {
         self.end_current(reason);
         let id = PlayId(self.next_id);
         self.next_id += 1;
@@ -288,6 +336,9 @@ impl Player {
         self.view_changed = false;
         self.timeout_reported = false;
         self.send(PlayerEvent::Started { id });
+        for event in pending {
+            self.send(PlayerEvent::Event(SentEvent::new(id, event)));
+        }
         // Instantiation already runs the dialogue up to its first waiting line, which may
         // have changed args or even finished it.
         self.emit_events();
@@ -565,6 +616,19 @@ impl Drop for Player {
     }
 }
 
+/// Those of `args`, a JSON object string, that `saved` has no value for.
+fn args_not_saved(args: &str, saved: &SavedDialogue) -> Result<String, Error> {
+    use serde_json::{Map, Value};
+    let saved = saved.args_json().map_err(Error::Resume)?;
+    let object = |json: &str| {
+        serde_json::from_str::<Map<String, Value>>(json)
+            .map_err(|e| Error::Ctx(format!("args: {e}")))
+    };
+    let (mut args, saved) = (object(args)?, object(&saved)?);
+    args.retain(|name, _| !saved.contains_key(name));
+    Ok(Value::Object(args).to_string())
+}
+
 /// An input from the user or the UI to the current dialogue.
 ///
 /// Unlike [`diavolo::Action`], which commands the runner directly, an input is
@@ -636,8 +700,8 @@ pub enum Direction {
 /// The args [`Player::restart`] restarts the dialogue with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestartArgs {
-    /// The args given to [`Player::play`], however many times the dialogue has been
-    /// restarted since.
+    /// The args given to [`Player::play`] or [`Player::resume`], however many times the dialogue
+    /// has been restarted since.
     Original,
     /// The current args, including changes made by the dialogue and by
     /// [`Player::set_args`].
@@ -705,6 +769,19 @@ impl RawDialogueData {
         })
     }
 
+    /// [`RawDialogueData::load`], with the rest of the data for a runner.
+    fn load_with_ctx(&self) -> Result<(Dialogue, DialogueCtx), Error> {
+        let ctx = DialogueCtx::builder()
+            .actors(self.actors.as_deref())
+            .map_err(|e| Error::Ctx(format!("actors: {e}")))?
+            .args(self.args.as_deref())
+            .map_err(|e| Error::Ctx(format!("args: {e}")))?
+            .allow_system_messages(self.allow_system_messages)
+            .seed(self.seed)
+            .build();
+        Ok((self.load()?, ctx))
+    }
+
     /// Sets the args (a JSON object string).
     pub fn args(mut self, args: impl Into<String>) -> Self {
         self.args = Some(args.into());
@@ -765,6 +842,126 @@ nodes:
             "failed to parse dialogue: game.d.yml: cannot be read: \
              it is not among the imported files given (imported by scenes/intro.yml)"
         );
+    }
+
+    const TALK: &str = r#"
+params: { gold: mut integer }
+events: { sound: {}, battle: { result: string } }
+nodes:
+  main:
+  - set: { gold: gold + 1 }
+  - emit: sound
+  - choice: { fight: Fight, leave: Leave }
+    options: { items: { fight: { call: fight } } }
+  - exit: gold
+  fight:
+  - await: battle
+  - message: '${prev.result} ${gold}'
+"#;
+
+    /// `saved`, as a file of the game gives it back.
+    fn reread(saved: SavedDialogue) -> SavedDialogue {
+        serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap()
+    }
+
+    /// The events a dialogue asks the host to do, with their ids.
+    fn asked(events: Vec<PlayerEvent>) -> Vec<(String, EventId)> {
+        (events.into_iter())
+            .filter_map(|event| match event {
+                PlayerEvent::Event(event) => Some((event.name.to_string(), event.id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_saved_dialogue_goes_on_in_another_player() {
+        let data = RawDialogueData::new(TALK).args(r#"{"gold": 1}"#).seed(5);
+        let (mut player, session) = Player::new();
+        assert!(matches!(player.save(), Err(Error::NotPlaying)));
+        run(
+            &mut player,
+            data.clone(),
+            vec![Input::Tick(FRAME), Input::Select(0)],
+        );
+        player.set_args(r#"{"gold": 40}"#).unwrap();
+        let before = asked(events(&session));
+        let saved = reread(player.save().unwrap());
+
+        // The same data as it was played with: its args and seed do not undo what was saved.
+        let (mut player, session) = Player::new();
+        run(&mut player, RawDialogueData::new(CONFIRM), vec![]);
+        events(&session);
+        let id = player.resume(data, &saved).unwrap();
+        let mut sent = events(&session).into_iter();
+        assert!(matches!(
+            sent.next(),
+            Some(PlayerEvent::Ended {
+                reason: EndReason::Replaced,
+                ..
+            })
+        ));
+        assert_eq!(sent.next(), Some(started(id)));
+        let again = asked(sent.collect());
+        assert_eq!(again.len(), 2);
+        assert_eq!((&*again[0].0, &*again[1].0), ("sound", "battle"));
+        assert_ne!(again, before, "they belong to the new play");
+        assert!(
+            !player
+                .complete_event(before[1].1, Some("x".into()))
+                .unwrap()
+        );
+
+        player.dispatch(Input::Tick(FRAME));
+        assert!(player.view().unwrap().is_await());
+        assert!(
+            player
+                .complete_event(again[1].1, Some("win".into()))
+                .unwrap()
+        );
+        let message = player.view().unwrap().as_message().unwrap();
+        assert_eq!(message.text(), "win 40");
+        // Back at the choice, with the cursor where it was.
+        player.dispatch(Input::Cancel);
+        assert_eq!(player.selectable_list().unwrap().selected(), Some(0));
+        player.dispatch(Input::Select(1));
+        assert_eq!(events(&session).last(), Some(&finished(id, 40)));
+        assert!(matches!(player.save(), Err(Error::NotPlaying)));
+
+        // It starts over with what it was first played with.
+        player.restart(RestartArgs::Original).unwrap();
+        assert_eq!(player.args().unwrap(), args(&[("gold", 2.into())]));
+        assert_eq!(player.seed(), Some(5));
+    }
+
+    #[test]
+    fn a_dialogue_resumes_without_args_or_with_those_it_has_got_since() {
+        let (mut player, session) = Player::new();
+        let data = RawDialogueData::new(TALK);
+        run(&mut player, data.clone().args(r#"{"gold": 1}"#), vec![]);
+        let saved = player.save().unwrap();
+
+        player.resume(data, &saved).unwrap();
+        assert_eq!(player.args().unwrap(), args(&[("gold", 2.into())]));
+        player.restart(RestartArgs::Current).unwrap();
+        assert_eq!(player.args().unwrap(), args(&[("gold", 3.into())]));
+
+        let changed = TALK.replace("mut integer", "mut integer, name: string");
+        let data = RawDialogueData::new(changed);
+        events(&session);
+        let error = player.resume(data.clone(), &saved).unwrap_err();
+        assert!(
+            matches!(error, Error::Resume(ResumeError::Start(_))),
+            "{error}"
+        );
+        // The one playing goes on.
+        assert_eq!(events(&session), []);
+        assert_eq!(player.args().unwrap(), args(&[("gold", 3.into())]));
+
+        let data = data.args(r#"{"gold": 9, "name": "Ann"}"#);
+        player.resume(data, &saved).unwrap();
+        let expected = args(&[("gold", 2.into()), ("name", "Ann".into())]);
+        assert_eq!(player.args().unwrap(), expected);
     }
 
     const CONFIRM: &str = r#"

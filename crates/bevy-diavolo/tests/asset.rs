@@ -285,3 +285,29 @@ fn only_dialogue_yml_files_are_loaded() {
     let error = error.unwrap();
     assert!(error.contains("`.dialogue.yml`"), "{error}");
 }
+
+#[test]
+fn a_saved_dialogue_of_an_asset_goes_on_once_it_is_loaded() {
+    let mut app = app();
+    let data = AssetDialogueData::new(load(&app, "choice.dialogue.yml"));
+    send(&mut app, DialogueCommand::PlayAsset(data));
+    send(&mut app, DialogueCommand::Save);
+    let mut saved = Vec::new();
+    update_until(&mut app, |app| {
+        saved.extend(drain::<DialogueSaved>(app));
+        !saved.is_empty()
+    });
+    let saved = saved.remove(0).saved;
+
+    let mut app = self::app();
+    let data = AssetDialogueData::new(load(&app, "choice.dialogue.yml"));
+    send(&mut app, DialogueCommand::ResumeAsset { data, saved });
+    // It waits for the asset too.
+    send(&mut app, Input::Tick(Duration::ZERO));
+    update_until(&mut app, |app| {
+        app.world().resource::<DialogueView>().is_playing()
+    });
+    assert!(drain::<DialogueError>(&mut app).is_empty());
+    let view = app.world().resource::<DialogueView>();
+    assert!(view.selectable_list.is_some());
+}

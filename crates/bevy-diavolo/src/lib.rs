@@ -59,17 +59,17 @@ pub use input::{Binding, DialogueBindings, DiavoloInputPlugin, FastForwardMode};
 pub use diavolo_player::{
     ArgChange, ArgValue, ChoiceView, Direction, EmphasisName, EndReason, EventId, EventName,
     FaceCategory, FaceTag, Input, InputRefusal, InputView, ItemKey, Keyboard, ListType, MarkedText,
-    ParamType, PlayId, RawDialogueData, RestartArgs, SelectableList, SelectionView, SentEvent,
-    SpanKind, TextSpan, TotalRange, View, serde_json,
+    ParamType, PlayId, RawDialogueData, RestartArgs, SavedDialogue, SelectableList, SelectionView,
+    SentEvent, SpanKind, TextSpan, TotalRange, View, serde_json,
 };
 
 pub mod prelude {
     pub use crate::{
         ArgChange, ArgValue, ChoiceTimeout, DialogueArgsChanged, DialogueChoiceTimedOut,
-        DialogueCommand, DialogueEnded, DialogueError, DialogueEvent, DialogueStarted,
-        DialogueView, DialogueViewChanged, DiavoloPlugin, DiavoloSettings, DiavoloSystems,
-        Direction, EndReason, EventId, Input, ItemKey, ListType, PlayId, RawDialogueData,
-        RestartArgs, SelectableList, View,
+        DialogueCommand, DialogueEnded, DialogueError, DialogueEvent, DialogueSaved,
+        DialogueStarted, DialogueView, DialogueViewChanged, DiavoloPlugin, DiavoloSettings,
+        DiavoloSystems, Direction, EndReason, EventId, Input, ItemKey, ListType, PlayId,
+        RawDialogueData, RestartArgs, SavedDialogue, SelectableList, View,
     };
     #[cfg(feature = "asset")]
     pub use crate::{AssetDialogueData, DialogueAsset};
@@ -95,6 +95,7 @@ impl Plugin for DiavoloPlugin {
             .add_message::<DialogueArgsChanged>()
             .add_message::<DialogueEvent>()
             .add_message::<DialogueViewChanged>()
+            .add_message::<DialogueSaved>()
             .add_message::<DialogueEnded>()
             .add_message::<DialogueError>()
             .configure_sets(Update, DiavoloSystems::Update)
@@ -187,6 +188,30 @@ pub enum DialogueCommand {
     /// exist, [`DialogueError`] is sent and the next command is processed.
     #[cfg(feature = "asset")]
     PlayAsset(AssetDialogueData),
+    /// Gives the dialogue being played as data to save, with [`DialogueSaved`]. It goes on
+    /// unchanged. If none is being played, [`DialogueError`] is sent.
+    ///
+    /// It is processed also while the virtual time is paused, such as in a menu of the game.
+    Save,
+    /// Goes on with a dialogue from where it was saved. The one being played ends with
+    /// [`EndReason::Replaced`]. If it cannot go on, such as when it has changed too much since,
+    /// [`DialogueError`] is sent, and the one being played goes on.
+    ///
+    /// The args are those saved; to give it others, send [`DialogueCommand::SetArgs`] after it. The
+    /// events that were not completed yet are sent again as [`DialogueEvent`]s.
+    Resume {
+        /// The same as [`DialogueCommand::Play`] would be given. Its args are only for the params
+        /// that the dialogue has got since it was saved, and for [`DialogueCommand::Restart`].
+        data: RawDialogueData,
+        saved: SavedDialogue,
+    },
+    /// Goes on with the dialogue of an asset from where it was saved. Otherwise the same as
+    /// [`DialogueCommand::Resume`]. Waits for the asset as [`DialogueCommand::PlayAsset`] does.
+    #[cfg(feature = "asset")]
+    ResumeAsset {
+        data: AssetDialogueData,
+        saved: SavedDialogue,
+    },
     /// Starts the dialogue being played over from the beginning.
     Restart(RestartArgs),
     /// Discards the dialogue being played.
@@ -223,7 +248,8 @@ impl From<Input> for DialogueCommand {
     }
 }
 
-/// A dialogue started playing. The first message of each dialogue.
+/// A dialogue started playing, or goes on from where it was saved. The first message of each
+/// dialogue.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DialogueStarted {
     pub id: PlayId,
@@ -265,6 +291,16 @@ pub struct DialogueEvent {
 pub struct DialogueArgsChanged {
     pub id: PlayId,
     pub changes: Vec<ArgChange>,
+}
+
+/// The dialogue as it was when [`DialogueCommand::Save`] was processed, for the game to put in its
+/// own save file, written with `serde`. [`DialogueCommand::Resume`] goes on from it.
+///
+/// Which dialogue it was is not in it, so save that too.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct DialogueSaved {
+    pub id: PlayId,
+    pub saved: SavedDialogue,
 }
 
 /// What [`DialogueView`] shows has changed. Use it as the cue to redraw.
@@ -406,6 +442,7 @@ impl DiavoloPlayer {
     fn handle(
         &mut self,
         command: DialogueCommand,
+        outputs: &mut Outputs,
         #[cfg(feature = "asset")] assets: &asset::DialogueAssets,
     ) -> Option<Result<(), String>> {
         let result = match command {
@@ -415,6 +452,22 @@ impl DiavoloPlayer {
                 asset::Resolved::Ready(raw) => self.player.play(raw).map(drop),
                 asset::Resolved::Pending => {
                     self.queue.push_front(DialogueCommand::PlayAsset(data));
+                    return None;
+                }
+                asset::Resolved::Failed(message) => return Some(Err(message)),
+            },
+            DialogueCommand::Save => self.player.save().map(|saved| {
+                if let Some(id) = self.current {
+                    outputs.saved.write(DialogueSaved { id, saved });
+                }
+            }),
+            DialogueCommand::Resume { data, saved } => self.player.resume(data, &saved).map(drop),
+            #[cfg(feature = "asset")]
+            DialogueCommand::ResumeAsset { data, saved } => match assets.resolve(&data) {
+                asset::Resolved::Ready(raw) => self.player.resume(raw, &saved).map(drop),
+                asset::Resolved::Pending => {
+                    let command = DialogueCommand::ResumeAsset { data, saved };
+                    self.queue.push_front(command);
                     return None;
                 }
                 asset::Resolved::Failed(message) => return Some(Err(message)),
@@ -445,6 +498,7 @@ struct Outputs<'w> {
     args_changed: MessageWriter<'w, DialogueArgsChanged>,
     events: MessageWriter<'w, DialogueEvent>,
     view_changed: MessageWriter<'w, DialogueViewChanged>,
+    saved: MessageWriter<'w, DialogueSaved>,
     ended: MessageWriter<'w, DialogueEnded>,
     errors: MessageWriter<'w, DialogueError>,
 }
@@ -542,9 +596,9 @@ fn update(
             continue;
         }
         #[cfg(feature = "asset")]
-        let result = state.handle(command, &assets);
+        let result = state.handle(command, &mut outputs, &assets);
         #[cfg(not(feature = "asset"))]
-        let result = state.handle(command);
+        let result = state.handle(command, &mut outputs);
         let Some(result) = result else {
             break;
         };
@@ -1006,6 +1060,73 @@ nodes:
             app.update();
         }
         assert!(view(&app).view.as_ref().unwrap().is_message());
+    }
+
+    #[test]
+    fn a_dialogue_is_saved_and_resumed_while_paused() {
+        let mut app = app();
+        send(&mut app, DialogueCommand::Save);
+        app.update();
+        assert_eq!(drain::<DialogueError>(&mut app).len(), 1);
+
+        let data = RawDialogueData::new(BATTLE);
+        send(&mut app, DialogueCommand::Play(data.clone()));
+        app.update();
+        let first = view(&app).id.unwrap();
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        send(&mut app, DialogueCommand::Save);
+        app.update();
+        let [DialogueSaved { id, saved }] = &drain::<DialogueSaved>(&mut app)[..] else {
+            panic!("it must be saved once");
+        };
+        assert_eq!(*id, first);
+        assert!(view(&app).is_playing());
+
+        // It is read back from the game's file, once the game has started again.
+        let saved = serde_json::from_str(&serde_json::to_string(saved).unwrap()).unwrap();
+        let mut app = self::app();
+        send(&mut app, DialogueCommand::Resume { data, saved });
+        app.update();
+        let [DialogueStarted { id }] = drain::<DialogueStarted>(&mut app)[..] else {
+            panic!("it must go on once");
+        };
+        assert!(view(&app).view.as_ref().unwrap().is_await());
+        let [DialogueEvent { event, .. }] = &drain::<DialogueEvent>(&mut app)[..] else {
+            panic!("the event must be sent again");
+        };
+        let result = Some("win".into());
+        send(
+            &mut app,
+            DialogueCommand::CompleteEvent {
+                id: event.id,
+                result,
+            },
+        );
+        app.update();
+        let reason = EndReason::Finished { exit_code: 1 };
+        assert_eq!(
+            drain::<DialogueEnded>(&mut app),
+            [DialogueEnded { id, reason }]
+        );
+    }
+
+    #[test]
+    fn a_save_that_does_not_fit_keeps_the_dialogue() {
+        let mut app = app();
+        send(
+            &mut app,
+            DialogueCommand::Play(RawDialogueData::new(BATTLE)),
+        );
+        send(&mut app, DialogueCommand::Save);
+        app.update();
+        let DialogueSaved { id, saved } = drain(&mut app).pop().expect("it must be saved");
+        drain::<DialogueStarted>(&mut app);
+        let data = RawDialogueData::new(CHOICE);
+        send(&mut app, DialogueCommand::Resume { data, saved });
+        app.update();
+        assert_eq!(drain::<DialogueError>(&mut app).len(), 1);
+        assert!(drain::<DialogueStarted>(&mut app).is_empty());
+        assert_eq!(view(&app).id, Some(id));
     }
 
     #[test]

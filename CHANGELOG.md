@@ -87,6 +87,11 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `SavedDialogue`, for the game's own save file, and `Runner::resume` goes on from it.
   `Runner::pending_events` lists the events not completed yet. See
   [Saving](https://github.com/diavolo-org/diavolo/blob/main/crates/diavolo/README.md#saving).
+- `diavolo-player`: `Player::save` and `Player::resume`, which send the events not completed yet
+  again. See
+  [Saving](https://github.com/diavolo-org/diavolo/blob/main/crates/player/README.md#saving).
+- `bevy-diavolo`: `DialogueCommand::Save`, `DialogueCommand::Resume` and
+  `DialogueCommand::ResumeAsset`, and the `DialogueSaved` message.
 - `diavolo-dialogue`: `Node::mutates`, `Dialogue::changed_by` and `JsExpression::for_compute`.
 
 ### Changed
