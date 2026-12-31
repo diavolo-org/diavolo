@@ -83,6 +83,10 @@ one, is in [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
   `DialogueCtxBuilder::seed` and `Runner::seed` of `diavolo`, `RawDialogueData::seed` and
   `Player::seed` of `diavolo-player`, `AssetDialogueData::seed` of `bevy-diavolo`, and
   `diavolo play --seed`.
+- `diavolo`: a running dialogue can be saved and gone on with later: `Runner::save` gives it as a
+  `SavedDialogue`, for the game's own save file, and `Runner::resume` goes on from it.
+  `Runner::pending_events` lists the events not completed yet. See
+  [Saving](https://github.com/diavolo-org/diavolo/blob/main/crates/diavolo/README.md#saving).
 - `diavolo-dialogue`: `Node::mutates`, `Dialogue::changed_by` and `JsExpression::for_compute`.
 
 ### Changed

@@ -3,9 +3,10 @@ mod error;
 mod eval_items;
 mod eval_selection;
 mod evaluated_line;
+mod save;
 
 use super::arg_value::{ArgValue, PathError};
-use super::args_state::ArgsError;
+use super::args_state::{ArgsError, ArgsState};
 use super::boa_ctx::{BoaCtx, EvaluatedResponse, NotData, PlainValue, ScriptError};
 use super::call_stack::{CallParams, Caller};
 use super::clock::{Clock, Timestamp};
@@ -15,6 +16,7 @@ use super::engine::Engine;
 use super::events::{EvaluatedEvent, EventId, Output};
 use super::files::{FileId, Files, NodeId};
 use super::kept_value::KeptValue;
+use super::random::Random;
 use super::store::Store;
 use super::view::{ChoiceView, View};
 use super::visit::{
@@ -25,6 +27,7 @@ use dialogue::{
     NodeKey, ParamName, Qualified, TypeScope,
 };
 use error::ActionError;
+pub(crate) use error::in_file;
 pub use error::{Dispatched, Rejection, RunError, StartError};
 pub(crate) use evaluated_line::EvaluatedLine;
 use evaluated_line::Next;
@@ -50,27 +53,32 @@ impl Runner {
     pub fn new(engine: Engine, dialogue: Dialogue, ctx: DialogueCtx) -> Result<Runner, StartError> {
         // The real time is read once: the dialogue's time runs from it as the host advances it.
         let clock = Clock::new(engine.wall_clock().now());
-        Self::instantiate(Store::new(engine, Data::new(ctx, clock)), dialogue)
+        let random = ctx.seed().map(Random::new);
+        let store = Store::new(engine, Data::new(ctx, clock));
+        Self::instantiate(store, dialogue, random)?.start()
     }
 
-    fn instantiate(store: Store, dialogue: Dialogue) -> Result<Runner, StartError> {
+    /// A runner of `dialogue` with nothing run yet, nor its args defined.
+    fn instantiate(
+        store: Store,
+        dialogue: Dialogue,
+        random: Option<Random>,
+    ) -> Result<Runner, StartError> {
         // JavaScript reads the dialogue's time, through a clock sharing it.
-        let boa_ctx = {
-            let data = store.data.borrow();
-            BoaCtx::new(data.clock.clone(), data.dialogue_ctx.seed())
-        };
+        let boa_ctx = BoaCtx::new(store.data.borrow().clock.clone(), random);
         // A `Dialogue` is always valid: every way to make one checks it. Its JavaScript was
         // checked for syntax errors too: a `JsExpression` and a `Text` are only made from
         // valid code.
-        Self {
+        let runner = Self {
             store,
             files: Files::new(dialogue),
             boa_ctx,
             view: View::default(),
             layers: Vec::new(),
             failure: None,
-        }
-        .init()
+        };
+        runner.check_ctx()?;
+        Ok(runner)
     }
 
     /// Whether the dialogue has finished, by `exit:` or by reaching the end: the same as
@@ -98,7 +106,7 @@ impl Runner {
     /// ([`DialogueCtxBuilder::seed`](crate::DialogueCtxBuilder::seed)), or the one taken when it
     /// gave none. Given again, it gives the same numbers.
     pub fn seed(&self) -> u64 {
-        self.boa_ctx.seed()
+        self.boa_ctx.random().seed()
     }
 
     /// The choices that stay under what [`Runner::view`] shows, the lowest first: those an item
@@ -285,8 +293,23 @@ impl Runner {
 }
 
 impl Runner {
-    fn init(mut self) -> Result<Self, StartError> {
-        let mut data = self.store.data.borrow_mut();
+    /// Runs the dialogue from its start.
+    fn start(mut self) -> Result<Self, StartError> {
+        let args = {
+            let data = self.store.data.borrow();
+            let types = self.files.file(FileId::MAIN).types().clone();
+            let params = self.files.main().params();
+            data.dialogue_ctx.args_state(params, types)?
+        };
+        self.define_globals(args)?;
+        self.store.data.borrow_mut().start_main(&self.files)?;
+        self.advance()?;
+        Ok(self)
+    }
+
+    /// Checks that the dialogue may run with what the host gives, but for the args.
+    fn check_ctx(&self) -> Result<(), StartError> {
+        let data = self.store.data.borrow();
 
         let actor_count = data.dialogue_ctx.actors().count();
         let dialogue = self.files.main();
@@ -300,26 +323,20 @@ impl Runner {
         if !data.dialogue_ctx.allows_system_messages() && dialogue.has_system_messages() {
             return Err(StartError::SystemMessagesRefused);
         }
+        Ok(())
+    }
 
+    /// Defines what the dialogue's own JavaScript reads, with `args` as its args.
+    fn define_globals(&mut self, args: ArgsState) -> Result<(), RunError> {
+        let mut data = self.store.data.borrow_mut();
         self.boa_ctx
-            .define_properties(&self.store.data, &self.store.engine)
-            .map_err(RunError::from)?;
-
-        let types = self.files.file(FileId::MAIN).types().clone();
-        let args = data.dialogue_ctx.args_state(dialogue.params(), types)?;
+            .define_properties(&self.store.data, &self.store.engine)?;
         // Only defines properties, and freezes them without reading them; no JS that reads `data`
         // is evaluated while it is locked here.
-        self.boa_ctx
-            .define_args(&args, &self.store.data)
-            .map_err(RunError::from)?;
-        self.boa_ctx.freeze_globals().map_err(RunError::from)?;
+        self.boa_ctx.define_args(&args, &self.store.data)?;
+        self.boa_ctx.freeze_globals()?;
         data.args = args;
-
-        data.start_main(&self.files)?;
-        drop(data);
-        self.advance()?;
-
-        Ok(self)
+        Ok(())
     }
 
     /// Runs lines until one waits for the player, the host or time to pass, or the dialogue
@@ -593,8 +610,7 @@ impl Runner {
                         }
                     })?;
                 EvaluatedLine::Event(EvaluatedEvent {
-                    // The host does not see what the import is called in this file.
-                    name: call.event.name.clone(),
+                    name: call.event.clone(),
                     args,
                     awaited: matches!(line_type, LineType::Await(_)),
                     result: event.result().cloned(),

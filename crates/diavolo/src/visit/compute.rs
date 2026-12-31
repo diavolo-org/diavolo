@@ -1,6 +1,7 @@
 use super::impl_visit;
 use crate::clock::Timestamp;
 use crate::kept_value::KeptValue;
+use crate::saved::{Broken, SavedCompute, Times};
 
 /// A visit to a `compute` line: the value of its expression, which JavaScript reads as the
 /// line's `value`.
@@ -20,6 +21,18 @@ impl ComputeVisit {
 
     pub(crate) fn value(&self) -> &KeptValue {
         &self.value
+    }
+
+    pub(crate) fn save(&self) -> SavedCompute {
+        SavedCompute {
+            visited_at: self.visited_at.since_start(),
+            value: (&self.value).into(),
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedCompute, times: Times) -> Result<Self, Broken> {
+        let value = (&saved.value).try_into()?;
+        Ok(Self::new(value, times.timestamp(saved.visited_at)?))
     }
 }
 

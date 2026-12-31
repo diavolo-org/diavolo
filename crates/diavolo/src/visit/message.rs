@@ -4,6 +4,7 @@ use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
 use crate::engine::config::TextMetrics;
 use crate::marked_text::MarkedText;
+use crate::saved::{Broken, SavedMessage, SavedProgress, SavedText, SavedTexts, Times};
 use dialogue::LangMap;
 use language_tags::LanguageTag;
 
@@ -31,6 +32,15 @@ impl MessageVisit {
 
     pub(crate) fn message_mut(&mut self) -> &mut ShownMessage {
         &mut self.message
+    }
+
+    pub(crate) fn save(&self) -> SavedMessage {
+        self.message.save()
+    }
+
+    pub(crate) fn restore(saved: &SavedMessage, times: Times) -> Result<Self, Broken> {
+        let message = ShownMessage::restore(saved, times)?;
+        Ok(Self { message })
     }
 }
 
@@ -114,6 +124,34 @@ impl ShownMessage {
         }
         self.progress = Progress::Skipped(now);
         true
+    }
+
+    pub(crate) fn save(&self) -> SavedMessage {
+        SavedMessage {
+            shown_at: self.shown_at.since_start(),
+            texts: SavedTexts::<SavedText>::save(&self.texts),
+            progress: match self.progress {
+                Progress::Typing => SavedProgress::Typing,
+                Progress::Completed(at) => SavedProgress::Completed(at.since_start()),
+                Progress::Skipped(at) => SavedProgress::Skipped(at.since_start()),
+            },
+            total_fast_forward: self.total_fast_forward,
+            initial_fast_forward: self.initial_fast_forward,
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedMessage, times: Times) -> Result<Self, Broken> {
+        let texts = saved.texts.restore()?;
+        let shown_at = times.timestamp(saved.shown_at)?;
+        Ok(Self {
+            progress: match saved.progress {
+                SavedProgress::Typing => Progress::Typing,
+                SavedProgress::Completed(at) => Progress::Completed(times.timestamp(at)?),
+                SavedProgress::Skipped(at) => Progress::Skipped(times.timestamp(at)?),
+            },
+            total_fast_forward: times.duration(saved.total_fast_forward)?,
+            ..Self::new(saved.initial_fast_forward, texts, shown_at)
+        })
     }
 }
 

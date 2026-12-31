@@ -96,21 +96,21 @@ pub(crate) struct BoaCtx {
 
 impl BoaCtx {
     /// A context whose `Date` and `Temporal` read the time of `clock`, the dialogue's, and whose
-    /// `Math.random` gives the numbers `seed` decides, or ones of a seed of its own.
-    pub(crate) fn new(clock: Clock, seed: Option<u64>) -> Self {
+    /// `Math.random` gives the numbers of `random`, or ones of a seed of its own.
+    pub(crate) fn new(clock: Clock, random: Option<Random>) -> Self {
         let mut context = Context::builder()
             .clock(Rc::new(clock))
             .host_hooks(Rc::new(Hooks))
             .build()
             .expect("a context with the default intrinsics builds");
         let realm = context.realm().clone();
-        let seed = seed.unwrap_or_else(|| Self::random_seed(&mut context));
+        let random = random.unwrap_or_else(|| Random::new(Self::random_seed(&mut context)));
         Self {
             context,
             text_language: Rc::default(),
             file: FileId::MAIN,
             realms: HashMap::from([(FileId::MAIN, realm)]),
-            random: Random::new(seed),
+            random,
             may_vary: Rc::default(),
         }
     }
@@ -129,9 +129,16 @@ impl BoaCtx {
         (bits() << 32) | bits()
     }
 
-    /// The seed of the dialogue's random numbers.
-    pub(crate) fn seed(&self) -> u64 {
-        self.random.seed()
+    /// The dialogue's random numbers.
+    pub(crate) fn random(&self) -> &Random {
+        &self.random
+    }
+
+    /// Fails if `kept`, which was read, cannot be given to JavaScript: a value of `Temporal` may
+    /// be none.
+    pub(crate) fn check_kept(&mut self, kept: &KeptValue) -> Result<(), ScriptError> {
+        kept::to_js(kept, &mut self.context)?;
+        Ok(())
     }
 
     /// Makes `file` the one whose JavaScript runs, before the first line of a node in it. The

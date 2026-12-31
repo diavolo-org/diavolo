@@ -1,6 +1,7 @@
 use super::message::ShownMessage;
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
+use crate::saved::{Broken, SavedMessage, Times};
 
 use std::time::Duration;
 
@@ -36,6 +37,17 @@ impl OptionalMessage {
         if let Some(message) = self.0.as_mut() {
             message.commit_fast_forward(duration);
         }
+    }
+
+    pub(crate) fn save(&self) -> Option<SavedMessage> {
+        self.0.as_ref().map(ShownMessage::save)
+    }
+
+    pub(crate) fn restore(saved: Option<&SavedMessage>, times: Times) -> Result<Self, Broken> {
+        saved
+            .map(|saved| ShownMessage::restore(saved, times))
+            .transpose()
+            .map(Self)
     }
 }
 

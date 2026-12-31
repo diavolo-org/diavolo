@@ -26,6 +26,7 @@ pub use selection::{SelectionError, TotalRange};
 pub(crate) use set::SetVisit;
 pub(crate) use wait::WaitVisit;
 
+use crate::saved::{Broken, SavedVisit, Times};
 use crate::visit_log::{LineVisits, VisitsOf};
 
 /// One visit to a line: what happened on it, kept in the `LineVisits` variant for its
@@ -35,9 +36,12 @@ pub(crate) trait Visit: Sized {
     fn visits_mut(line_visits: &mut LineVisits) -> Option<&mut VisitsOf<Self>>;
     /// When the line was visited. Read it through this method, not a field.
     fn visited_at(&self) -> crate::clock::Timestamp;
+    fn to_saved(&self) -> SavedVisit;
+    fn from_saved(saved: &SavedVisit, times: Times) -> Result<Self, Broken>;
 }
 
-/// Implements `Visit` for a type kept in the given `LineVisits` variant.
+/// Implements `Visit` for a type kept in the given `LineVisits` variant, and saved in the
+/// `SavedVisit` variant of the same name by its own `save` and `restore`.
 /// Invoke it in the type's own module, so `visited_at` may stay a private field.
 /// `visited_at = |s| expr` reads the visit time from elsewhere than a `visited_at` field.
 macro_rules! impl_visit {
@@ -58,6 +62,22 @@ macro_rules! impl_visit {
             fn visited_at(&self) -> $crate::clock::Timestamp {
                 let $s = self;
                 $visited_at
+            }
+
+            fn to_saved(&self) -> $crate::saved::SavedVisit {
+                $crate::saved::SavedVisit::$variant(self.save())
+            }
+
+            fn from_saved(
+                saved: &$crate::saved::SavedVisit,
+                times: $crate::saved::Times,
+            ) -> Result<Self, $crate::saved::Broken> {
+                match saved {
+                    $crate::saved::SavedVisit::$variant(saved) => Self::restore(saved, times),
+                    _ => Err($crate::saved::Broken(
+                        "a visit in it is to another type of line",
+                    )),
+                }
             }
         }
     };

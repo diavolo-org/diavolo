@@ -16,6 +16,7 @@ mod marked_text;
 mod playback;
 mod random;
 mod runner;
+mod saved;
 mod store;
 mod view;
 mod visit;
@@ -44,6 +45,7 @@ pub use events::{EventId, EventResultError, Output, SentEvent};
 pub use input_rules::InputRefusal;
 pub use marked_text::{MarkedText, SpanKind, TextSpan};
 pub use runner::{Action, Dispatched, Rejection, RunError, Runner, StartError};
+pub use saved::{ResumeError, SaveError, SavedDialogue};
 pub use view::{
     ChoiceItem, ChoiceView, ConfirmResponses, ConfirmView, InputView, Selectable, SelectionItem,
     SelectionView, View,

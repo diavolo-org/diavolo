@@ -3,6 +3,7 @@ use super::message::ShownMessage;
 use crate::boa_ctx::EvaluatedTexts;
 use crate::clock::Timestamp;
 use crate::input_rules::InputRefusal;
+use crate::saved::{Broken, SavedInput, SavedRefusal, SavedTexts, Times};
 
 // As a confirm's, the message keeps the visit time.
 impl_visit!(InputVisit, Input, visited_at = |s| s.message.shown_at());
@@ -57,5 +58,43 @@ impl InputVisit {
     pub(crate) fn refuse(&mut self, refusal: Option<InputRefusal>) {
         self.answer = None;
         self.refusal = refusal;
+    }
+
+    pub(crate) fn save(&self) -> SavedInput {
+        SavedInput {
+            message: self.message.save(),
+            initial: self.initial.as_ref().map(SavedTexts::<String>::save),
+            hint: self.hint.as_ref().map(SavedTexts::<String>::save),
+            suggestions: (self.suggestions.iter())
+                .map(SavedTexts::<String>::save)
+                .collect(),
+            answer: self.answer.clone(),
+            refusal: self.refusal.map(|refusal| match refusal {
+                InputRefusal::Characters => SavedRefusal::Characters,
+                InputRefusal::TooShort => SavedRefusal::TooShort,
+                InputRefusal::TooLong => SavedRefusal::TooLong,
+                InputRefusal::Pattern => SavedRefusal::Pattern,
+                InputRefusal::Valid => SavedRefusal::Valid,
+            }),
+        }
+    }
+
+    pub(crate) fn restore(saved: &SavedInput, times: Times) -> Result<Self, Broken> {
+        Ok(Self {
+            initial: saved.initial.clone().map(SavedTexts::<String>::restore),
+            hint: saved.hint.clone().map(SavedTexts::<String>::restore),
+            suggestions: (saved.suggestions.iter().cloned())
+                .map(SavedTexts::<String>::restore)
+                .collect(),
+            message: ShownMessage::restore(&saved.message, times)?,
+            answer: saved.answer.clone(),
+            refusal: saved.refusal.map(|refusal| match refusal {
+                SavedRefusal::Characters => InputRefusal::Characters,
+                SavedRefusal::TooShort => InputRefusal::TooShort,
+                SavedRefusal::TooLong => InputRefusal::TooLong,
+                SavedRefusal::Pattern => InputRefusal::Pattern,
+                SavedRefusal::Valid => InputRefusal::Valid,
+            }),
+        })
     }
 }

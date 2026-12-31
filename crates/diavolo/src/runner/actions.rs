@@ -6,7 +6,7 @@ use super::Runner;
 use super::error::{ActionError, Rejection, RunError};
 use crate::call_stack::Caller;
 use crate::data::{Data, Evaluating};
-use crate::events::EventId;
+use crate::events::{EventId, Sender};
 use crate::input_rules::InputRefusal;
 use crate::view::View;
 use crate::visit::{ChoiceVisit, ConfirmVisit, EventVisit, InputVisit, SelectionVisit};
@@ -323,13 +323,17 @@ impl Runner {
             }
             let event = data.events.pending(id).ok_or(Rejection::UnknownEvent)?;
             let result = event.check_result(result)?;
-            let (cursor, frame) = (event.cursor.clone(), event.frame);
-            let awaited = event.awaited;
+            let sender = event.sender.clone();
+            let awaited = event.sent.awaited;
 
             data.events.remove(id);
             let now = data.clock.now();
             // The call that sent it may have ended, and then no line can see the visit.
-            if let Some(visit) = (data.visit_log).latest_visit_mut::<EventVisit>(&cursor, frame) {
+            let visit = sender.and_then(|Sender { cursor, frame }| {
+                data.visit_log
+                    .latest_visit_mut::<EventVisit>(&cursor, frame)
+            });
+            if let Some(visit) = visit {
                 visit.complete(result, now);
             }
             awaited

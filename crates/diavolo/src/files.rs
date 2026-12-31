@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Which file of [`Files`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct FileId(usize);
 
 impl FileId {
@@ -103,6 +103,14 @@ impl Files {
     /// The dialogue itself.
     pub(crate) fn main(&self) -> &Dialogue {
         &self.file(FileId::MAIN).dialogue
+    }
+
+    /// The file at `path`, the dialogue's own for `None`.
+    pub(crate) fn find(&self, path: Option<&str>) -> Option<FileId> {
+        self.0
+            .iter()
+            .position(|file| file.path() == path)
+            .map(FileId)
     }
 
     pub(crate) fn file(&self, id: FileId) -> &File {
