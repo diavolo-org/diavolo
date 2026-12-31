@@ -4,8 +4,9 @@ use diavolo::{ArgChange, ArgValue};
 use std::cell::Cell;
 use std::sync::mpsc::{self, TryRecvError};
 
-/// Identifies one played dialogue: each [`Player::play`](crate::Player::play) returns a new
-/// one, which [`PlayerEvent::Started`] and [`PlayerEvent::Ended`] carry.
+/// Identifies one played dialogue: each [`Player::play`](crate::Player::play),
+/// [`Player::restart`](crate::Player::restart) and [`Player::resume`](crate::Player::resume)
+/// returns a new one, which [`PlayerEvent::Started`] and [`PlayerEvent::Ended`] carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PlayId(pub(crate) u64);
 
@@ -68,7 +69,8 @@ impl SentEvent {
 /// `Started`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
-    /// A dialogue started playing. This is the first event of every played dialogue.
+    /// A dialogue started playing, or goes on from where it was saved. This is the first event of
+    /// every played dialogue.
     Started { id: PlayId },
     /// A choice's timeout expired, picking `key`: its default, or its first item without a
     /// default. The dialogue sees it as `prev.selected`.
@@ -95,8 +97,10 @@ pub enum PlayerEvent {
     ///
     /// Complete each with [`Player::complete_event`] once what it asks is done, awaited or not:
     /// the dialogue may look at whether an emitted one is completed. Comes after the
-    /// `ArgsChanged` of the lines before it.
+    /// `ArgsChanged` of the lines before it. [`Player::resume`] sends those again that were not
+    /// completed when the dialogue was saved.
     ///
+    /// [`Player::resume`]: crate::Player::resume
     /// [`Player::complete_event`]: crate::Player::complete_event
     Event(SentEvent),
     /// What the host renders changed: [`Player::view`] or the selection of
@@ -125,7 +129,8 @@ pub enum EndReason {
     Failed(diavolo::RunError),
     /// [`Player::stop`](crate::Player::stop) was called.
     Stopped,
-    /// Another dialogue was started with [`Player::play`](crate::Player::play).
+    /// Another dialogue was started with [`Player::play`](crate::Player::play) or gone on with by
+    /// [`Player::resume`](crate::Player::resume).
     Replaced,
     /// The dialogue was restarted with [`Player::restart`](crate::Player::restart). The
     /// restarted one follows as a new dialogue, with a new id.

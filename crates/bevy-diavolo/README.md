@@ -72,11 +72,12 @@ cargo run -p bevy-diavolo --example ui --features examples
 
 ## How it works
 
-- **Control** the dialogue by writing `DialogueCommand` messages: `Play`, `PlayAsset`, `Restart`, `Stop`, `SetArgs`, `CompleteEvent` and `Input`.
+- **Control** the dialogue by writing `DialogueCommand` messages: `Play`, `PlayAsset`, `Save`, `Resume`, `ResumeAsset`, `Restart`, `Stop`, `SetArgs`, `CompleteEvent` and `Input`.
 - **Draw** what the `DialogueView` resource holds, whenever `DialogueViewChanged` comes.
 - **Do** what the dialogue asks for with its `emit` and `await` lines: each sends a `DialogueEvent`, such as `start_battle` with its args. Write `DialogueCommand::CompleteEvent` with its id, and its result if it has one, once it is done.
 - **Ask** for a text while `DialogueView::takes_text` is `true` (an `input` line): show a text field of your own, and write `Input::Submit` with the whole text. `InputView` in `DialogueView::view` has its hint and says why an answer was refused. `DiavoloInputPlugin` leaves the keys to the field meanwhile.
 - **Go back** with `Input::Cancel` to a choice that stays under what is shown ([menus](https://github.com/diavolo-org/diavolo/blob/main/crates/dialogue/README.md#menus)), while `DialogueView::can_cancel` is `true`. `DialogueView::layers` has those choices, to draw behind it. `DiavoloInputPlugin` binds it to `Esc` and the gamepad's east button, and sends nothing while there is none to go back to. A text field has the keys to itself, so its UI sends it.
+- **Save** the dialogue with `DialogueCommand::Save`, also while the game is paused. `DialogueSaved` then has a `SavedDialogue`, for the game to write with `serde` in its own save file, beside which dialogue it was. `Resume` and `ResumeAsset` go on from it, with the same data as `Play` and `PlayAsset`: the args are those saved, and the events not completed yet are sent again. A `DialogueError` says when it cannot go on, e.g. as the dialogue has changed too much. See [Saving](https://github.com/diavolo-org/diavolo/tree/main/crates/player#saving) of `diavolo-player`.
 - **React** to the other messages: `DialogueStarted`, `DialogueArgsChanged` (the dialogue changed values of the game's), `DialogueChoiceTimedOut`, `DialogueEnded` and `DialogueError`.
 - **Pause** with `Time<Virtual>`: the dialogue follows the game's time.
 

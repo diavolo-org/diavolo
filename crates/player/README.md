@@ -99,7 +99,7 @@ assert!(data.load().is_ok());
 
 | `PlayerEvent` | When |
 |---|---|
-| `Started` | A dialogue started: the first event of each. |
+| `Started` | A dialogue started, or goes on from a save: the first event of each. |
 | `ViewChanged` | There is something to redraw. |
 | `ArgsChanged` | The dialogue changed values of the host's (its `mut` params). |
 | `Event` | The dialogue sent an event, for the host to do something. See [below](#events-of-the-dialogue). |
@@ -122,6 +122,32 @@ PlayerEvent::Event(event) if event.name == "start_battle" => {
 ```
 
 After an `await`, the dialogue goes on only then (`View::Await` is the view until it does). Complete the events of `emit` lines too: a dialogue may look at whether they are. An event of a dialogue that has ended since, or that its line has sent again, is not one to complete any more: `complete_event` then returns `false`, and nothing changes.
+
+## Saving
+
+`Player::save` gives the dialogue being played as a `SavedDialogue`, for the game to put in its own save file: it is written and read with [`serde`](https://serde.rs), in any format. `Player::resume` goes on from it, with the same `RawDialogueData` as `Player::play`:
+
+```rust
+use diavolo_player::{Player, RawDialogueData, SavedDialogue, serde_json};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = RawDialogueData::new("nodes: { main: [{ message: Hello }] }");
+    let (mut player, _session) = Player::new();
+    player.play(data.clone())?;
+    let file = serde_json::to_string(&player.save()?)?;
+
+    let saved: SavedDialogue = serde_json::from_str(&file)?;
+    let (mut player, _session) = Player::new();
+    player.resume(data, &saved)?;
+    Ok(())
+}
+```
+
+- The dialogue is shown as it was, at any line, and nothing before it runs again. The cursor of a list is on its first item, and fast-forward is off.
+- The args are those saved. `RawDialogueData::args` only gives those of params that are new. For what the game has changed since, call `Player::set_args` after `resume`.
+- Every event not completed yet comes again as `PlayerEvent::Event`, after `Started`, with a new id. So does one that asked the game to save, if it saved before completing it: saving again then does no harm.
+- Which dialogue it was is not saved: keep that beside it.
+- A dialogue may be changed after it was saved, by an update of the game, but not everywhere. When `resume` fails, `SavedDialogue::args_json` still gives the args, to play it from the beginning. See [Saving](https://github.com/diavolo-org/diavolo/tree/main/crates/diavolo#saving) of `diavolo`.
 
 ## Notes
 
